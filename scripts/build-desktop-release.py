@@ -8,6 +8,7 @@ import pathlib
 import platform
 import re
 import subprocess
+import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -18,6 +19,8 @@ def main():
     parser.add_argument("--public-key", required=True, type=pathlib.Path)
     parser.add_argument("--notes", required=True, type=pathlib.Path)
     args = parser.parse_args()
+    if sys.version_info < (3, 11):
+        raise SystemExit("Run this release script with Python 3.11 or newer.")
     if platform.system() != "Darwin":
         raise SystemExit("Build on the release Mac.")
     if not os.environ.get("TAURI_SIGNING_PRIVATE_KEY"):
@@ -41,7 +44,7 @@ def main():
         subprocess.run(["npm", "ci"], cwd=ROOT, check=True)
         subprocess.run(["cargo", "metadata", "--locked", "--manifest-path", "src-tauri/Cargo.toml", "--format-version", "1"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["npm", "run", "typecheck"], cwd=ROOT, check=True)
-        subprocess.run(["python3", "-m", "unittest", "discover", "-s", "worker/tests"], cwd=ROOT, check=True)
+        subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "worker/tests"], cwd=ROOT, check=True)
         subprocess.run(["npm", "run", "tauri", "build", "--", "--bundles", "app,dmg", "--config", str(overlay)], cwd=ROOT, env=env, check=True)
     macos = ROOT / "src-tauri/target/release/bundle/macos"
     artifact = macos / "AppDateManager.app.tar.gz"
