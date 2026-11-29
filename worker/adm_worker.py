@@ -648,7 +648,7 @@ def diagnostics(project):
     return result
 
 def call(action, data):
-    if action in ("device_lab_inventory", "device_lab_save_pair", "device_lab_enable", "device_lab_result", "device_lab_screen"):
+    if action in ("device_lab_inventory", "device_lab_save_pair", "device_lab_enable", "device_lab_result", "device_lab_screen", "device_lab_identity", "device_lab_signing"):
         import adm_device_lab as lab
         with database() as db:
             project = project_row(db, data["project"])
@@ -657,6 +657,10 @@ def call(action, data):
             return lab.inventory(project["id"], env)
         if action == "device_lab_enable":
             return lab.set_enabled(project["id"], data["enabled"])
+        if action == "device_lab_identity":
+            return lab.confirm_identity(project["id"], data["role"], data["confirmed"])
+        if action == "device_lab_signing":
+            return lab.signing_preflight(project, env)
         if action == "device_lab_result":
             return lab.read_report(project["id"], data["job"])
         if action == "device_lab_screen":

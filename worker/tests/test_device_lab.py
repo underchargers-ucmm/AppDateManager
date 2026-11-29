@@ -105,3 +105,17 @@ java.lang.SecurityException: unrelated
                 with self.assertRaises(ValueError):
                     lab.prepare_request(db,project,{"approved":True,"steps":[{"role":"client","action":"stop"}]})
                 self.assertEqual(lab.prepare_request(db,project,{"approved":True,"steps":[{"role":"client","action":"online"}]})["pair"],pair)
+
+    def test_signing_preflight_requires_pins(self):
+        self.assertEqual(lab.signing_preflight({"android":{"package":"","sha1":"","sha256":""}}, {})["status"], "blocked")
+
+    def test_identity_attestation_is_scoped(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(adm_store,"ROOT",pathlib.Path(root)):
+            with adm_store.database() as db:
+                p=adm_store.save_project(db,{"name":"Lab","repo":root,"adapter":"android"})["id"]
+                pair={"client":{"avd":"Client","serial":"emulator-5554"},"tasker":{"avd":"Tasker","serial":"emulator-5556"}}
+                adm_store.put_setting(db,"device_lab:"+p,pair)
+            self.assertEqual(lab.confirm_identity(p,"client",True)["client"]["serial"],"emulator-5554")
+            self.assertEqual(lab.confirm_identity(p,"client",False),{})
+            with self.assertRaises(ValueError):
+                lab.confirm_identity(p,"other",True)

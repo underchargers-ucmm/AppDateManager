@@ -7,7 +7,8 @@ type Run = {id: number; sha: string | null; state: string; detail: string};
 type Step = {role: Role; action: string; [key: string]: unknown};
 type Evidence = {id: number; kind: string; name: string; sha256: string; summary?: unknown};
 type Result = {job: Run; report: {steps: {number: number; role: Role; action: string; status: string; error?: string; result?: unknown}[]; simulated: boolean; cleanup: unknown[]} | null; evidence: Evidence[]};
-type Inventory = {enabled: boolean; network_recovery: Role[]; artifacts: {id: number; sha: string; sha256: string; version_code?: number}[]; runs: Run[]; devices: {serial: string; state: string; virtual: boolean}[]; avds: string[]; pair: Pair | null;
+type Identity = Partial<Record<Role, {confirmed_at:number; serial:string}>>;
+type Inventory = {enabled: boolean; identities: Identity; network_recovery: Role[]; artifacts: {id: number; sha: string; sha256: string; version_code?: number}[]; runs: Run[]; devices: {serial: string; state: string; virtual: boolean}[]; avds: string[]; pair: Pair | null;
   verification: {name: string; status: string; detail: string}[]};
 const roles: Role[] = ['client', 'tasker'];
 const defaults: Pair = {client: {avd: '', serial: 'emulator-5554'}, tasker: {avd: '', serial: 'emulator-5556'}};
@@ -18,6 +19,18 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [signing,setSigning] = useState<{status:string;detail:string}>();
+  const dirty = JSON.stringify(inventory?.pair) !== JSON.stringify(pair);
+  const checkSigning = async () => {
+    setBusy(true);setError('');setSigning(undefined);
+    try {setSigning(await adm<{status:string;detail:string}>('device_lab_signing',{project:project.id}));}
+    catch(err){setError(String(err));}finally{setBusy(false);}
+  };
+  const confirmIdentity = async (role:Role, confirmed:boolean) => {
+    setBusy(true);setError('');
+    try {const identities=await adm<Identity>('device_lab_identity',{project:project.id,role,confirmed});setInventory(old=>old?{...old,identities}:old);}
+    catch(err){setError(String(err));}finally{setBusy(false);}
+  };
   useEffect(() => {
     let live = true;
     setBusy(true);
@@ -46,6 +59,7 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
         {inventory?.verification.map(row => <tr key={row.name}><td>{row.name}</td><td><span className={'status ' + (row.status === 'passed' ? 'success' : row.status === 'blocked' ? 'failed' : 'uncertain')}><i/>{row.status}</span></td><td>{row.detail}</td></tr>)}
       </tbody></table></div>
       <small>Passed artifact checks refer to recorded successful builds of the fetched SHA, not a new inspection of the APK file. Backend verification remains independent.</small>
+      <div className="setting-row"><div><b>Production signing preflight</b><small>Compare the existing local keystore alias to the independently verified release certificate pins; passwords stay in Keychain.</small>{signing&&<small role="status">{signing.status}: {signing.detail}</small>}</div><button disabled={busy} onClick={()=>void checkSigning()}>Check local keystore</button></div>
     </section>
     <section className="panel"><h2>Two-device test identities</h2>
       <p>Assign two dedicated Android test devices. Create Google Play AVDs in Android Studio or connect test phones with authorized ADB. Sign in manually with dedicated accounts. Never use real user accounts or credentials in automation.</p>
@@ -59,15 +73,17 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
             <option value="">Physical test phone (no AVD)</option>{Array.from(new Set([...(inventory?.avds ?? []), ...(pair[role].avd ? [pair[role].avd] : [])])).map(avd => <option key={avd}>{avd}</option>)}
           </select></label>
           <label>ADB device serial<input value={pair[role].serial} disabled={busy} onChange={e => setPair(p => ({...p, [role]: {...p[role], serial: e.target.value}}))}/></label>
+          <label className="toggle"><input type="checkbox" disabled={busy||dirty||!inventory?.pair} checked={Boolean(!dirty&&inventory?.identities?.[role]?.serial===pair[role].serial)} onChange={e=>void confirmIdentity(role,e.target.checked)}/> Dedicated Google identity manually confirmed</label>
         </div>;
       })}</div>
       <button className="primary" disabled={busy || !inventory || !pair.client.serial || !pair.tasker.serial} onClick={() => void save()}>Save assignments</button>
+      <small>Identity confirmation is local operator attestation, not verification by Google. Assignment changes clear confirmation and authorization.</small>
     </section>
     <section className="panel"><h2>Connected devices</h2>
       {inventory?.devices.length ? inventory.devices.map(d => <div className="project-row" key={d.serial}><b>{d.serial}</b><small>{d.virtual ? 'Virtual' : 'Physical'} · {d.state}</small></div>) : <p>No devices detected.</p>}
       <small>Virtual GPS and offline simulation are never physical GPS or carrier-network evidence.</small>
     </section>
-    {inventory && <AutomationPanel key={project.id} project={project} inventory={inventory} refresh={refresh}/>}
+    {inventory && <AutomationPanel key={project.id} project={project} inventory={inventory} refresh={refresh} dirty={dirty}/> }
   </>;
 }
 
@@ -76,13 +92,13 @@ const defaultPlan: Step[] = [{role:'client',action:'launch'},{role:'tasker',acti
 const terminal = new Set(['success','failed','cancelled','skipped','uncertain']);
 const noApk = new Set(['boot','stop','wait','online']);
 
-function AutomationPanel({project, inventory, refresh}: {project: Project; inventory: Inventory; refresh: () => Promise<void>}) {
+function AutomationPanel({project, inventory, refresh, dirty}: {project: Project; inventory: Inventory; refresh: () => Promise<void>; dirty:boolean}) {
   const [artifact, setArtifact] = useState<number | ''>('');
   const [role,setRole] = useState<Role>('client');
   const [source,setSource] = useState(JSON.stringify(defaultPlan,null,2));
   const [job,setJob] = useState<number | null>(null);
   const [result,setResult] = useState<Result>();
-  const [screen,setScreen] = useState('');
+  const [screens,setScreens] = useState<Partial<Record<Role,{src:string;name:string}>>>({});
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const [selector,setSelector] = useState('');
@@ -112,26 +128,33 @@ function AutomationPanel({project, inventory, refresh}: {project: Project; inven
   const authorize = async (enabled:boolean) => {
     if(enabled && !window.confirm('Authorize ADM and explicitly granted MCP tools to control only these two dedicated test devices and capture test-app evidence? Do not use personal accounts or real customer data.')) return;
     setBusy(true);setError('');
-    try {await adm('device_lab_enable',{project:project.id,enabled});await refresh();}
+    try {await adm('device_lab_enable',{project:project.id,enabled});if(!enabled)setScreens({});await refresh();}
     catch(e){setError(String(e));}finally{setBusy(false);}
   };
   const submit = async (steps:Step[]) => {
     setError('');
-    if(!Array.isArray(steps)||!steps.length||steps.some(step=>!step||typeof step!=='object'||typeof step.action!=='string')){setError('Enter a nonempty scenario array.');return;}
+    if(!Array.isArray(steps)||!steps.length||steps.some(s=>!s||typeof s!=='object'||typeof s.action!=='string')){setError('Enter a nonempty scenario array.');return;}
     const needsApk=steps.some(step=>!noApk.has(step.action));
     if(needsApk && !artifact){setError('Select the exact previously verified APK. No new APK is built by Device Lab.');return;}
     if(!window.confirm('Run '+steps.length+' step(s) on the assigned test devices? This may interact with the configured app and its backend. Use synthetic accounts only.'))return;
-    setBusy(true);setScreen('');setResult(undefined);
+    setBusy(true);setScreens({});setResult(undefined);
     try{const id=await adm<number>('queue',{project:project.id,kind:'device_lab',steps,artifact:needsApk?artifact:undefined,approved:true});setJob(id);}
     catch(e){setError(String(e));}finally{setBusy(false);}
   };
   const runJson=()=>{try{const parsed=JSON.parse(source);void submit(parsed);}catch{setError('Scenario is not valid JSON.');}};
   const pairAction=(action:string)=>void submit(roles.map(role=>({role,action})));
   const one=(action:string,fields:Record<string,unknown>={})=>void submit([{role,action,...fields}]);
-  const disabled=busy||running||!inventory.enabled||!inventory.pair;
+  const disabled=busy||running||dirty||!inventory.enabled||!inventory.pair;
+  const loadCapture=async(e:Evidence)=>{
+    if(job===null||!inventory.enabled||running)return;
+    const target:Role|undefined=e.name.endsWith('-client.png')?'client':e.name.endsWith('-tasker.png')?'tasker':undefined;
+    if(!target){setError('Cannot identify captured device.');return;}
+    try {const data=await adm<string>('device_lab_screen',{project:project.id,job,artifact:e.id});setScreens(old=>({...old,[target]:{src:'data:image/png;base64,'+data,name:e.name}}));}
+    catch(err){setError(String(err));}
+  };
   return <section className="panel lab-automation">
     <div className="section-heading"><div><h2>Device Lab · Local automation</h2><small>One durable queue for both devices and both MCP tunnels.</small></div>
-      <button disabled={busy||running||!inventory.pair} onClick={()=>void authorize(!inventory.enabled)}>{inventory.enabled?'Disable automation':'Authorize test devices'}</button></div>
+      <button disabled={busy||running||dirty||!inventory.pair} onClick={()=>void authorize(!inventory.enabled)}>{inventory.enabled?'Disable automation':'Authorize test devices'}</button></div>
     {!inventory.enabled&&<p>Pair and authorize dedicated devices locally before running any device action. Remote tools cannot grant themselves access.</p>}
     {inventory.network_recovery.length>0&&<p className="error">Network recovery required on {inventory.network_recovery.join(', ')}. Boot the original AVD if needed and use Restore network before other tests.</p>}
     {error&&<p className="error" role="alert">{error}</p>}
@@ -162,18 +185,18 @@ function AutomationPanel({project, inventory, refresh}: {project: Project; inven
     </div>
     <h3>Runtime permission tests</h3>
     <div className="actions">{['camera','microphone','location','notifications'].map(permission=><div key={permission} className="lab-permission"><small>{permission}</small><button disabled={disabled} onClick={()=>one('permission',{permission,granted:true})}>Grant</button><button disabled={disabled} onClick={()=>one('permission',{permission,granted:false})}>Revoke</button></div>)}</div>
-    <h3>Paired regression scenario</h3><small>Alternate roles to test a real shared backend. Supports tap (x,y), swipe (x,y,x2,y2,duration_ms), wait (seconds), find, tap_view, offline/online and the controls above. Offline state is restored at the end of the run.</small>
+    <h3>Paired regression scenario</h3><div className="actions"><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(roles.map(role=>({role,action:'boot'})),null,2))}>Boot both preset</button><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(['install','launch','screenshot'].flatMap(action=>roles.map(role=>({role,action}))),null,2))}>Install and launch preset</button><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(['maestro','screenshot'].flatMap(action=>roles.map(role=>({role,action}))),null,2))}>Maestro preset</button></div><small>Alternate roles to test a real shared backend. Supports tap (x,y), swipe (x,y,x2,y2,duration_ms), wait (seconds), find, tap_view, offline/online and the controls above. Offline state is restored at the end of the run.</small>
     <textarea className="lab-plan" rows={12} value={source} onChange={e=>setSource(e.target.value)} spellCheck={false}/>
     <div className="actions"><button className="primary" disabled={disabled} onClick={runJson}>Run scenario</button>
       <button disabled={!running||busy} onClick={()=>void adm('cancel',{id:job}).catch(e=>setError(String(e)))}>Cancel run</button>
       <button disabled={running||busy} onClick={()=>void refresh()}>Refresh inventory</button></div>
-    <label>Previous runs<select value={job??''} disabled={running||busy} onChange={e=>{setScreen('');setResult(undefined);setJob(e.target.value?Number(e.target.value):null);}}>
+    <label>Previous runs<select value={job??''} disabled={running||busy} onChange={e=>{setScreens({});setResult(undefined);setJob(e.target.value?Number(e.target.value):null);}}>
       <option value="">Select a run</option>{Array.from(new Map([...(job!==null&&!inventory.runs.some(r=>r.id===job)?[{id:job,sha:null,state:result?.job.state??'queued',detail:''}]:[]),...inventory.runs].map(r=>[r.id,r])).values()).map(r=><option key={r.id} value={r.id}>#{r.id} · {r.state} {r.sha?.slice(0,8)}</option>)}</select></label>
     {job!==null&&<p role="status">Run #{job} · {result?.job.state??'queued'} {result?.job.detail??''}</p>}
     {result?.report&&<><small>{result.report.simulated?'Contains simulated inputs; not physical acceptance.':'No simulated inputs reported.'}</small>
       <div className="table-scroll"><table><thead><tr><th>Step</th><th>Device</th><th>Action</th><th>Result</th></tr></thead><tbody>{result.report.steps.map(s=><tr key={s.number}><td>{s.number}</td><td>{s.role}</td><td>{s.action}</td><td>{s.status}{s.error?' · '+s.error:''}</td></tr>)}</tbody></table></div></>}
-    {result?.evidence.map(e=><div className="project-row" key={e.id}><small>{e.name}</small>{e.kind==='lab-screen'?<button disabled={!inventory.enabled} onClick={()=>void adm<string>('device_lab_screen',{project:project.id,job,artifact:e.id}).then(data=>setScreen('data:image/png;base64,'+data)).catch(err=>setError(String(err)))}>View screenshot</button>:<small>{JSON.stringify(e.summary??{})}</small>}</div>)}
-    {screen&&<img className="lab-screen" src={screen} alt="Captured dedicated test device"/>}
+    {result?.evidence.map(e=><div className="project-row" key={e.id}><small>{e.name}</small>{e.kind==='lab-screen'?<button disabled={!inventory.enabled} onClick={()=>void loadCapture(e)}>View screenshot</button>:<small>{JSON.stringify(e.summary??{})}</small>}</div>)}
+    {inventory.enabled&&<div className="lab-grid">{roles.map(r=><div className="lab-device" key={r}><h3>{r==='client'?'Client · Device 01':'Tasker · Device 02'}</h3>{screens[r]?<><img className="lab-screen" src={screens[r]!.src} alt={r+' captured application screen'}/><small>{screens[r]!.name} · captured evidence, not live video</small></>:<small>Open a screenshot from this run to compare device screens.</small>}</div>)}</div>}
     <small>Device actions never publish releases or build an APK. Use only dedicated test accounts; screenshots are local evidence with explicitly scoped MCP access.</small>
   </section>;
 }

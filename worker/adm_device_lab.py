@@ -11,7 +11,8 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 
-from adm_android import tool, inspect
+from adm_android import tool, inspect, java_certificates, check_certs
+import adm_keychain as keychain
 from adm_store import ROOT, database, project_row, setting, put_setting, digest_file, encode, contained, integer
 from adm_process import Failed
 
@@ -80,6 +81,7 @@ def save_pair(project, pair, env):
             raise ValueError("Restore the original emulator network before changing assignments")
         if setting(db, "device_lab:" + project, None) != pair:
             put_setting(db, "device_lab_enabled:" + project, False)
+            put_setting(db, "device_lab_identities:" + project, {})
         put_setting(db, "device_lab:" + project, pair)
     return pair
 
@@ -107,6 +109,7 @@ def inventory(project, env):
         p = project_row(db, project)
         pair = setting(db, "device_lab:" + project, None)
         enabled = setting(db, "device_lab_enabled:" + project, False) is True
+        identities = setting(db, "device_lab_identities:" + project, {})
         recovery = [role for role in ROLES if setting(db, "device_lab_network:" + project + ":" + role, None)]
         artifacts = [dict(row) for row in db.execute("""SELECT a.id,a.sha256,j.sha,a.metadata FROM artifacts a
             JOIN jobs j ON j.id=a.job WHERE a.project=? AND a.kind='apk' AND j.state='success' AND j.sha IS NOT NULL ORDER BY a.id DESC LIMIT 30""", (project,))]
@@ -123,10 +126,54 @@ def inventory(project, env):
              "adb": probe(env, "adb", "version") is not None,
              "apksigner": probe(env, "apksigner", "version") is not None,
              "apkanalyzer": bool(tool(env, "apkanalyzer", required=False))}
-    return {"pair": pair, "enabled": enabled, "network_recovery": recovery, "artifacts": artifacts, "runs": runs, "devices": parse_devices(probe(env, "adb", "devices")),
+    return {"pair": pair, "enabled": enabled, "identities": identities, "network_recovery": recovery, "artifacts": artifacts, "runs": runs, "devices": parse_devices(probe(env, "adb", "devices")),
             "avds": [x.strip() for x in (probe(env, "emulator", "-list-avds") or "").splitlines() if AVD.fullmatch(x.strip())],
             "verification": verification_rows(p["android"], head, bool(validated), receipt, tools)}
 
+
+def confirm_identity(project, role, confirmed):
+    """Local operator attestation only. Never read Google accounts or credentials."""
+    if role not in ROLES or type(confirmed) is not bool:
+        raise ValueError("Choose a test identity and explicit confirmation")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        project_row(db, project)
+        pair = validate_pair(setting(db, "device_lab:" + project, None))
+        if setting(db, "self_update_pending", None) or db.execute(
+            "SELECT 1 FROM jobs WHERE project=? AND kind='device_lab' AND state IN ('queued','running')", (project,)
+        ).fetchone():
+            raise ValueError("Finish Device Lab jobs or ADM update before confirming identities")
+        identities = setting(db, "device_lab_identities:" + project, {})
+        if confirmed:
+            identities[role] = {"confirmed_at": time.time(), "serial": pair[role]["serial"]}
+        else:
+            identities.pop(role, None)
+        put_setting(db, "device_lab_identities:" + project, identities)
+    return identities
+
+def signing_preflight(project, env):
+    """Compare the operator-selected existing private-key alias to trusted pins.
+    This never generates keys, exports passwords, or automatically replaces pins.
+    """
+    config = project["android"]
+    if not config["package"] or not config["sha1"] or not config["sha256"]:
+        return {"status": "blocked", "detail": "Set the verified production package and both trusted certificate pins first."}
+    if not config["keystore"] or not config["alias"] or not pathlib.Path(config["keystore"]).is_file():
+        return {"status": "blocked", "detail": "Select the existing local release keystore and its alias."}
+    if not tool(env, "keytool", required=False):
+        return {"status": "blocked", "detail": "Install the project JDK with keytool."}
+    try:
+        password = keychain.get(project["id"], "ADM_STORE_PASSWORD")
+        result = subprocess.run(
+            [tool(env, "keytool"), "-J-Duser.language=en", "-J-Duser.country=US", "-list", "-v",
+             "-keystore", config["keystore"], "-alias", config["alias"], "-storepass:env", "ADM_STORE_PASSWORD"],
+            env={**env, "ADM_STORE_PASSWORD": password}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        if result.returncode or "PrivateKeyEntry" not in result.stdout:
+            return {"status": "blocked", "detail": "Cannot verify the private-key alias. Check the local Keychain credential and keystore."}
+        check_certs(java_certificates(result.stdout), config)
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return {"status": "blocked", "detail": "Keystore identity not verified. Check Keychain access, alias and trusted certificate pins."}
+    return {"status": "passed", "detail": "Existing private-key entry matches both trusted certificate pins. Signed build and version checks are still required."}
 
 # This is a bounded, typed action vocabulary, not a shell or an arbitrary
 # device command proxy. Device state mutations share the existing worker queue.

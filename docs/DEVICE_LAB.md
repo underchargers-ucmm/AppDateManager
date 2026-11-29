@@ -40,3 +40,11 @@ Maestro uses only the configured project-relative suite from the exact recorded 
 ## Acceptance
 
 Run `npm ci && npm run build` and `python3 -m unittest discover -s worker/tests -v`. Install a signed 0.3.0 macOS bundle, verify both tunnels retain prior tools, test the new scope denial and approval flow, then boot two actual AVDs and run a paired scenario against an exact verified APK. Exercise disconnect, wrong serial/AVD, cancellation, offline restore, permission dialog, screenshots, crash scan and local Maestro. Device-lab and source tests do not certify physical GPS, real camera/OCR, Google sign-in, backend authorization, push receipt, or production launch. Those require separate physical/end-to-end acceptance.
+
+## Desktop additions and signing preflight
+
+Open captured app screenshots from a completed run to compare Client and Tasker side by side. This is captured evidence, not continuous mirroring. Use exact view selectors and the ordered scenario editor to interact; presets are provided for boot, install/launch/capture and Maestro on both devices. A local Google identity checkbox records operator confirmation only; no accounts or tokens are inspected and reassignment clears the confirmation.
+
+Set the actual package, both independently verified release certificate pins, existing local keystore path and alias in Projects → Android. Add ADM_STORE_PASSWORD and ADM_KEY_PASSWORD in Credentials (macOS Keychain). Device Lab → Check local keystore compares the existing private-key entry with the pinned public certificate fingerprints without generating a key or replacing pins. A successful check does not validate the key password or substitute for signed APK inspection. For TSKR, set TSKR_PRODUCTION_ANDROID_PACKAGE and TSKR_PRODUCTION_VERSION_CODE consistently in Pipeline environment; never substitute the preview identifier.
+
+On the Mac run `python3 scripts/validate-device-lab-macos.py` from a clean reviewed checkout. This runs source tests, builds an app bundle and performs an isolated bundled-worker smoke without installing the app, changing tunnels, or publishing a release. GUI, two-device and signed release acceptance remain separate.
