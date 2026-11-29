@@ -1,0 +1,102 @@
+"""Focused tests for ADM's scoped UI mailbox and Expo config preflight."""
+import contextlib
+import json
+import sqlite3
+import unittest
+from unittest.mock import Mock, patch
+
+import adm_worker as worker
+from adm_process import Failed
+
+
+class UiMailboxTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        @contextlib.contextmanager
+        def database():
+            with self.db:
+                yield self.db
+        self.addCleanup(self.db.close)
+        db_patch = patch.object(worker, "database", database)
+        project_patch = patch.object(worker, "project_row", side_effect=lambda db, project: {"id": project})
+        db_patch.start()
+        project_patch.start()
+        self.addCleanup(db_patch.stop)
+        self.addCleanup(project_patch.stop)
+
+    def call(self, action, project="p1", **data):
+        return worker.ui_control("ui_control_" + action, {"project": project, **data})
+
+    def connect(self):
+        self.call("enable", enabled=True)
+        self.call("poll", page="Dashboard", ready=True)
+
+    def test_requires_local_authorization_and_active_desktop(self):
+        with self.assertRaises(ValueError):
+            self.call("submit", operation="navigate", value="Artifacts")
+        self.call("enable", enabled=True)
+        with self.assertRaises(ValueError):
+            self.call("submit", operation="navigate", value="Artifacts")
+        self.call("poll", page="Dashboard", ready=True)
+        self.assertTrue(self.call("status")["connected"])
+
+    def test_dispatch_ack_and_project_isolation(self):
+        self.connect()
+        cmd = self.call("submit", operation="log_filter", value="error")
+        with self.assertRaises(ValueError):
+            self.call("submit", operation="navigate", value="Artifacts")
+        self.assertIsNone(self.call("poll", project="p2", page="Dashboard", ready=True)["command"])
+        self.assertIsNone(self.call("poll", page="Dashboard", ready=False)["command"])
+        dispatched = self.call("poll", page="Dashboard", ready=True)["command"]
+        self.assertEqual(dispatched["id"], cmd["id"])
+        self.assertIsNone(self.call("poll", page="Dashboard", ready=True)["command"])
+        self.call("ack", id=cmd["id"], applied=True)
+        self.assertEqual(self.call("status")["command"]["state"], "applied")
+
+    def test_protected_screens_and_unknown_operations_are_denied(self):
+        self.connect()
+        for operation, value in [("navigate", "Credentials"), ("navigate", "OTA Updates"), ("shell", "ls"), ("log_filter", "x"*121)]:
+            with self.assertRaises(ValueError):
+                self.call("submit", operation=operation, value=value)
+
+    def test_expiry_and_local_stop(self):
+        with patch.object(worker.time, "time", return_value=1000):
+            self.connect()
+            self.call("submit", operation="navigate", value="Artifacts")
+        with patch.object(worker.time, "time", return_value=1016):
+            self.assertEqual(self.call("status")["command"]["state"], "expired")
+            self.assertIsNone(self.call("poll", page="Dashboard", ready=True)["command"])
+        self.call("enable", enabled=False)
+        self.assertFalse(self.call("status")["enabled"])
+
+
+class ExpoPreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.runner = Mock()
+        self.project = {"adapter": "expo", "commands": {"build": []}, "android": {"package": "com.example.app"}}
+
+    def test_uses_actual_expo_config_without_logging_values(self):
+        self.runner.text.return_value = json.dumps({"android": {"package": "com.example.app"}, "extra": {"sensitive": "secret-marker"}})
+        worker.expo_config_preflight(self.runner, ".", self.project)
+        self.assertTrue(self.runner.text.call_args.kwargs["quiet"])
+        self.assertNotIn("secret-marker", str(self.runner.log.call_args))
+
+    def test_bad_config_and_package_fail_closed(self):
+        self.runner.text.side_effect = Failed("config error")
+        with self.assertRaises(worker.ConfigurationBlocked):
+            worker.expo_config_preflight(self.runner, ".", self.project)
+        self.runner.text.side_effect = None
+        self.runner.text.return_value = '{"android":{"package":"com.example.preview"}}'
+        with self.assertRaises(worker.ConfigurationBlocked):
+            worker.expo_config_preflight(self.runner, ".", self.project)
+
+    def test_other_adapters_and_custom_build_commands_are_unchanged(self):
+        worker.expo_config_preflight(self.runner, ".", {**self.project, "adapter": "web"})
+        worker.expo_config_preflight(self.runner, ".", {**self.project, "commands": {"build": ["custom"]}})
+        self.runner.text.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
