@@ -1,9 +1,42 @@
-# Device Lab foundation
+# Device Lab — local Android test orchestration (0.3.0)
 
-Use two distinct Google Play-enabled AVDs matching the Mac architecture. Create dedicated Google test accounts and sign in manually. No Google credentials are stored or sent through MCP. Assign AVD names and distinct serials in Device Lab. A serial alone is not proof of the actual running AVD or Google identity; verify manually.
+ADM uses the installed Android SDK/emulator, ADB and optional Maestro. It does not build a custom emulator, use Expo Cloud Simulator, or create another database. Both desktop and MCP use the existing durable SQLite worker queue. All device actions are serialized with builds and release jobs; the two devices run concurrently, and scenarios alternate their actions. Interrupted device jobs fail instead of replaying side effects.
 
-Android verification displays the last fetched SHA and successful matching test/build receipts, package and signing pins, version floor and recorded artifact version, and local SDK/JDK availability. Recorded artifact metadata is not live file verification. Production backend verification requires separate evidence. The existing build gate remains authoritative.
+## Setup
 
-The additive, read-only get_device_lab MCP tool requires an explicitly scoped project and exposes only assigned device identifiers and verification status. Existing write grants, tunnels, scheduler, and release gates are unchanged. The updated MCP process must be loaded before the new tool becomes available. Preserve the existing tunnel configuration. Multi-device execution, emulator streaming, remote device control, account creation and automated cleanup are not part of this foundation.
+1. Install Android Studio, compatible SDK/platform tools, emulator and compatible Google Play AVD images. Create two different AVDs on the Mac (or connect two dedicated physical Android test phones with authorized ADB). Assign each in Device Lab, selecting blank AVD for a physical serial. The serial/AVD must be unique across projects. Do not assign personal or real customer accounts. Sign in to dedicated Google test accounts manually; ADM does not automate credential entry.
+2. Verify package, existing signing certificate pins and version floor in Projects → Android. A test-app action requires a previously successful recorded standalone signed APK. ADM rechecks its checksum, certificate and package and compares the installed APK bytes. It will not downgrade, uninstall or clear data automatically. Boot/stop/wait/network recovery can run without an APK. This does not bypass native compilation when the app changed.
+3. Locally click **Authorize test devices** after pairing. This is separate from tunnel authorization. Disabling controls or changing the pair requires active jobs to finish; outstanding offline simulation must be restored first.
+4. Install the updated macOS app and restart the worker and both existing tunnel processes; keep their current runtime keys, profiles, tunnel IDs, project grants and health ports. Only on the explicitly authorized project, append `--allow run_device_lab` to the existing MCP server arguments. Do not replace existing flags. Reconnect/refresh discovered tool schemas if needed. Until the new process is loaded, the old tunnel will not expose new tools. A tunnel with multiple granted projects also requires local Device Lab authorization independently for each project.
 
-Validation: run npm run build and python3 -m unittest discover -s worker/tests -v before installing the updated macOS bundle.
+## MCP
+
+- `get_device_lab(project)`: assigned device status, preflight, available verified APK receipts, recent runs and recovery status.
+- `run_device_lab(project,steps,artifact,approved=true)`: queue a scenario of 1–60 typed steps. The response is a durable job ID. Use existing `get_build_status`, `get_build_logs` and `cancel_build` (existing grant) to monitor/cancel.
+- `get_device_lab_result(project,job)`: per-step reports, checksum-protected evidence IDs and sanitized crash/Maestro summaries.
+- `get_device_lab_screenshot(project,job,artifact)`: image of an explicitly captured test-app screen from that job. Requires the same explicit grant and local authorization. No unrestricted remote shell, arbitrary host file access or unscoped screenshot capture.
+
+Example paired steps (select the actual recorded APK artifact when submitting):
+
+```json
+[
+  {"role":"client","action":"boot"},
+  {"role":"tasker","action":"boot"},
+  {"role":"client","action":"install"},
+  {"role":"tasker","action":"install"},
+  {"role":"client","action":"launch"},
+  {"role":"tasker","action":"launch"},
+  {"role":"client","action":"screenshot"},
+  {"role":"tasker","action":"screenshot"}
+]
+```
+
+For physical phones, omit boot/stop/GPS/network simulation steps. AVD identity is checked against ADB before each operation. UI selectors match exact accessibility label/text/resource ID, not approximate OCR. Ambiguous or absent views fail. Taps/swipes use physical pixels validated against a screenshot. Input text accepts a small safe alphabet and is intended solely for synthetic values, never credentials or secrets. The app or its system permission dialog must be foreground for interactive actions. External OAuth and secure screens require manual testing; no screen-capture protection bypass.
+
+Actions: boot, stop, install, launch, screenshot, find/tap_view (selector), tap (x,y), swipe (x,y,x2,y2,duration_ms), text (text), back, wait (seconds), gps (latitude,longitude), permission (permission,granted), offline, online, crashes, maestro. Permission types: camera, microphone, location, notifications. Permission changes are explicit test state changes. Simulated GPS and offline changes are emulator-only. Network state is saved durably before modification and restored in a finally block, including on normal cancellation. After a hard interruption or failed restoration use **Restore network** on the original AVD before other work; never reassign it first. GPS simulation is not evidence of real hardware fixes and may persist in the AVD.
+
+Maestro uses only the configured project-relative suite from the exact recorded APK source commit. Its result is a sanitized count summary, not raw private view data. Crash checks return bounded app-specific exception types and stack frames, not full Logcat or private app logs; recent crashes may predate the current run. Screenshots are private local artifacts and should contain synthetic data only. No automated account creation/deletion, broad backend activation, secret capture, real payment or release publication is part of Device Lab.
+
+## Acceptance
+
+Run `npm ci && npm run build` and `python3 -m unittest discover -s worker/tests -v`. Install a signed 0.3.0 macOS bundle, verify both tunnels retain prior tools, test the new scope denial and approval flow, then boot two actual AVDs and run a paired scenario against an exact verified APK. Exercise disconnect, wrong serial/AVD, cancellation, offline restore, permission dialog, screenshots, crash scan and local Maestro. Device-lab and source tests do not certify physical GPS, real camera/OCR, Google sign-in, backend authorization, push receipt, or production launch. Those require separate physical/end-to-end acceptance.

@@ -136,7 +136,8 @@ def get_device_lab(project: str) -> dict:
     pair = result.get("pair") or {}
     assigned = {row["serial"] for row in pair.values()}
     return {"pair": pair, "devices": [row for row in result["devices"] if row["serial"] in assigned],
-            "verification": result["verification"], "enabled": result["enabled"]}
+            "verification": result["verification"], "enabled": result["enabled"],
+            "network_recovery": result["network_recovery"], "artifacts": result["artifacts"], "runs": result["runs"]}
 
 @mcp.tool()
 def run_device_lab(project: str, steps: list[dict], artifact: int | None = None, approved: bool = False) -> int:

@@ -53,8 +53,8 @@ def validate_pair(pair):
             port = int(row["serial"].split("-")[1])
             if port % 2 or not 5554 <= port <= 5682:
                 raise ValueError("Choose an even emulator port from 5554 to 5682")
-        elif row["avd"]:
-            raise ValueError("Physical test devices must leave AVD blank")
+        elif row["avd"] or row["serial"].startswith("emulator-"):
+            raise ValueError("Physical test devices must leave AVD blank and use their actual serial")
     if pair["client"]["serial"] == pair["tasker"]["serial"] or (pair["client"]["avd"] and pair["client"]["avd"] == pair["tasker"]["avd"]):
         raise ValueError("Client and Tasker must have distinct devices")
     return pair
@@ -76,6 +76,8 @@ def save_pair(project, pair, env):
             other = json.loads(row["value"])
             if {x["serial"] for x in pair.values()} & {x["serial"] for x in other.values()} or {x["avd"] for x in pair.values() if x["avd"]} & {x["avd"] for x in other.values() if x["avd"]}:
                 raise ValueError("A test device is already assigned to another project")
+        if any(setting(db, "device_lab_network:" + project + ":" + role, None) for role in ROLES):
+            raise ValueError("Restore the original emulator network before changing assignments")
         if setting(db, "device_lab:" + project, None) != pair:
             put_setting(db, "device_lab_enabled:" + project, False)
         put_setting(db, "device_lab:" + project, pair)
@@ -105,6 +107,11 @@ def inventory(project, env):
         p = project_row(db, project)
         pair = setting(db, "device_lab:" + project, None)
         enabled = setting(db, "device_lab_enabled:" + project, False) is True
+        recovery = [role for role in ROLES if setting(db, "device_lab_network:" + project + ":" + role, None)]
+        artifacts = [dict(row) for row in db.execute("""SELECT a.id,a.sha256,j.sha,a.metadata FROM artifacts a
+            JOIN jobs j ON j.id=a.job WHERE a.project=? AND a.kind='apk' AND j.state='success' AND j.sha IS NOT NULL ORDER BY a.id DESC LIMIT 30""", (project,))]
+        artifacts = [{"id": row["id"], "sha": row["sha"], "sha256": row["sha256"], "version_code": json.loads(row["metadata"]).get("version_code")} for row in artifacts]
+        runs = [dict(row) for row in db.execute("SELECT id,sha,state,detail FROM jobs WHERE project=? AND kind='device_lab' ORDER BY id DESC LIMIT 30", (project,))]
         head = p["remote_sha"]
         validated = db.execute("SELECT 1 FROM jobs WHERE project=? AND sha=? AND state='success' AND kind IN ('tests','build','auto') LIMIT 1", (project,head)).fetchone()
         record = db.execute("SELECT a.metadata,j.sha FROM artifacts a JOIN jobs j ON j.id=a.job WHERE a.project=? AND a.kind IN ('apk','aab') AND j.state='success' AND j.sha=? ORDER BY a.id DESC LIMIT 1", (project,head)).fetchone()
@@ -116,7 +123,7 @@ def inventory(project, env):
              "adb": probe(env, "adb", "version") is not None,
              "apksigner": probe(env, "apksigner", "version") is not None,
              "apkanalyzer": bool(tool(env, "apkanalyzer", required=False))}
-    return {"pair": pair, "enabled": enabled, "devices": parse_devices(probe(env, "adb", "devices")),
+    return {"pair": pair, "enabled": enabled, "network_recovery": recovery, "artifacts": artifacts, "runs": runs, "devices": parse_devices(probe(env, "adb", "devices")),
             "avds": [x.strip() for x in (probe(env, "emulator", "-list-avds") or "").splitlines() if AVD.fullmatch(x.strip())],
             "verification": verification_rows(p["android"], head, bool(validated), receipt, tools)}
 
@@ -183,6 +190,8 @@ def set_enabled(project, enabled):
             raise ValueError("ADM update is holding the queue")
         if enabled:
             validate_pair(setting(db, "device_lab:" + project, None))
+        elif any(setting(db, "device_lab_network:" + project + ":" + role, None) for role in ROLES):
+            raise ValueError("Restore test networking before disabling Device Lab")
         if db.execute("SELECT 1 FROM jobs WHERE project=? AND kind='device_lab' AND state IN ('running','queued')", (project,)).fetchone():
             raise ValueError("Cancel or finish Device Lab jobs first")
         put_setting(db, "device_lab_enabled:" + project, enabled)
@@ -191,8 +200,12 @@ def set_enabled(project, enabled):
 def prepare_request(db, project, data):
     if setting(db, "device_lab_enabled:" + project["id"], False) is not True or data.get("approved") is not True:
         raise ValueError("Enable dedicated test-device control in the desktop Device Lab and approve this run")
+    if project["adapter"] not in ("expo", "react-native", "android", "flutter"):
+        raise ValueError("Device Lab requires an Android-capable project")
     pair = validate_pair(setting(db, "device_lab:" + project["id"], None))
     steps = validate_steps(data.get("steps"))
+    if any(setting(db, "device_lab_network:" + project["id"] + ":" + role, None) for role in ROLES) and any(step["action"] not in {"boot", "online"} for step in steps):
+        raise ValueError("Restore networking on the original emulator before starting another test")
     for step in steps:
         if not pair[step["role"]]["avd"] and step["action"] in {"boot", "stop", "gps", "offline", "online"}:
             raise ValueError("Emulator management and simulated GPS/network are emulator-only")
@@ -225,7 +238,10 @@ def read_report(project, job):
         if file["kind"] == "lab-report":
             result["report"] = json.loads(path.read_text())
         else:
-            result["evidence"].append({"id": file["id"], "kind": file["kind"], "name": path.name, "sha256": file["sha256"]})
+            item = {"id": file["id"], "kind": file["kind"], "name": path.name, "sha256": file["sha256"]}
+            if file["kind"] in ("lab-crash", "lab-maestro") and path.stat().st_size <= 65536:
+                item["summary"] = json.loads(path.read_text())
+            result["evidence"].append(item)
     return result
 
 def read_screen(project, job, artifact):
@@ -432,6 +448,12 @@ class LabRun:
         for transport in ("wifi", "data"):
             self.runner.run(self.work, base + ["shell", "svc", transport, "disable"], "Simulate offline test", quiet=True)
         self.report["simulated"] = True
+        for _ in range(5):
+            if self.text(base + ["shell", "settings", "get", "global", "wifi_on"], "Check Wi-Fi disabled") == "0" and self.text(base + ["shell", "settings", "get", "global", "mobile_data"], "Check mobile data disabled") == "0":
+                return
+            self.runner.check()
+            time.sleep(1)
+        raise ValueError("Offline test state not confirmed")
 
     def online(self, role):
         key = self.network_key(role)
@@ -528,19 +550,26 @@ class LabRun:
             if not flow.exists():
                 raise ValueError("Configured Maestro flow is missing")
             report = self.work / f"{number:03}-{role}-maestro.xml"
-            self.runner.run(self.checkout, [tool(self.runner.env, "maestro"), "--device", self.pair[role]["serial"], "test", "--format", "JUNIT", "--output", str(report), str(flow)], "Run configured Maestro suite on assigned device", quiet=True)
-            if not report.is_file():
-                raise ValueError("Maestro did not produce a report")
-            tree = ET.parse(report)
-            cases = list(tree.iter("testcase"))
-            if not cases or any(c.find("failure") is not None or c.find("error") is not None for c in cases):
-                raise ValueError("Maestro report did not confirm successful tests")
-            # Raw Maestro reports can contain sensitive text. Return counts only.
-            report.unlink()
-            summary = self.work / f"{number:03}-{role}-maestro.json"
-            summary.write_text(encode({"tests": len(cases), "skipped": sum(c.find("skipped") is not None for c in cases)}))
-            self.record(summary, "lab-maestro", {})
-            return {"tests": len(cases)}
+            import shutil
+            output = self.work / f"{number:03}-{role}-maestro-private"
+            output.mkdir(mode=0o700)
+            try:
+                self.runner.run(self.checkout, [tool(self.runner.env, "maestro"), "--device", self.pair[role]["serial"], "test", "--format", "JUNIT", "--output", str(report), "--test-output-dir", str(output), str(flow)], "Run configured Maestro suite on assigned device", quiet=True)
+                if not report.is_file():
+                    raise ValueError("Maestro did not produce a report")
+                cases = list(ET.parse(report).iter("testcase"))
+                if not cases or any(c.find("failure") is not None or c.find("error") is not None for c in cases):
+                    raise ValueError("Maestro report did not confirm successful tests")
+                skipped = sum(c.find("skipped") is not None for c in cases)
+                if skipped == len(cases):
+                    raise ValueError("All Maestro cases were skipped")
+                summary = self.work / f"{number:03}-{role}-maestro.json"
+                summary.write_text(encode({"tests": len(cases), "skipped": skipped}))
+                self.record(summary, "lab-maestro", {})
+                return {"tests": len(cases), "skipped": skipped}
+            finally:
+                report.unlink(missing_ok=True)
+                shutil.rmtree(output, ignore_errors=True)
         self.foreground(base)
         if action == "screenshot":
             raw = self.png(base)

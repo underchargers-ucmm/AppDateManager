@@ -118,3 +118,10 @@ label.toggle, .fields > label.toggle { display: flex; gap: 8px; align-items: cen
 .lab-device { border: 1px solid var(--border); border-radius: 12px; padding: 16px; display: grid; gap: 12px; min-width: 0; }
 .lab-device label { display: grid; gap: 6px; color: var(--muted); }
 .lab-device select, .lab-device input { min-width: 0; width: 100%; }
+
+.lab-automation { display:grid; gap:14px; }
+.lab-automation label { display:grid; gap:6px; }
+.lab-automation .actions { flex-wrap:wrap; }
+.lab-plan { width:100%; min-height:180px; }
+.lab-screen { display:block; max-width:min(380px,100%); max-height:720px; object-fit:contain; border:1px solid var(--border); border-radius:12px; }
+.lab-permission { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
