@@ -1,0 +1,6 @@
+# Release safety
+- Use separate clean trusted checkouts. Configure dependency installation and tests explicitly; build commands are arbitrary local programs.
+- Android: reuse the exact existing keystore, alias and package name. Check APK signing certificate using apksigner verify --print-certs before distribution. Never generate a replacement key automatically. Configure increasing versionCode in the project.
+- Expo: verify the installed APK's update URL, project ID, channel and runtime version. Use Expo fingerprint tooling with the same native inputs; compare with a recorded installed build baseline. Do not infer compatibility from file extensions or git SHA. Publish only after tests and explicit approval using authenticated EAS CLI, e.g. eas update --channel CHANNEL --platform android --message COMMIT. Confirm the actual runtime in the resulting update. Never use a build command that publishes automatically before those checks exist.
+- Current engine captures output after process completion and has no timeout or cancellation. Auto mode requires a running desktop window. Credentials are handled by external tools, not stored by ADM.
+- Future: durable SQLite queue, per-project environment, Keychain signing integration, artifact receipts, runtime fingerprint gates, rollback, launchd worker, MCP with explicit release permissions.
