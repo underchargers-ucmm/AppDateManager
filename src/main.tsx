@@ -44,8 +44,9 @@ function Jobs({items, names, pick, cancel, retry}: {
   </table></div>;
 }
 
-function LiveLogs({job, jobs, choose, names}: {
+function LiveLogs({job, jobs, choose, names, query, setQuery}: {
   job?: Job; jobs: Job[]; choose: (id: number) => void; names: Record<string, string>;
+  query: string; setQuery: (value: string) => void;
 }) {
   const [lines, setLines] = useState<Log[]>([]);
   const [error, setError] = useState('');
@@ -74,7 +75,7 @@ function LiveLogs({job, jobs, choose, names}: {
   }, [jobId]);
   useEffect(() => {
     if (follow && output.current) output.current.scrollTop = output.current.scrollHeight;
-  }, [follow, lines]);
+  }, [follow, lines, query]);
   return <section className="panel">
     <div className="bar">
       <select aria-label="Select a build job" value={jobId ?? ''} onChange={e => choose(Number(e.target.value))}>
@@ -82,11 +83,12 @@ function LiveLogs({job, jobs, choose, names}: {
         {jobs.map(item => <option key={item.id} value={item.id}>#{item.id} · {names[item.project]} · {item.kind} · {id(item.sha)}</option>)}
       </select>
       {job && <Status state={job.state}/>}
+      <input aria-label="Search loaded logs" placeholder="Search loaded logs" maxLength={120} value={query} onChange={e => setQuery(e.target.value)}/>
       <label className="toggle"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)}/> Follow output</label>
     </div>
     {error && <p className="error">{error}</p>}
-    <pre ref={output} className="terminal">{lines.map(line => line.message).join('\n') ||
-      (job?.detail || (jobId ? 'Waiting for output…' : 'Select a job to inspect its output.'))}</pre>
+    <pre ref={output} className="terminal">{lines.filter(line => line.message.toLowerCase().includes(query.toLowerCase())).map(line => line.message).join('\n') ||
+      (query ? 'No matches in loaded logs.' : job?.detail || (jobId ? 'Waiting for output…' : 'Select a job to inspect its output.'))}</pre>
   </section>;
 }
 
@@ -131,6 +133,9 @@ function App() {
   const [projectId, setProjectId] = useState('');
   const [editing, setEditing] = useState<Project | 'new'>();
   const [logJob, setLogJob] = useState(0);
+  const [logQuery, setLogQuery] = useState('');
+  const [remoteEnabled, setRemoteEnabled] = useState(false);
+  const remoteView = useRef<{project: string; page: Page; ready: boolean; logJob: number; jobs: Job[]}>({project:'', page:'Dashboard', ready:false, logJob:0, jobs:[]});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -174,7 +179,7 @@ function App() {
     setPage(target); setEditing(undefined); setNotice(''); setError(''); setConfirm(undefined);
   };
   const chooseProject = (value: string) => {
-    setProjectId(value); setSerial(''); setGroup(''); setPercent(''); setTag(''); setSecret(''); setEditing(undefined); setDiagnostics(undefined);
+    setProjectId(value); setLogJob(0); setLogQuery(''); setSerial(''); setGroup(''); setPercent(''); setTag(''); setSecret(''); setEditing(undefined); setDiagnostics(undefined);
   };
   async function perform(run: () => Promise<unknown>, message = '') {
     setBusy(true); setError(''); setNotice('');
@@ -191,6 +196,45 @@ function App() {
     setPage(kind === 'fetch' ? 'Projects' : 'Build Queue');
   };
   const pick = (job: number) => {setLogJob(job); go('Live Logs');};
+  remoteView.current = {project: projectId, page, ready: !busy && !editing && !confirm && !!snapshot, logJob, jobs};
+  useEffect(() => {
+    setRemoteEnabled(false);
+    if (!projectId) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const view = remoteView.current;
+        if (disposed || view.project !== projectId) return;
+        const result = await adm<{enabled: boolean; command: null | {id: string; operation: 'navigate' | 'log_filter'; value: string}}>(
+          'ui_control_poll', {project: projectId, page: view.page, ready: view.ready});
+        if (disposed || remoteView.current.project !== projectId) return;
+        setRemoteEnabled(result.enabled);
+        if (result.command) {
+          const cmd = result.command;
+          const latest = remoteView.current;
+          const allowed = ['Dashboard','Projects','Build Queue','Live Logs','Build History','Artifacts','Device Lab','Environment'];
+          let applied = false;
+          if (latest.ready && allowed.includes(latest.page)) {
+            if (cmd.operation === 'navigate' && allowed.includes(cmd.value)) {
+              setPage(cmd.value as Page); setEditing(undefined); setNotice('Remote UI navigation'); setError('');
+              if (cmd.value === 'Live Logs' && !latest.jobs.some(j => j.id === latest.logJob)) setLogJob(latest.jobs[0]?.id ?? 0);
+              applied = true;
+            } else if (cmd.operation === 'log_filter') {
+              setLogQuery(cmd.value); setPage('Live Logs'); setNotice('Remote log search'); setError('');
+              if (!latest.jobs.some(j => j.id === latest.logJob)) setLogJob(latest.jobs[0]?.id ?? 0);
+              applied = true;
+            }
+          }
+          await adm('ui_control_ack', {project: projectId, id: cmd.id, applied});
+        }
+      } catch (err) {
+        if (!disposed) {setRemoteEnabled(false); setNotice('Remote UI connection unavailable: ' + explain(err));}
+      } finally {if (!disposed) timer = setTimeout(poll, 2000);}
+    };
+    void poll();
+    return () => {disposed = true; clearTimeout(timer);};
+  }, [projectId]);
   const work = (project: Project, kind: string, fields: Record<string, unknown> = {}) =>
     void perform(() => jobAction(project, kind, fields), 'Job queued.');
   const showJobs = (items: Job[]) => <Jobs items={items} names={names} pick={pick}
@@ -229,6 +273,10 @@ function App() {
             onChange={e => chooseProject(e.target.value)}>
             <option value="">All projects</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>}
+          {projectId && <label className="toggle"><input type="checkbox" aria-label="Allow remote UI control for selected project" checked={remoteEnabled} onChange={e => {
+            const enabled = e.target.checked;
+            void perform(async () => {await adm('ui_control_enable', {project: projectId, enabled}); setRemoteEnabled(enabled);}, enabled ? 'Remote navigation enabled for this project.' : 'Remote navigation disabled.');
+          }}/> Remote UI</label>}
           {!editing && ['Dashboard', 'Projects'].includes(page) && <button className="primary" onClick={() => {
             go('Projects'); setEditing('new');
           }}>＋ Add project</button>}
@@ -299,7 +347,7 @@ function App() {
       </section>}
 
       {snapshot && page === 'Live Logs' && <LiveLogs key={logJob} job={allJobs.find(job => job.id === logJob)}
-        jobs={jobs} choose={setLogJob} names={names}/>}
+        jobs={jobs} choose={setLogJob} names={names} query={logQuery} setQuery={setLogQuery}/>}
 
       {snapshot && page === 'Build History' && <section className="panel">
         <div className="section-heading"><h2>Completed jobs</h2><select aria-label="Filter by result" value={history} onChange={e => setHistory(e.target.value)}>
