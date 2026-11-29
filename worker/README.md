@@ -34,3 +34,35 @@ Default tools read local project metadata, queue state, redacted logs, and recei
 ```
 
 `publish_ota` and `rollback_release` require their own grants and an approval for the exact SHA and channel. The server exposes stdio only. It has no shell or credential access tools.
+
+
+## Remote desktop control (next release, initial implementation)
+
+The desktop and MCP continue to share the existing worker database. The project-scoped UI
+mailbox is not an OS-wide input driver. For a future installed bundle containing protocol
+revision 3, retain the existing explicit project and operation grants, add
+`--allow control_adm_ui`, restart the existing tunnel, and refresh its tool discovery.
+On the actual desktop, select the authorized project and turn on **Remote UI** in the header.
+Uncheck it to stop accepting new remote desktop commands. The app must be open on a supported
+page; credentials, release approvals, settings and active dialogs are not remote-controlled.
+
+- `get_adm_ui_status(project)`: enabled/connected status, safe page and command receipt.
+- `control_adm_ui(project, "navigate", "Live Logs")`: navigate the actual desktop.
+- `control_adm_ui(project, "log_filter", "error")`: open Live Logs and update its real input.
+- `search_build_logs(project, job, query, after=0, limit=100)`: search persisted redacted logs
+  independently of the desktop's last 5,000 loaded lines.
+
+Only one command can be in flight per project. Commands expire after 15 seconds, require
+a live desktop heartbeat, and are not replayed after dispatch. "Applied" means the desktop
+accepted the state change, not screenshot-confirmed visual success. Do not submit secrets
+as log search terms. The first implementation does not expose arbitrary clicks, pointer
+coordinates, screenshots, system-wide Accessibility control, or file/gallery operations.
+
+Expo builds using the built-in adapter now resolve the actual Expo application config
+before running configured tests and native generation, and stop on invalid configuration
+or package mismatch without repeatedly retrying. No resolved config values are emitted.
+Custom build commands are unchanged. Fix the required project inputs before retrying.
+
+Focused regression tests: `cd worker && python3 -m unittest test_remote_ui_preflight.py`.
+A signed desktop release and real macOS UI/MCP smoke test are required before declaring
+these capabilities available on an installed app.
