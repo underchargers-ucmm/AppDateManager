@@ -153,6 +153,32 @@ def run_tests(runner, checkout, cwd, project, sha):
         runner.run(cwd, commands[key], f"Run {key} validation")
     clean_tracked(runner, checkout, sha)
 
+class ConfigurationBlocked(ValueError):
+    """Deterministic preflight failure; changing inputs is required before retry."""
+
+
+def expo_config_preflight(runner, cwd, project):
+    # Resolve the actual trusted checkout's config with the same environment as
+    # prebuild. Never emit the resolved config or its environment to logs.
+    if project["adapter"] != "expo" or project["commands"]["build"]:
+        return
+    try:
+        config = json.loads(runner.text(
+            cwd, ["npx", "--no-install", "expo", "config", "--type", "public", "--json"],
+            "Preflight Expo application configuration", quiet=True))
+    except (Failed, ValueError) as error:
+        raise ConfigurationBlocked(
+            "Expo configuration preflight failed. Review required project environment variables, "
+            "credential registration, backend identity, and Expo profile before retrying."
+        ) from error
+    if not isinstance(config, dict):
+        raise ConfigurationBlocked("Expo configuration must resolve to an object.")
+    expected = project["android"]["package"]
+    if expected and config.get("android", {}).get("package") != expected:
+        raise ConfigurationBlocked("Expo Android package differs from the configured release identity.")
+    runner.log("Expo configuration preflight passed (configuration values omitted)")
+
+
 def prepare_android(runner, checkout, cwd, project, sha):
     if runner.env.get("ANDROID_HOME") and runner.env.get("ANDROID_SDK_ROOT") not in (None, runner.env["ANDROID_HOME"]):
         raise ValueError("ANDROID_HOME and ANDROID_SDK_ROOT point to different installations")
@@ -434,6 +460,8 @@ def execute(job, runner, project, request):
             raise ValueError("Uncertain Expo release not found")
         return expo.reconcile(runner, cwd, project, release, secrets_for(runner, project, {"EXPO_TOKEN"}), request.get("group"))
     prepare(runner, checkout, cwd, project)
+    if kind in ("build", "auto", "publish", "rollback") or (kind == "tests" and project["android"]["maestro"]):
+        expo_config_preflight(runner, cwd, project)
     run_tests(runner, checkout, cwd, project, sha)
     if kind == "tests":
         if project["android"]["maestro"]:
@@ -472,6 +500,7 @@ def process(job, lock_fd):
     runner = Runner(job, lock_fd, configured_env(project["env"]))
     runner.stop = lambda: STOP
     sleeper = None
+    blocked = False
     try:
         with database() as db:
             prevent_sleep = setting(db, "prevent_sleep", False)
@@ -481,6 +510,7 @@ def process(job, lock_fd):
         detail = execute(job, runner, project, request)
         state = "skipped" if detail == "Commit already processed" else "success"
     except Exception as error:
+        blocked = isinstance(error, ConfigurationBlocked)
         state = "cancelled" if isinstance(error, Cancelled) else "failed"
         if isinstance(error, (ValueError, Cancelled, Failed)) and not isinstance(error, (json.JSONDecodeError, UnicodeError)):
             detail = runner.redact(str(error))
@@ -501,7 +531,7 @@ def process(job, lock_fd):
             state, detail = "uncertain", "Expo publication outcome unknown. Reconcile the receipt before retrying."
         elif current["cancel"]:
             state, detail = "cancelled", "Cancelled"
-        elif state == "failed" and job["kind"] in ("auto", "build", "tests", "fetch") and job["attempt"] <= project["retries"]:
+        elif state == "failed" and not blocked and job["kind"] in ("auto", "build", "tests", "fetch") and job["attempt"] <= project["retries"]:
             state = "queued"
             runner_note = f"{detail} Retrying automatically."
             db.execute("UPDATE jobs SET state=?,detail=?,available=? WHERE id=?",
