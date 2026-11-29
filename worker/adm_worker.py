@@ -677,7 +677,82 @@ def diagnostics(project):
             result[name + " check"] = "Tool did not respond"
     return result
 
+UI_PAGES = ("Dashboard", "Projects", "Build Queue", "Live Logs", "Build History", "Artifacts", "Device Lab", "Environment")
+
+
+def ui_control(action, data):
+    """A bounded mailbox for the actual ADM webview, not an OS input bridge."""
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        project = project_row(db, data["project"])["id"]
+        key = "ui_control:" + project
+        state = setting(db, key, {})
+        now = time.time()
+        if action == "ui_control_enable":
+            # This is only exposed to the local desktop, never as an MCP tool.
+            if type(data.get("enabled")) is not bool:
+                raise ValueError("Expected explicit local UI authorization")
+            state = {"enabled": data["enabled"], "heartbeat": 0, "page": None, "command": None}
+        elif action == "ui_control_poll":
+            if not state.get("enabled"):
+                return {"enabled": False, "command": None}
+            page = data.get("page")
+            if page not in UI_PAGES:
+                page = None
+            state.update(heartbeat=now, page=page)
+            command = state.get("command")
+            if command and command["state"] == "pending":
+                if command["expires"] < now:
+                    command["state"] = "expired"
+                elif page is not None and data.get("ready") is True:
+                    command["state"] = "dispatched"
+                    put_setting(db, key, state)
+                    return {"enabled": True, "command": command}
+            if command and command["state"] == "dispatched" and command["expires"] < now:
+                command["state"] = "expired"
+        elif action == "ui_control_ack":
+            command = state.get("command")
+            if not state.get("enabled") or not command or command["id"] != data.get("id") or command["state"] != "dispatched":
+                raise ValueError("No matching in-flight UI operation")
+            command["state"] = "applied" if data.get("applied") is True else "rejected"
+        elif action == "ui_control_submit":
+            if not state.get("enabled") or now - state.get("heartbeat", 0) > 15 or state.get("page") not in UI_PAGES:
+                raise ValueError("Open ADM, select this project and enable remote UI control locally")
+            old = state.get("command")
+            if old and old["state"] in ("pending", "dispatched") and old["expires"] >= now:
+                raise ValueError("A UI operation is already in flight")
+            operation = data.get("operation")
+            value = data.get("value")
+            if operation == "navigate":
+                if value not in UI_PAGES:
+                    raise ValueError("Unsupported ADM screen")
+            elif operation == "log_filter":
+                if not isinstance(value, str) or len(value) > 120 or any(ord(c) < 32 for c in value):
+                    raise ValueError("Enter a bounded, non-sensitive log search term")
+            else:
+                raise ValueError("Unsupported UI operation")
+            state["command"] = {"id": os.urandom(16).hex(), "operation": operation,
+                                "value": value, "state": "pending", "expires": now + 15}
+        elif action == "ui_control_status":
+            command = state.get("command")
+            return {"enabled": bool(state.get("enabled")),
+                    "connected": now - state.get("heartbeat", 0) <= 15,
+                    "page": state.get("page"), "command": None if not command else {
+                        "id": command["id"], "operation": command["operation"],
+                        "state": "expired" if command["state"] in ("pending", "dispatched") and command["expires"] < now else command["state"]}}
+        else:
+            raise ValueError("Unsupported UI bridge request")
+        put_setting(db, key, state)
+        if action == "ui_control_poll":
+            return {"enabled": bool(state.get("enabled")), "command": None}
+        if action == "ui_control_submit":
+            return {"id": state["command"]["id"], "state": "pending"}
+        return {"enabled": bool(state.get("enabled"))}
+
+
 def call(action, data):
+    if action in ("ui_control_enable", "ui_control_poll", "ui_control_ack", "ui_control_submit", "ui_control_status"):
+        return ui_control(action, data)
     if action == "test_accounts":
         import adm_test_accounts
         return adm_test_accounts.run(data["project"], data["operation"], data)
