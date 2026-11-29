@@ -637,6 +637,14 @@ def diagnostics(project):
     return result
 
 def call(action, data):
+    if action in ("device_lab_inventory", "device_lab_save_pair"):
+        import adm_device_lab as lab
+        with database() as db:
+            project = project_row(db, data["project"])
+        env = configured_env(project["env"])
+        if action == "device_lab_inventory":
+            return lab.inventory(project["id"], env)
+        return lab.save_pair(project["id"], data["pair"], env)
     if action == "wake":
         ensure_worker()
         return True

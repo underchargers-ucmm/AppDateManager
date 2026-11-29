@@ -4,11 +4,13 @@ import {createRoot} from 'react-dom/client';
 import {adm, active, androidAdapters, stamp, type Job, type Log, type Project, type Snapshot} from './adm';
 import {Field, ProjectEditor} from './project';
 import './style.css';
+import {DeviceLab} from './device-lab';
+import {NavIcon} from './nav-icon';
 
 const navigation = [
   ['Workspace', [['Dashboard', '◫'], ['Projects', '▱'], ['Build Queue', '≋'], ['Live Logs', '⌁'], ['Build History', '◷']]],
   ['Release', [['Artifacts', '◇'], ['OTA Updates', '↗'], ['Credentials', '⚿']]],
-  ['System', [['Environment', '⊞'], ['Settings', '⚙']]],
+  ['System', [['Device Lab', '▣'], ['Environment', '⊞'], ['Settings', '⚙']]],
 ] as const;
 type Page = typeof navigation[number][1][number][0];
 type Confirm = {text: string; label: string; run: () => Promise<void>};
@@ -209,9 +211,9 @@ function App() {
       <div className="brand"><span className="app-icon" aria-hidden="true">◇</span><div><b>AppDateManager</b><small>Local build workspace</small></div></div>
       <nav aria-label="Workspace">
         {navigation.map(([section, links]) => <div className="nav-section" key={section}><div className="nav-label">{section}</div>
-          {links.map(([label, glyph]) => <button key={label} aria-current={page === label ? 'page' : undefined}
+          {links.map(([label]) => <button key={label} aria-current={page === label ? 'page' : undefined}
             className={page === label ? 'selected' : ''} onClick={() => go(label)}>
-            <span className="nav-icon" aria-hidden="true">{glyph}</span>{label}
+            <span className="nav-icon" aria-hidden="true"><NavIcon label={label}/></span>{label}
             {label === 'Build Queue' && queued.length > 0 && <span className="count">{queued.length}</span>}
           </button>)}
         </div>)}
@@ -236,6 +238,10 @@ function App() {
       {notice && <div className="notice banner" role="status">{notice}</div>}
       {busy && <div className="progress" role="status" aria-label="Working"/>}
       {!snapshot && !error && <section className="panel"><Empty>Loading local workspace…</Empty></section>}
+
+      {snapshot && page === 'Device Lab' && (selected && androidAdapters.has(selected.adapter)
+        ? <DeviceLab key={selected.id} project={selected} edit={() => {go('Projects'); setEditing(selected);}}/>
+        : <section className="panel"><Empty>Select an Android project to configure test devices.</Empty></section>)}
 
       {snapshot && page === 'Dashboard' && <>
         <div className="metrics">

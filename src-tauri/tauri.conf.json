@@ -43,6 +43,7 @@
       "../worker/adm_worker.py": "worker/adm_worker.py",
       "../worker/adm_store.py": "worker/adm_store.py",
       "../worker/adm_android.py": "worker/adm_android.py",
+      "../worker/adm_device_lab.py": "worker/adm_device_lab.py",
       "../worker/adm_expo.py": "worker/adm_expo.py",
       "../worker/adm_keychain.py": "worker/adm_keychain.py",
       "../worker/adm_process.py": "worker/adm_process.py",

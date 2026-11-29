@@ -112,3 +112,9 @@ label.toggle, .fields > label.toggle { display: flex; gap: 8px; align-items: cen
   .panel { padding-inline: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { .progress { animation: none; } }
+
+.nav-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.lab-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 16px 0; }
+.lab-device { border: 1px solid var(--border); border-radius: 12px; padding: 16px; display: grid; gap: 12px; min-width: 0; }
+.lab-device label { display: grid; gap: 6px; color: var(--muted); }
+.lab-device select, .lab-device input { min-width: 0; width: 100%; }

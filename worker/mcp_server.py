@@ -126,6 +126,17 @@ def rollback_release(project: str, release: int, sha: str, channel: str, approve
     return call("queue", {"project": project, "kind": "rollback", "sha": sha, "channel": channel,
                           "release": release, "approved": approved})
 
+@mcp.tool()
+def get_device_lab(project: str) -> dict:
+    """Read Android verification and assigned test device status for a scoped project."""
+    if project not in PROJECTS:
+        raise ValueError("Start this stdio server with the exact project ID")
+    result = call("device_lab_inventory", {"project": project})
+    pair = result.get("pair") or {}
+    assigned = {row["serial"] for row in pair.values()}
+    return {"pair": pair, "devices": [row for row in result["devices"] if row["serial"] in assigned],
+            "verification": result["verification"]}
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
