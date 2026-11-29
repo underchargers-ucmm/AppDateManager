@@ -156,28 +156,60 @@ def confirm_identity(project, role, confirmed):
     return identities
 
 def signing_preflight(project, env):
-    """Compare the operator-selected existing private-key alias to trusted pins.
-    This never generates keys, exports passwords, or automatically replaces pins.
-    """
+    """Verify the local key entry and optional private-key access without exporting secrets."""
     config = project["android"]
+    def reply(code, detail, key_password="not_checked", status="blocked"):
+        return {"status": status, "code": code, "detail": detail, "key_password": key_password}
     if not config["package"] or not config["sha1"] or not config["sha256"]:
-        return {"status": "blocked", "detail": "Set the verified production package and both trusted certificate pins first."}
+        return reply("identity_missing", "Set the verified production package and both trusted certificate pins first.")
     if not config["keystore"] or not config["alias"] or not pathlib.Path(config["keystore"]).is_file():
-        return {"status": "blocked", "detail": "Select the existing local release keystore and its alias."}
-    if not tool(env, "keytool", required=False):
-        return {"status": "blocked", "detail": "Install the project JDK with keytool."}
+        return reply("keystore_missing", "Select the existing local release keystore and its alias.")
+    binary = tool(env, "keytool", required=False)
+    if not binary:
+        return reply("keytool_missing", "Install the project JDK with keytool.")
     try:
         password = keychain.get(project["id"], "ADM_STORE_PASSWORD")
-        result = subprocess.run(
-            [tool(env, "keytool"), "-J-Duser.language=en", "-J-Duser.country=US", "-list", "-v",
-             "-keystore", config["keystore"], "-alias", config["alias"], "-storepass:env", "ADM_STORE_PASSWORD"],
-            env={**env, "ADM_STORE_PASSWORD": password}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
-        if result.returncode or "PrivateKeyEntry" not in result.stdout:
-            return {"status": "blocked", "detail": "Cannot verify the private-key alias. Check the local Keychain credential and keystore."}
-        check_certs(java_certificates(result.stdout), config)
+    except (ValueError, OSError):
+        return reply("store_credential_unavailable", "Keystore password is missing or unavailable in the local Keychain.")
+    if not password:
+        return reply("store_credential_empty", "Save the original keystore password in ADM Credentials.")
+    common = [binary, "-J-Duser.language=en", "-J-Duser.country=US"]
+    options = ["-keystore", config["keystore"], "-alias", config["alias"], "-storepass:env", "ADM_STORE_PASSWORD"]
+    private_env = {**env, "ADM_STORE_PASSWORD": password}
+    try:
+        result = subprocess.run(common + ["-list", "-v"] + options, env=private_env,
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        if result.returncode:
+            # Never include raw subprocess text in a remote response.
+            error = (result.stdout + result.stderr).lower()
+            if "password was incorrect" in error or "keystore was tampered with" in error or "password verification failed" in error:
+                return reply("store_password_rejected", "The original keystore password was rejected. Update ADM_STORE_PASSWORD locally.")
+            if "alias" in error and "does not exist" in error:
+                return reply("alias_not_found", "The configured alias does not exist in this keystore.")
+            return reply("keytool_list_failed", "Keytool could not read this keystore. Review the local file and JDK.")
+        if "PrivateKeyEntry" not in result.stdout:
+            return reply("not_private_key", "The selected alias is not a private-key entry.")
+        try:
+            check_certs(java_certificates(result.stdout), config)
+        except ValueError:
+            return reply("certificate_mismatch", "The certificate does not match both trusted pins. Review the selected identity locally.")
+        try:
+            key_password = keychain.get(project["id"], "ADM_KEY_PASSWORD")
+        except (ValueError, OSError):
+            return reply("key_credential_unavailable", "Certificate pins match, but ADM_KEY_PASSWORD is unavailable.", "missing")
+        if not key_password:
+            return reply("key_credential_empty", "Certificate pins match, but the key password is empty.", "missing")
+        # A certificate request signs a public CSR without modifying the keystore.
+        # Discard the CSR and all process output. No key or password leaves the Mac.
+        proof = subprocess.run(common + ["-certreq"] + options + ["-keypass:env", "ADM_KEY_PASSWORD"],
+                               env={**private_env, "ADM_KEY_PASSWORD": key_password},
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        if proof.returncode:
+            return reply("key_access_failed", "Certificate pins match, but private-key access failed. Check ADM_KEY_PASSWORD and JDK.", "failed")
     except (ValueError, OSError, subprocess.TimeoutExpired):
-        return {"status": "blocked", "detail": "Keystore identity not verified. Check Keychain access, alias and trusted certificate pins."}
-    return {"status": "passed", "detail": "Existing private-key entry matches both trusted certificate pins. Signed build and version checks are still required."}
+        return reply("keytool_unavailable", "Local keytool verification could not finish. Check JDK and Keychain access.")
+    return reply("verified", "Existing private-key entry, certificate pins and local signing access verified. Signed APK validation is still required.", "passed", "passed")
+
 
 # This is a bounded, typed action vocabulary, not a shell or an arbitrary
 # device command proxy. Device state mutations share the existing worker queue.

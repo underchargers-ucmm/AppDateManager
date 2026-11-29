@@ -9,10 +9,12 @@ import plistlib
 from mcp.server.fastmcp import FastMCP, Image
 
 from adm_store import database, project_row
-from adm_worker import call
+from adm_worker import call, configured_env, worker_active
+import adm_android
+import adm_remote
 
 mcp = FastMCP("AppDateManager")
-WRITES = {"fetch_repository", "run_tests", "start_build", "cancel_build", "publish_ota", "rollback_release", "run_device_lab"}
+WRITES = {"fetch_repository", "run_tests", "start_build", "cancel_build", "publish_ota", "rollback_release", "run_device_lab", "update_project_release_config", "verify_project_signing"}
 ALLOWED = set()
 PROJECTS = set()
 
@@ -127,11 +129,66 @@ def rollback_release(project: str, release: int, sha: str, channel: str, approve
     return call("queue", {"project": project, "kind": "rollback", "sha": sha, "channel": channel,
                           "release": release, "approved": approved})
 
+def scoped(project):
+    if bundled_version() != START_VERSION:
+        raise ValueError("ADM was updated. Restart the configured MCP tunnel service.")
+    if project not in PROJECTS:
+        raise ValueError("Start this stdio server with the exact project ID")
+
+
+@mcp.tool()
+def get_adm_capabilities() -> dict:
+    """Report this MCP process version and explicit local operation grants."""
+    return {"protocol_revision": 2, "bundle_version": START_VERSION,
+            "installed_version": bundled_version(), "restart_required": bundled_version() != START_VERSION,
+            "granted_operations": sorted(ALLOWED), "granted_projects": sorted(PROJECTS),
+            "capabilities": ["release_config", "credential_status", "signing_preflight", "system_diagnostics", "device_lab"]}
+
+
+@mcp.tool()
+def get_project_release_config(project: str) -> dict:
+    """Read scoped release settings, public certificate pins, and registered credential names only."""
+    scoped(project)
+    return adm_remote.get_release_config(project)
+
+
+@mcp.tool()
+def update_project_release_config(project: str, expected_revision: str, patch: dict, approved: bool = False) -> dict:
+    """Patch only initial Android package/pins, monotonic version floor and typed production package/version variables. Requires exact revision and explicit approval. No command, repository, signing path, secret, backend or OTA authorization edits."""
+    grant("update_project_release_config", project)
+    return adm_remote.update_release_config(project, expected_revision, patch, approved)
+
+
+@mcp.tool()
+def get_credential_status(project: str) -> dict:
+    """Report whether managed credentials are registered. Never return or read their values."""
+    scoped(project)
+    with database() as db:
+        return adm_remote.credential_status(db, project)
+
+
+@mcp.tool()
+def verify_project_signing(project: str) -> dict:
+    """Run bounded local keystore and private-key access preflight. Returns sanitized status only, not passwords, key material or subprocess output."""
+    grant("verify_project_signing", project)
+    return call("device_lab_signing", {"project": project})
+
+
+@mcp.tool()
+def get_system_diagnostics(project: str) -> dict:
+    """Read scoped queue state and local tool availability; no raw environment, logs, device serials or secrets."""
+    scoped(project)
+    env = configured_env(current(project)["env"])
+    names = ("git", "node", "npm", "java", "javac", "keytool", "adb", "apksigner", "apkanalyzer", "emulator", "maestro", "eas")
+    return {**adm_remote.queue_status(project), "worker_running": worker_active(),
+            "tools": {name: bool(adm_android.tool(env, name, required=False)) for name in names},
+            "bundle_version": START_VERSION}
+
+
 @mcp.tool()
 def get_device_lab(project: str) -> dict:
     """Read Android verification and assigned test device status for a scoped project."""
-    if project not in PROJECTS:
-        raise ValueError("Start this stdio server with the exact project ID")
+    scoped(project)
     result = call("device_lab_inventory", {"project": project})
     pair = result.get("pair") or {}
     assigned = {row["serial"] for row in pair.values()}
