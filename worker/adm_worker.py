@@ -388,6 +388,17 @@ def execute(job, runner, project, request):
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if kind == "device_lab":
+        import adm_device_lab as lab
+        checkout = None
+        if any(step["action"] == "maestro" for step in request["steps"]):
+            checkout, sha = workspace(runner, project, job)
+            if sha != request["sha"]:
+                raise ValueError("Maestro source SHA differs from the approved APK")
+        def record(path, artifact_kind, info):
+            with database() as db:
+                record_artifact(db, job, path, artifact_kind, info)
+        return lab.run_lab(runner, project, job, request, work, record, checkout)
     if kind == "baseline":
         return baseline(runner, project, job, request, work)
     if kind == "distribute":
@@ -536,7 +547,7 @@ def recover():
         db.execute("UPDATE releases SET state='uncertain' WHERE state='submitting'")
         db.execute("UPDATE jobs SET state='uncertain',detail='Worker interrupted during Expo publication. Reconcile the receipt.',finished=? WHERE state='publishing'",
                    (time.time(),))
-        db.execute("""UPDATE jobs SET state=CASE WHEN cancel=1 THEN 'cancelled' WHEN kind IN ('distribute','rollout') THEN 'failed'
+        db.execute("""UPDATE jobs SET state=CASE WHEN cancel=1 THEN 'cancelled' WHEN kind IN ('distribute','rollout','device_lab') THEN 'failed'
                     WHEN attempt>json_extract(snapshot,'$.retries') THEN 'failed' ELSE 'queued' END,
                     detail='Worker interrupted. Check the job before retrying any external action.',available=? WHERE state='running'""", (time.time(),))
 
@@ -637,13 +648,19 @@ def diagnostics(project):
     return result
 
 def call(action, data):
-    if action in ("device_lab_inventory", "device_lab_save_pair"):
+    if action in ("device_lab_inventory", "device_lab_save_pair", "device_lab_enable", "device_lab_result", "device_lab_screen"):
         import adm_device_lab as lab
         with database() as db:
             project = project_row(db, data["project"])
         env = configured_env(project["env"])
         if action == "device_lab_inventory":
             return lab.inventory(project["id"], env)
+        if action == "device_lab_enable":
+            return lab.set_enabled(project["id"], data["enabled"])
+        if action == "device_lab_result":
+            return lab.read_report(project["id"], data["job"])
+        if action == "device_lab_screen":
+            return lab.read_screen(project["id"], data["job"], data["artifact"])
         return lab.save_pair(project["id"], data["pair"], env)
     if action == "wake":
         ensure_worker()
@@ -765,6 +782,13 @@ def call(action, data):
             raise ValueError("Unknown ADM operation")
         project = project_row(db, data["project"])
         kind = data["kind"]
+        if kind == "device_lab":
+            import adm_device_lab as lab
+            request = lab.prepare_request(db, project, data)
+            number = queue(db, project, kind, request)
+            db.commit()
+            ensure_worker()
+            return number
         if kind not in ("fetch", "build", "tests", "baseline", "publish", "reconcile", "rollback", "rollout", "distribute"):
             raise ValueError("Unknown job type")
         if kind in ("publish", "rollback", "rollout", "distribute") and data.get("approved") is not True:

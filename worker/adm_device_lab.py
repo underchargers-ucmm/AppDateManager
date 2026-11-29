@@ -1,15 +1,24 @@
-"""Android preflight and local two-device profile mapping, without device mutations."""
+"""Android preflight, dedicated device assignments and queued local test automation."""
+import base64
 import json
+import math
+import os
 import pathlib
 import re
+import struct
 import subprocess
+import time
+import uuid
+import xml.etree.ElementTree as ET
 
-from adm_android import tool
-from adm_store import database, project_row, setting, put_setting
+from adm_android import tool, inspect
+from adm_store import ROOT, database, project_row, setting, put_setting, digest_file, encode, contained, integer
+from adm_process import Failed
 
 ROLES = ("client", "tasker")
 AVD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 SERIAL = re.compile(r"emulator-[0-9]{4,5}")
+DEVICE = re.compile(r"[A-Za-z0-9_.:-]{1,120}")
 
 def probe(env, name, *args):
     binary = tool(env, name, required=False)
@@ -36,25 +45,39 @@ def validate_pair(pair):
         row = pair[role]
         if not isinstance(row, dict) or set(row) != {"avd", "serial"}:
             raise ValueError("Only AVD and serial are accepted; never enter credentials")
-        if not isinstance(row["avd"], str) or not AVD.fullmatch(row["avd"]) or not isinstance(row["serial"], str) or not SERIAL.fullmatch(row["serial"]):
-            raise ValueError("Select a valid AVD and emulator serial")
-        port = int(row["serial"].split("-")[1])
-        if port % 2 or not 5554 <= port <= 5682:
-            raise ValueError("Choose an even emulator port from 5554 to 5682")
-    if any(pair["client"][key] == pair["tasker"][key] for key in ("avd", "serial")):
-        raise ValueError("Client and Tasker must have distinct AVDs and serials")
+        if not isinstance(row["avd"], str) or not isinstance(row["serial"], str) or not DEVICE.fullmatch(row["serial"]):
+            raise ValueError("Select a valid dedicated test device")
+        if SERIAL.fullmatch(row["serial"]):
+            if not AVD.fullmatch(row["avd"]):
+                raise ValueError("Select the AVD matching the emulator serial")
+            port = int(row["serial"].split("-")[1])
+            if port % 2 or not 5554 <= port <= 5682:
+                raise ValueError("Choose an even emulator port from 5554 to 5682")
+        elif row["avd"]:
+            raise ValueError("Physical test devices must leave AVD blank")
+    if pair["client"]["serial"] == pair["tasker"]["serial"] or (pair["client"]["avd"] and pair["client"]["avd"] == pair["tasker"]["avd"]):
+        raise ValueError("Client and Tasker must have distinct devices")
     return pair
 
 def save_pair(project, pair, env):
     pair = validate_pair(pair)
     available = (probe(env, "emulator", "-list-avds") or "").splitlines()
-    if any(row["avd"] not in available for row in pair.values()):
-        raise ValueError("Create both Google Play AVDs locally first")
+    if any(row["avd"] and row["avd"] not in available for row in pair.values()):
+        raise ValueError("Create the configured AVDs locally first")
+    detected = {row["serial"]: row["state"] for row in parse_devices(probe(env, "adb", "devices"))}
+    if any(not row["avd"] and detected.get(row["serial"]) != "device" for row in pair.values()):
+        raise ValueError("Connect and authorize the dedicated physical test phone first")
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         project_row(db, project)
-        if setting(db, "self_update_pending", None) or db.execute("SELECT 1 FROM jobs WHERE state IN ('running','publishing')").fetchone():
-            raise ValueError("Wait for active jobs or ADM update to finish")
+        if setting(db, "self_update_pending", None) or db.execute("SELECT 1 FROM jobs WHERE state IN ('running','publishing') OR (kind='device_lab' AND state='queued')").fetchone():
+            raise ValueError("Finish active and queued Device Lab jobs before changing assignments")
+        for row in db.execute("SELECT key,value FROM settings WHERE key LIKE 'device_lab:%' AND key<>?", ("device_lab:" + project,)):
+            other = json.loads(row["value"])
+            if {x["serial"] for x in pair.values()} & {x["serial"] for x in other.values()} or {x["avd"] for x in pair.values() if x["avd"]} & {x["avd"] for x in other.values() if x["avd"]}:
+                raise ValueError("A test device is already assigned to another project")
+        if setting(db, "device_lab:" + project, None) != pair:
+            put_setting(db, "device_lab_enabled:" + project, False)
         put_setting(db, "device_lab:" + project, pair)
     return pair
 
@@ -81,6 +104,7 @@ def inventory(project, env):
     with database() as db:
         p = project_row(db, project)
         pair = setting(db, "device_lab:" + project, None)
+        enabled = setting(db, "device_lab_enabled:" + project, False) is True
         head = p["remote_sha"]
         validated = db.execute("SELECT 1 FROM jobs WHERE project=? AND sha=? AND state='success' AND kind IN ('tests','build','auto') LIMIT 1", (project,head)).fetchone()
         record = db.execute("SELECT a.metadata,j.sha FROM artifacts a JOIN jobs j ON j.id=a.job WHERE a.project=? AND a.kind IN ('apk','aab') AND j.state='success' AND j.sha=? ORDER BY a.id DESC LIMIT 1", (project,head)).fetchone()
@@ -92,6 +116,507 @@ def inventory(project, env):
              "adb": probe(env, "adb", "version") is not None,
              "apksigner": probe(env, "apksigner", "version") is not None,
              "apkanalyzer": bool(tool(env, "apkanalyzer", required=False))}
-    return {"pair": pair, "devices": parse_devices(probe(env, "adb", "devices")),
+    return {"pair": pair, "enabled": enabled, "devices": parse_devices(probe(env, "adb", "devices")),
             "avds": [x.strip() for x in (probe(env, "emulator", "-list-avds") or "").splitlines() if AVD.fullmatch(x.strip())],
             "verification": verification_rows(p["android"], head, bool(validated), receipt, tools)}
+
+
+# This is a bounded, typed action vocabulary, not a shell or an arbitrary
+# device command proxy. Device state mutations share the existing worker queue.
+OPERATIONS = {
+    "boot": (), "stop": (), "install": (), "launch": (), "screenshot": (),
+    "find": ("selector",), "tap_view": ("selector",), "tap": ("x", "y"),
+    "swipe": ("x", "y", "x2", "y2", "duration_ms"), "text": ("text",),
+    "back": (), "wait": ("seconds",), "gps": ("latitude", "longitude"),
+    "permission": ("permission", "granted"), "offline": (), "online": (),
+    "crashes": (), "maestro": (),
+}
+NO_ARTIFACT = {"boot", "stop", "wait", "online"}
+PERMISSIONS = {
+    "camera": ("android.permission.CAMERA",),
+    "microphone": ("android.permission.RECORD_AUDIO",),
+    "location": ("android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"),
+    "notifications": ("android.permission.POST_NOTIFICATIONS",),
+}
+SYSTEM_DIALOGS = {"com.android.permissioncontroller", "com.google.android.permissioncontroller"}
+SAFE_TEXT = re.compile(r"[A-Za-z0-9 @._,+-]{1,120}")
+PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+")
+BOUNDS = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+
+def validate_steps(steps):
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 60:
+        raise ValueError("Provide 1–60 Device Lab steps")
+    for step in steps:
+        if not isinstance(step, dict) or step.get("role") not in ROLES or step.get("action") not in OPERATIONS:
+            raise ValueError("Choose a supported action and assigned role")
+        action = step["action"]
+        if set(step) != {"role", "action", *OPERATIONS[action]}:
+            raise ValueError("Unexpected or missing fields in Device Lab step")
+        if action in {"find", "tap_view"}:
+            if not isinstance(step["selector"], str) or not 1 <= len(step["selector"]) <= 160 or any(ord(c) < 32 for c in step["selector"]):
+                raise ValueError("Use a short exact accessibility label, text or resource ID")
+        if action in {"tap", "swipe"}:
+            for key in ("x", "y", "x2", "y2") if action == "swipe" else ("x", "y"):
+                integer(step[key], 0, 8192, "Screen coordinate")
+            if action == "swipe":
+                integer(step["duration_ms"], 100, 3000, "Swipe duration")
+        if action == "wait":
+            integer(step["seconds"], 1, 30, "Wait seconds")
+        if action == "gps":
+            for key, limit in (("latitude", 90), ("longitude", 180)):
+                value = step[key]
+                if type(value) not in (float, int) or not math.isfinite(value) or not -limit <= value <= limit:
+                    raise ValueError("Use valid simulated coordinates")
+        if action == "permission" and (step["permission"] not in PERMISSIONS or type(step["granted"]) is not bool):
+            raise ValueError("Choose a supported runtime permission and grant/revoke")
+        if action == "text" and (not isinstance(step["text"], str) or not SAFE_TEXT.fullmatch(step["text"])):
+            raise ValueError("Use simple synthetic text; never enter passwords, tokens or shell syntax")
+    return steps
+
+def set_enabled(project, enabled):
+    if type(enabled) is not bool:
+        raise ValueError("Explicit local test-device authorization required")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        project_row(db, project)
+        if setting(db, "self_update_pending", None):
+            raise ValueError("ADM update is holding the queue")
+        if enabled:
+            validate_pair(setting(db, "device_lab:" + project, None))
+        if db.execute("SELECT 1 FROM jobs WHERE project=? AND kind='device_lab' AND state IN ('running','queued')", (project,)).fetchone():
+            raise ValueError("Cancel or finish Device Lab jobs first")
+        put_setting(db, "device_lab_enabled:" + project, enabled)
+    return enabled
+
+def prepare_request(db, project, data):
+    if setting(db, "device_lab_enabled:" + project["id"], False) is not True or data.get("approved") is not True:
+        raise ValueError("Enable dedicated test-device control in the desktop Device Lab and approve this run")
+    pair = validate_pair(setting(db, "device_lab:" + project["id"], None))
+    steps = validate_steps(data.get("steps"))
+    for step in steps:
+        if not pair[step["role"]]["avd"] and step["action"] in {"boot", "stop", "gps", "offline", "online"}:
+            raise ValueError("Emulator management and simulated GPS/network are emulator-only")
+    artifact = data.get("artifact")
+    request = {"pair": pair, "steps": steps}
+    if any(step["action"] not in NO_ARTIFACT for step in steps):
+        if type(artifact) is not int or artifact < 1:
+            raise ValueError("Select a previously verified signed APK artifact")
+        row = db.execute("""SELECT a.id,a.sha256,j.sha FROM artifacts a JOIN jobs j ON j.id=a.job
+            WHERE a.id=? AND a.project=? AND a.kind='apk' AND j.state='success' AND j.sha IS NOT NULL""",
+            (artifact, project["id"])).fetchone()
+        if row is None:
+            raise ValueError("Verified APK not found for this project")
+        request.update(artifact=artifact, artifact_sha256=row["sha256"], sha=row["sha"])
+    elif artifact is not None:
+        raise ValueError("No artifact is needed for emulator-only management")
+    return request
+
+def read_report(project, job):
+    with database() as db:
+        row = db.execute("SELECT id,sha,state,detail FROM jobs WHERE id=? AND project=? AND kind='device_lab'", (job, project)).fetchone()
+        if row is None:
+            raise ValueError("Device Lab job not found in this project")
+        files = [dict(x) for x in db.execute("SELECT id,kind,path,sha256 FROM artifacts WHERE job=? AND project=? AND kind IN ('lab-report','lab-screen','lab-crash','lab-maestro') ORDER BY id", (job, project))]
+    result = {"job": dict(row), "report": None, "evidence": []}
+    for file in files:
+        path = pathlib.Path(file["path"])
+        if not path.is_file() or not path.resolve().is_relative_to(ROOT / "artifacts" / str(job)) or digest_file(path) != file["sha256"]:
+            continue
+        if file["kind"] == "lab-report":
+            result["report"] = json.loads(path.read_text())
+        else:
+            result["evidence"].append({"id": file["id"], "kind": file["kind"], "name": path.name, "sha256": file["sha256"]})
+    return result
+
+def read_screen(project, job, artifact):
+    with database() as db:
+        if setting(db, "device_lab_enabled:" + project, False) is not True:
+            raise ValueError("Local device evidence sharing is disabled")
+        row = db.execute("""SELECT a.path,a.sha256 FROM artifacts a JOIN jobs j ON j.id=a.job
+            WHERE a.id=? AND a.project=? AND a.job=? AND a.kind='lab-screen' AND j.kind='device_lab'""",
+            (artifact, project, job)).fetchone()
+    if row is None:
+        raise ValueError("Screenshot not found for this project and run")
+    path = pathlib.Path(row["path"])
+    if not path.is_file() or not path.resolve().is_relative_to(ROOT / "artifacts" / str(job)) or path.stat().st_size > 8_388_608 or digest_file(path) != row["sha256"]:
+        raise ValueError("Screenshot missing, oversized or changed")
+    return base64.b64encode(path.read_bytes()).decode("ascii")
+
+def avd_matches(name, output):
+    return output.strip().splitlines() == [name, "OK"]
+
+def screen_size(png):
+    if len(png) < 24 or png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
+        raise ValueError("Device did not return a PNG screenshot")
+    width, height = struct.unpack(">II", png[16:24])
+    if not 0 < width <= 8192 or not 0 < height <= 8192:
+        raise ValueError("Unsupported screenshot dimensions")
+    return width, height
+
+def matched_view(xml, selector, packages):
+    root = ET.fromstring(xml)
+    matches = []
+    for node in root.iter("node"):
+        if node.get("package") not in packages or not any(node.get(key) == selector for key in ("text", "resource-id", "content-desc")):
+            continue
+        bounds = BOUNDS.fullmatch(node.get("bounds", ""))
+        if bounds:
+            x, y, x2, y2 = map(int, bounds.groups())
+            if 0 <= x < x2 <= 8192 and 0 <= y < y2 <= 8192:
+                matches.append({"bounds": [x, y, x2, y2], "enabled": node.get("enabled") == "true", "clickable": node.get("clickable") == "true"})
+    if len(matches) != 1:
+        raise ValueError("Exact view is missing or ambiguous")
+    return matches[0]
+
+def crash_summary(log, package):
+    # Never return free-form exception messages, intents, IDs, coordinates or logcat
+    # from other apps. Keep only exception types and Java stack-frame names.
+    events = []
+    active = False
+    for line in log.splitlines():
+        if "FATAL EXCEPTION:" in line:
+            active = False
+        process = re.search(r"Process: ([A-Za-z0-9_.:]+), PID: \d+", line)
+        if process:
+            active = process[1] == package or process[1].startswith(package + ":")
+            if active:
+                events.append({"exception": None, "frames": []})
+        if active and events:
+            exc = re.search(r"(?:^|[\s:])([A-Za-z0-9_.$]+(?:Exception|Error))(?=[:\s]|$)", line)
+            if exc and not events[-1]["exception"]:
+                events[-1]["exception"] = exc[1]
+            frame = re.search(r"\bat ([A-Za-z0-9_.$<>]+)\(", line)
+            if frame and len(events[-1]["frames"]) < 20:
+                events[-1]["frames"].append(frame[1])
+    return events[-20:]
+
+class LabRun:
+    def __init__(self, runner, project, job, request, work, record, checkout=None):
+        self.runner, self.project, self.job, self.request, self.work, self.record = runner, project, job, request, work, record
+        self.checkout = checkout
+        self.pair = request["pair"]
+        self.adb = tool(runner.env, "adb")
+        self.apk = None
+        self.package = project["android"]["package"]
+        self.verified = set()
+        self.network = set()
+        self.report = {"sha": request.get("sha"), "artifact_sha256": request.get("artifact_sha256"), "steps": [], "simulated": False, "cleanup": []}
+
+    def text(self, argv, label, limit=1_048_576):
+        return self.runner.text(self.work, argv, label, quiet=True, limit=limit)
+
+    def device(self, role):
+        row = self.pair[role]
+        return [self.adb, "-s", row["serial"]]
+
+    def require_device(self, role):
+        row = self.pair[role]
+        base = self.device(role)
+        if self.text(base + ["get-state"], "Check selected device") != "device":
+            raise ValueError("Assigned device is offline or unauthorized")
+        if row["avd"] and not avd_matches(row["avd"], self.text(base + ["emu", "avd", "name"], "Verify AVD identity")):
+            raise ValueError("Assigned serial is not running the selected AVD")
+        if self.text(base + ["shell", "getprop", "sys.boot_completed"], "Check Android boot") != "1":
+            raise ValueError("Assigned Android device is not fully booted")
+        return base
+
+    def boot(self, role):
+        row = self.pair[role]
+        devices = parse_devices(self.text([self.adb, "devices"], "Detect devices"))
+        occupied = next((d for d in devices if d["serial"] == row["serial"]), None)
+        started = None
+        if not occupied:
+            available = self.text([tool(self.runner.env, "emulator"), "-list-avds"], "List available AVDs").splitlines()
+            if row["avd"] not in available:
+                raise ValueError("Configured AVD is missing")
+            started = subprocess.Popen([tool(self.runner.env, "emulator"), "-avd", row["avd"], "-port", row["serial"].split("-")[1], "-no-snapshot-save"], env=self.runner.env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        deadline = time.monotonic() + 180
+        try:
+            while time.monotonic() < deadline:
+                self.runner.check()
+                if started and started.poll() is not None:
+                    raise ValueError("Emulator exited during startup; check Android Studio and local resources")
+                try:
+                    self.require_device(role)
+                    return {"ready": True, "started": bool(started)}
+                except Failed:
+                    pass
+                except ValueError as error:
+                    if "not running the selected" in str(error):
+                        raise
+                time.sleep(2)
+            raise ValueError("Emulator boot timed out")
+        except BaseException:
+            if started and started.poll() is None:
+                started.terminate()
+            raise
+
+    def require_apk(self):
+        if self.apk:
+            return
+        with database() as db:
+            row = db.execute("""SELECT a.path,a.sha256,j.sha FROM artifacts a JOIN jobs j ON j.id=a.job
+                WHERE a.id=? AND a.project=? AND a.kind='apk' AND j.state='success'""", (self.request["artifact"], self.project["id"])).fetchone()
+        if row is None or row["sha"] != self.request["sha"] or row["sha256"] != self.request["artifact_sha256"]:
+            raise ValueError("Approved APK receipt changed")
+        path = pathlib.Path(row["path"])
+        if not path.is_file() or path.resolve() != path or not path.is_relative_to(ROOT / "artifacts") or digest_file(path) != row["sha256"]:
+            raise ValueError("APK is missing or its recorded checksum changed")
+        info, _ = inspect(self.runner, self.work, path, self.project["android"])
+        if info["version_code"] < self.project["android"]["version_floor"]:
+            raise ValueError("APK version is below configured floor")
+        self.apk = path
+
+    def require_installed(self, role, base):
+        self.require_apk()
+        if role in self.verified:
+            return
+        paths = self.text(base + ["shell", "pm", "path", self.package], "Locate installed test package").splitlines()
+        if len(paths) != 1 or not paths[0].startswith("package:") or not paths[0].endswith(".apk"):
+            raise ValueError("Install the exact recorded standalone APK on this test device")
+        dest = self.work / (role + "-installed.apk")
+        try:
+            self.runner.run(self.work, base + ["pull", paths[0][8:], str(dest)], "Verify installed APK bytes", quiet=True)
+            if digest_file(dest) != self.request["artifact_sha256"]:
+                raise ValueError("Installed APK differs from the pinned artifact")
+        finally:
+            dest.unlink(missing_ok=True)
+        self.verified.add(role)
+
+    def foreground(self, base):
+        state = self.text(base + ["shell", "dumpsys", "activity", "activities"], "Verify foreground app")
+        rows = [line for line in state.splitlines() if "topResumedActivity" in line or "mResumedActivity" in line]
+        packages = {match for line in rows for match in re.findall(r"([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+", line)}
+        if packages == {self.package}:
+            return packages
+        if len(packages) == 1 and packages <= SYSTEM_DIALOGS and re.search(r"\b" + re.escape(self.package) + r"/", state):
+            return packages
+        raise ValueError("Bring the configured app or its Android permission dialog to foreground; external sign-in is manual")
+
+    def png(self, base):
+        self.foreground(base)
+        raw = self.runner.run(self.work, base + ["exec-out", "screencap", "-p"], "Capture test device screen", capture=True, quiet=True)
+        screen_size(raw)
+        return raw
+
+    def locate(self, base, selector):
+        packages = self.foreground(base)
+        remote = "/sdcard/adm-" + uuid.uuid4().hex + ".xml"
+        try:
+            self.runner.run(self.work, base + ["shell", "uiautomator", "dump", remote], "Inspect exact accessibility view", quiet=True)
+            raw = self.runner.run(self.work, base + ["exec-out", "cat", remote], "Read test view hierarchy", capture=True, quiet=True, limit=2_097_152)
+            return matched_view(raw, selector, packages)
+        finally:
+            # Don't persist hierarchy text or expose other views.
+            try:
+                subprocess.run(base + ["shell", "rm", "-f", remote], env=self.runner.env, timeout=5, capture_output=True)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+    def network_key(self, role):
+        return "device_lab_network:" + self.project["id"] + ":" + role
+
+    def offline(self, role, base):
+        key = self.network_key(role)
+        with database() as db:
+            if setting(db, key, None) is not None:
+                raise ValueError("Restore the previous network test first")
+        wifi = self.text(base + ["shell", "settings", "get", "global", "wifi_on"], "Read original Wi-Fi state")
+        data = self.text(base + ["shell", "settings", "get", "global", "mobile_data"], "Read original mobile-data state")
+        if wifi not in ("0", "1") or data not in ("0", "1"):
+            raise ValueError("Cannot safely restore this emulator network state")
+        with database() as db:
+            put_setting(db, key, {"row": self.pair[role], "wifi": wifi, "data": data})
+        self.network.add(role)
+        for transport in ("wifi", "data"):
+            self.runner.run(self.work, base + ["shell", "svc", transport, "disable"], "Simulate offline test", quiet=True)
+        self.report["simulated"] = True
+
+    def online(self, role):
+        key = self.network_key(role)
+        with database() as db:
+            saved = setting(db, key, None)
+        if not saved:
+            return
+        if saved["row"] != self.pair[role] or not self.pair[role]["avd"]:
+            raise ValueError("Original emulator assignment is required for network recovery")
+        base = self.device(role)
+        # Bounded cleanup deliberately doesn't call runner.check(): it must restore
+        # network even if the user cancelled the test or its deadline expired.
+        def raw(args):
+            result = subprocess.run(base + args, env=self.runner.env, timeout=8, capture_output=True, text=True)
+            if result.returncode:
+                raise ValueError("Network restoration failed; retry Restore network on the assigned emulator")
+            return result.stdout.strip()
+        if not avd_matches(self.pair[role]["avd"], raw(["emu", "avd", "name"])):
+            raise ValueError("Network restoration requires the original AVD")
+        for transport in ("wifi", "data"):
+            raw(["shell", "svc", transport, "enable" if saved[transport] == "1" else "disable"])
+        for _ in range(5):
+            if raw(["shell", "settings", "get", "global", "wifi_on"]) == saved["wifi"] and raw(["shell", "settings", "get", "global", "mobile_data"]) == saved["data"]:
+                with database() as db:
+                    put_setting(db, key, None)
+                self.network.discard(role)
+                return
+            time.sleep(1)
+        raise ValueError("Network state restoration not confirmed")
+
+    def step(self, step, number):
+        action, role = step["action"], step["role"]
+        if action == "wait":
+            end = time.monotonic() + step["seconds"]
+            while time.monotonic() < end:
+                self.runner.check()
+                time.sleep(min(0.2, max(0, end - time.monotonic())))
+            return {}
+        if action == "boot":
+            return self.boot(role)
+        if action == "online":
+            self.online(role)
+            return {"restored": True}
+        base = self.require_device(role)
+        if action == "stop":
+            self.online(role)
+            self.runner.run(self.work, base + ["emu", "kill"], "Stop assigned emulator", quiet=True)
+            self.verified.discard(role)
+            return {}
+        if action == "install":
+            self.require_apk()
+            result = self.text(base + ["install", "-r", str(self.apk)], "Install verified APK")
+            if "Success" not in result.splitlines():
+                raise ValueError("Android did not confirm installation")
+            self.verified.discard(role)
+            self.require_installed(role, base)
+            return {"verified": True}
+        self.require_installed(role, base)
+        if action == "launch":
+            result = self.text(base + ["shell", "cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", self.package], "Resolve configured launcher")
+            component = result.splitlines()[-1]
+            if not re.fullmatch(re.escape(self.package) + r"/[A-Za-z0-9_.]+", component):
+                raise ValueError("Configured launcher not available")
+            self.runner.run(self.work, base + ["shell", "am", "start", "-W", "-n", component], "Launch test app", quiet=True)
+            return {"component": component}
+        if action == "gps":
+            self.runner.run(self.work, base + ["emu", "geo", "fix", str(step["longitude"]), str(step["latitude"])], "Inject simulated emulator location", quiet=True)
+            self.report["simulated"] = True
+            return {"simulated": True}
+        if action == "offline":
+            self.offline(role, base)
+            return {"simulated": True}
+        if action == "permission":
+            op = "grant" if step["granted"] else "revoke"
+            permissions = PERMISSIONS[step["permission"]]
+            if op == "revoke":
+                permissions = permissions[::-1]
+            for permission in permissions:
+                self.runner.run(self.work, base + ["shell", "pm", op, self.package, permission], "Exercise Android runtime permission", quiet=True)
+            return {"permission": step["permission"], "granted": step["granted"]}
+        if action == "crashes":
+            log = self.text(base + ["logcat", "-b", "crash", "-d", "-t", "600"], "Inspect recent app crashes", limit=2_097_152)
+            events = crash_summary(log, self.package)
+            path = self.work / f"{number:03}-{role}-crashes.json"
+            path.write_text(encode(events))
+            self.record(path, "lab-crash", {"count": len(events)})
+            if events:
+                raise ValueError("Recent app crash found; inspect local crash evidence (may predate this run)")
+            return {"crashes": 0}
+        if action == "maestro":
+            if self.checkout is None or not self.project["android"]["maestro"]:
+                raise ValueError("Configure a pinned project Maestro flow first")
+            flow = contained(self.checkout, self.project["android"]["maestro"])
+            if not flow.exists():
+                raise ValueError("Configured Maestro flow is missing")
+            report = self.work / f"{number:03}-{role}-maestro.xml"
+            self.runner.run(self.checkout, [tool(self.runner.env, "maestro"), "--device", self.pair[role]["serial"], "test", "--format", "JUNIT", "--output", str(report), str(flow)], "Run configured Maestro suite on assigned device", quiet=True)
+            if not report.is_file():
+                raise ValueError("Maestro did not produce a report")
+            tree = ET.parse(report)
+            cases = list(tree.iter("testcase"))
+            if not cases or any(c.find("failure") is not None or c.find("error") is not None for c in cases):
+                raise ValueError("Maestro report did not confirm successful tests")
+            # Raw Maestro reports can contain sensitive text. Return counts only.
+            report.unlink()
+            summary = self.work / f"{number:03}-{role}-maestro.json"
+            summary.write_text(encode({"tests": len(cases), "skipped": sum(c.find("skipped") is not None for c in cases)}))
+            self.record(summary, "lab-maestro", {})
+            return {"tests": len(cases)}
+        self.foreground(base)
+        if action == "screenshot":
+            raw = self.png(base)
+            path = self.work / f"{number:03}-{role}.png"
+            path.write_bytes(raw)
+            width, height = screen_size(raw)
+            self.record(path, "lab-screen", {"width": width, "height": height})
+            return {"width": width, "height": height}
+        if action in {"find", "tap_view"}:
+            view = self.locate(base, step["selector"])
+            if not view["enabled"]:
+                raise ValueError("Expected view is disabled")
+            if action == "tap_view":
+                x, y, x2, y2 = view["bounds"]
+                w, h = screen_size(self.png(base))
+                cx, cy = (x+x2)//2, (y+y2)//2
+                if not (cx < w and cy < h):
+                    raise ValueError("View is outside the visible screen")
+                self.runner.run(self.work, base + ["shell", "input", "tap", str(cx), str(cy)], "Tap exact view", quiet=True)
+            return view
+        if action in {"tap", "swipe"}:
+            width, height = screen_size(self.png(base))
+            points = [(step["x"], step["y"])]
+            if action == "swipe":
+                points.append((step["x2"], step["y2"]))
+            if any(not 0 <= x < width or not 0 <= y < height for x, y in points):
+                raise ValueError("Input coordinates are outside the screen")
+            args = [str(value) for point in points for value in point]
+            if action == "swipe":
+                args.append(str(step["duration_ms"]))
+            self.runner.run(self.work, base + ["shell", "input", action, *args], "Send scoped touch input", quiet=True)
+            return {}
+        if action == "text":
+            # ADB invokes a remote shell: only the prevalidated safe alphabet and
+            # encoded spaces are permitted. Never accept arbitrary shell arguments.
+            self.runner.run(self.work, base + ["shell", "input", "text", step["text"].replace(" ", "%s")], "Enter synthetic test text", quiet=True)
+            return {}
+        if action == "back":
+            self.runner.run(self.work, base + ["shell", "input", "keyevent", "4"], "Android Back", quiet=True)
+            return {}
+        raise ValueError("Unsupported action")
+
+    def run(self):
+        try:
+            for number, step in enumerate(self.request["steps"], 1):
+                self.runner.check()
+                item = {"number": number, "role": step["role"], "action": step["action"], "status": "running"}
+                self.report["steps"].append(item)
+                try:
+                    item.update(status="passed", result=self.step(step, number))
+                except Exception as error:
+                    item.update(status="failed", error=str(error)[:240] if isinstance(error, (Failed, ValueError)) else type(error).__name__)
+                    raise
+        finally:
+            failed = False
+            for role in list(self.network):
+                try:
+                    self.online(role)
+                    self.report["cleanup"].append({"role": role, "network_restored": True})
+                except Exception:
+                    failed = True
+                    self.report["cleanup"].append({"role": role, "network_restored": False})
+            path = self.work / "lab-report.json"
+            path.write_text(encode(self.report))
+            self.record(path, "lab-report", {})
+            if failed:
+                raise ValueError("Network restoration pending; use Restore network on the original AVD")
+        return f"Device Lab completed {len(self.report['steps'])} steps; inspect recorded evidence"
+
+def run_lab(runner, project, job, request, work, record, checkout=None):
+    validate_steps(request["steps"])
+    validate_pair(request["pair"])
+    with database() as db:
+        now = project_row(db, project["id"])
+        if setting(db, "device_lab_enabled:" + project["id"], False) is not True or setting(db, "device_lab:" + project["id"], None) != request["pair"] or now["android"] != project["android"]:
+            raise ValueError("Device Lab approval, assignments or package configuration changed")
+    if request.get("artifact") and not PACKAGE.fullmatch(project["android"]["package"]):
+        raise ValueError("Configure the verified Android package first")
+    return LabRun(runner, project, job, request, work, record, checkout).run()

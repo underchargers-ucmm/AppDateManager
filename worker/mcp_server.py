@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """ADM's local stdio MCP bridge. Writes require a granted tool and project ID."""
 import argparse
+import base64
 import os
 import pathlib
 import plistlib
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Image
 
 from adm_store import database, project_row
 from adm_worker import call
 
 mcp = FastMCP("AppDateManager")
-WRITES = {"fetch_repository", "run_tests", "start_build", "cancel_build", "publish_ota", "rollback_release"}
+WRITES = {"fetch_repository", "run_tests", "start_build", "cancel_build", "publish_ota", "rollback_release", "run_device_lab"}
 ALLOWED = set()
 PROJECTS = set()
 
@@ -135,7 +136,26 @@ def get_device_lab(project: str) -> dict:
     pair = result.get("pair") or {}
     assigned = {row["serial"] for row in pair.values()}
     return {"pair": pair, "devices": [row for row in result["devices"] if row["serial"] in assigned],
-            "verification": result["verification"]}
+            "verification": result["verification"], "enabled": result["enabled"]}
+
+@mcp.tool()
+def run_device_lab(project: str, steps: list[dict], artifact: int | None = None, approved: bool = False) -> int:
+    """Queue 1–60 typed steps on dedicated, locally authorized Client/Tasker devices. No arbitrary ADB commands. Steps use role and action; boot/stop/wait/online need no APK. Others require a recorded verified APK. Supported actions: install, launch, screenshot, find/tap_view (selector), tap (x,y), swipe (x,y,x2,y2,duration_ms), text (synthetic text only), back, wait (seconds), gps (latitude,longitude), permission (permission,granted), offline/online, crashes, maestro. Emulator simulation is not physical-device acceptance."""
+    grant("run_device_lab", project)
+    return call("queue", {"project": project, "kind": "device_lab", "steps": steps, "artifact": artifact, "approved": approved})
+
+@mcp.tool()
+def get_device_lab_result(project: str, job: int) -> dict:
+    """Read scoped Device Lab step results and evidence identifiers, without exposing unrelated device data."""
+    grant("run_device_lab", project)
+    return call("device_lab_result", {"project": project, "job": job})
+
+@mcp.tool()
+def get_device_lab_screenshot(project: str, job: int, artifact: int) -> Image:
+    """Return an explicitly captured test-app screenshot from an authorized Device Lab run."""
+    grant("run_device_lab", project)
+    data = call("device_lab_screen", {"project": project, "job": job, "artifact": artifact})
+    return Image(data=base64.b64decode(data, validate=True), format="png")
 
 def main():
     os.umask(0o077)
