@@ -27,7 +27,7 @@ python3 -m venv .venv
 .venv/bin/python worker/mcp_server.py
 ```
 
-Default tools read local project metadata, queue state, redacted logs, and receipts. `detect_changes` compares the last fetched commit to the last accepted build or update. Grant writes per tool and per project to a trusted MCP client.
+Read tools expose metadata, queue state, redacted logs, and receipts for granted projects. `detect_changes` compares the last fetched commit to the last accepted build or update. Grant writes per tool and per project to a trusted MCP client.
 
 ```sh
 .venv/bin/python worker/mcp_server.py --project PROJECT_ID --allow fetch_repository --allow run_tests --allow start_build --allow cancel_build
@@ -36,33 +36,13 @@ Default tools read local project metadata, queue state, redacted logs, and recei
 `publish_ota` and `rollback_release` require their own grants and an approval for the exact SHA and channel. The server exposes stdio only. It has no shell or credential access tools.
 
 
-## Remote desktop control (next release, initial implementation)
+## v0.4.0 scoped control
 
-The desktop and MCP continue to share the existing worker database. The project-scoped UI
-mailbox is not an OS-wide input driver. For a future installed bundle containing protocol
-revision 3, retain the existing explicit project and operation grants, add
-`--allow control_adm_ui`, restart the existing tunnel, and refresh its tool discovery.
-On the actual desktop, select the authorized project and turn on **Remote UI** in the header.
-Uncheck it to stop accepting new remote desktop commands. The app must be open on a supported
-page; credentials, release approvals, settings and active dialogs are not remote-controlled.
+On the Mac, connect **Settings → MCP permissions** to the existing Homebrew tunnel once. The profile stores operation grants per project in the same worker database. Standalone stdio clients may use the flags above or point `--permission-profile` at a locally saved policy. `get_adm_capabilities` reports protocol, grants and project scopes. Release submission, rollback, distribution, and signing configuration retain explicit approval.
 
-- `get_adm_ui_status(project)`: enabled/connected status, safe page and command receipt.
-- `control_adm_ui(project, "navigate", "Live Logs")`: navigate the actual desktop.
-- `control_adm_ui(project, "log_filter", "error")`: open Live Logs and update its real input.
-- `search_build_logs(project, job, query, after=0, limit=100)`: search persisted redacted logs
-  independently of the desktop's last 5,000 loaded lines.
+- `run_preflight(project, sha)` checks the pinned build input and toolchain. `get_build_status(job)` returns a failure class and scheduled recovery when applicable.
+- `search_build_logs(project, job, query, after, limit)` queries persisted redacted lines. `inspect_artifact` checks identity and checksum. `export_artifacts` stores a local archive and manifest from explicit artifact IDs.
+- `provision_emulators(project, image, camera)` queues a new dedicated AVD pair using a locally installed image. `run_device_lab` applies typed steps to a locally authorized pair. Its result contains evidence IDs, while the screenshot tool returns the captured image.
+- `control_adm_ui` queues scoped actions on the visible AppDateManager window. Select the project and enable **Remote UI** locally. Use `get_adm_ui_status` to confirm an interaction, and `get_adm_ui_screenshot` to render the corresponding verified PNG before issuing the next operation.
 
-Only one command can be in flight per project. Commands expire after 15 seconds, require
-a live desktop heartbeat, and are not replayed after dispatch. "Applied" means the desktop
-accepted the state change, not screenshot-confirmed visual success. Do not submit secrets
-as log search terms. The first implementation does not expose arbitrary clicks, pointer
-coordinates, screenshots, system-wide Accessibility control, or file/gallery operations.
-
-Expo builds using the built-in adapter now resolve the actual Expo application config
-before running configured tests and native generation, and stop on invalid configuration
-or package mismatch without repeatedly retrying. No resolved config values are emitted.
-Custom build commands are unchanged. Fix the required project inputs before retrying.
-
-Focused regression tests: `cd worker && python3 -m unittest test_remote_ui_preflight.py`.
-A signed desktop release and real macOS UI/MCP smoke test are required before declaring
-these capabilities available on an installed app.
+See [the 0.4.0 release procedure](../docs/RELEASE_0_4_0.md) for installation and TSKR production inputs.

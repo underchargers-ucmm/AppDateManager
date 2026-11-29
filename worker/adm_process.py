@@ -17,7 +17,9 @@ class Cancelled(Exception):
     pass
 
 class Failed(RuntimeError):
-    pass
+    def __init__(self, message, diagnostics=""):
+        super().__init__(message)
+        self.diagnostics = diagnostics
 
 def guard(fd, argv):
     # This process inherits the worker lock. On parent death it kills its entire
@@ -85,7 +87,7 @@ class Runner:
             message = message.replace(secret, "[REDACTED]")
         message = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", message)
         message = re.sub(r"(?i)(?:https?://)[^/\s]+:[^/\s]+@", "https://[REDACTED]@", message)
-        message = re.sub(r"(?i)\b(?:gh[pousr]_|github_pat_|sb_secret_)[\w-]+", "[REDACTED]", message)
+        message = re.sub(r"(?i)\b(?:gh[pousr]_|github_pat_|sb_secret_|sb_publishable_)[\w-]+", "[REDACTED]", message)
         return re.sub(r"(?i)((?:password|token|secret|authorization)\s*[:=]\s*)[^\s,;]+", r"\1[REDACTED]", message)
 
     def log(self, detail):
@@ -101,11 +103,12 @@ class Runner:
         if time.monotonic() >= self.deadline:
             raise Failed("Job timed out")
 
-    def run(self, cwd, argv, label, *, env=None, capture=False, quiet=False, limit=8_388_608):
+    def run(self, cwd, argv, label, *, env=None, capture=False, capture_stderr=False, quiet=False, limit=8_388_608):
         self.check()
         self.log(label)
         read, write = os.pipe()
         process = None
+        diagnostics = bytearray()
         output, lines = bytearray(), {"out": bytearray(), "err": bytearray()}
         suppress_line = {"out": False, "err": False}
         try:
@@ -136,10 +139,13 @@ class Runner:
                                 self.log(lines[stream].decode(errors="replace"))
                             selector.unregister(key.fileobj)
                             continue
-                        if capture and stream == "out":
+                        if capture and (stream == "out" or capture_stderr):
                             output.extend(chunk)
                             if len(output) > limit:
                                 raise Failed(f"{label} produced more output than expected")
+                        if stream == "err" or not quiet:
+                            diagnostics.extend(chunk)
+                            del diagnostics[:-16384]
                         if quiet:
                             continue
                         parts = chunk.split(b"\n")
@@ -157,7 +163,7 @@ class Runner:
                                 lines[stream].clear()
                                 suppress_line[stream] = False
             if process.wait() != 0:
-                raise Failed(f"{label} failed (exit {process.returncode})")
+                raise Failed(f"{label} failed (exit {process.returncode})", diagnostics.decode(errors="replace"))
         finally:
             os.close(write)
             if read is not None:

@@ -168,6 +168,18 @@ def normalize(data, project_id=None):
             raise ValueError("Use Credentials for sensitive environment variables")
         if re.search(r"(?i)(gh[pousr]_|github_pat_|sb_secret_|sk_(live|test)_|://[^/\s]+:[^/\s]+@)", value):
             raise ValueError("Use Credentials for sensitive environment variables")
+    required_env = data.get("required_env", [])
+    if not isinstance(required_env, list) or len(required_env) > 100 or any(
+            not isinstance(key, str) or len(key) > 120 or not ENV.fullmatch(key) for key in required_env):
+        raise ValueError("Use a list of required environment variable names")
+    build_env_file = data.get("build_env_file", "")
+    if not isinstance(build_env_file, str) or "\0" in build_env_file or (build_env_file and not pathlib.Path(build_env_file).is_absolute()):
+        raise ValueError("Select an absolute local environment file path")
+    unsafe_file_names = {"PATH", "HOME", "PYTHONPATH", "PYTHONHOME", "NODE_OPTIONS", "BASH_ENV", "ENV",
+                         "GITHUB_TOKEN", "EXPO_TOKEN", "GIT_DIR", "GIT_WORK_TREE", "GIT_SSH_COMMAND"}
+    if build_env_file and (not required_env or any(key in unsafe_file_names or key.startswith(
+            ("LD_", "DYLD_", "GIT_", "ADM_")) for key in required_env)):
+        raise ValueError("The environment file requires explicit safe input names")
     commands = {}
     for key in COMMANDS:
         argv = data.get("commands", {}).get(key, [])
@@ -190,9 +202,17 @@ def normalize(data, project_id=None):
         "sha1": digest(android["sha1"], 40) if android.get("sha1") else "",
         "sha256": digest(android["sha256"], 64) if android.get("sha256") else "",
         "version_floor": integer(android.get("version_floor", 0), 0, 2100000000, "Version code floor"),
+        "java_major": integer(android.get("java_major", 0), 0, 99, "JDK major"),
+        "sdk_platform": integer(android.get("sdk_platform", 0), 0, 999, "Android SDK platform"),
+        "build_tools": android.get("build_tools", ""),
+        "ndk": android.get("ndk", ""),
         **{key: android.get(key, "").strip() for key in ("keystore", "alias", "bundletool", "avd", "serial")},
         "maestro": relative_path(android["maestro"]) if android.get("maestro") else "",
     }
+    for key in ("build_tools", "ndk"):
+        value = android[key]
+        if not isinstance(value, str) or (value and not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){1,3}", value)):
+            raise ValueError("Set a numeric Android build tools or NDK version")
     if any(android[key] and not pathlib.Path(android[key]).is_absolute() for key in ("keystore", "bundletool")):
         raise ValueError("Keystore and bundletool paths must be absolute")
     if any(android[key] and not NAME.fullmatch(android[key]) for key in ("avd", "serial")):
@@ -215,6 +235,8 @@ def normalize(data, project_id=None):
         "adapter": adapter, "directory": relative_path(data.get("directory", ".")),
         "auto": auto, "poll_seconds": integer(data.get("poll_seconds", 60), 15, 86400, "Poll interval"),
         "timeout": integer(data.get("timeout", 3600), 5, 21600, "Job timeout"),
+        "required_env": sorted(set(required_env)), "build_env_file": build_env_file,
+        "min_free_gib": integer(data.get("min_free_gib", 4 if adapter in ("expo", "react-native", "android", "flutter") else 1), 1, 500, "Minimum free GiB"),
         "retries": integer(data.get("retries", 1), 0, 5, "Automatic retry count"),
         "commands": commands, "env": env, "artifacts": artifacts, "android": android, "ota": ota,
         "distribution": distribution, "cache_prepare": data.get("cache_prepare", False) is True,

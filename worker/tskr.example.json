@@ -14,8 +14,19 @@
       "EXPO_PUBLIC_TSKR_V2_SUPABASE_URL": "https://hosvncalahnhfmjyqgar.supabase.co"
     },
     "commands": {
-      "prepare": ["npm", "--prefix", "..", "ci"],
-      "unit": ["npm", "--prefix", "..", "run", "validate"]
+      "prepare": [
+        "npm",
+        "--prefix",
+        "..",
+        "ci"
+      ],
+      "unit": [
+        "npm",
+        "--prefix",
+        "..",
+        "run",
+        "validate"
+      ]
     },
     "ota": {
       "project": "cc4b50cc-ec94-40dc-abcb-71251de4ffc1",
@@ -23,6 +34,18 @@
       "environment": "production",
       "profile": "production",
       "auto": false
+    },
+    "required_env": [
+      "TSKR_PRODUCTION_ANDROID_PACKAGE",
+      "TSKR_PRODUCTION_VERSION_CODE",
+      "EXPO_PUBLIC_TSKR_V2_SUPABASE_PUBLISHABLE_KEY",
+      "EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN"
+    ],
+    "android": {
+      "java_major": 17,
+      "sdk_platform": 36,
+      "build_tools": "36.0.0",
+      "ndk": "27.1.12297006"
     }
   },
   {
@@ -33,7 +56,19 @@
     "directory": "react-admin",
     "auto": false,
     "cache_prepare": true,
-    "commands": {"prepare": ["npm", "ci"], "unit": ["npm", "run", "test:ticket"]},
-    "artifacts": ["react-admin/dist"]
+    "commands": {
+      "prepare": [
+        "npm",
+        "ci"
+      ],
+      "unit": [
+        "npm",
+        "run",
+        "test:ticket"
+      ]
+    },
+    "artifacts": [
+      "react-admin/dist"
+    ]
   }
 ]

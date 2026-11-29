@@ -7,12 +7,29 @@ import os
 import pathlib
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 REPO = "underchargers-ucmm/AppDateManager"
+
+def smoke_bundle(app):
+    worker = app / "Contents/Resources/worker/adm_worker.py"
+    if not worker.is_file():
+        raise SystemExit("Signed bundle is missing its Python worker.")
+    with tempfile.TemporaryDirectory(prefix="adm-release-smoke-") as state:
+        env = {**os.environ, "ADM_DATA_DIR": state, "PYTHONDONTWRITEBYTECODE": "1"}
+        for name in ("PYTHONPATH", "PYTHONHOME", "TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"):
+            env.pop(name, None)
+        result = subprocess.run([sys.executable, str(worker), "call"], env=env, text=True,
+                                input=json.dumps({"action": "overview"}), capture_output=True,
+                                check=True, timeout=30)
+        state = json.loads(result.stdout).get("ok")
+        if not state or state["projects"] or state["jobs"]:
+            raise SystemExit("Isolated bundled-worker smoke failed.")
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -47,6 +64,7 @@ def main():
         subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "worker/tests"], cwd=ROOT, check=True)
         subprocess.run(["npm", "run", "tauri", "build", "--", "--bundles", "app,dmg", "--config", str(overlay)], cwd=ROOT, env=env, check=True)
     macos = ROOT / "src-tauri/target/release/bundle/macos"
+    smoke_bundle(macos / "AppDateManager.app")
     artifact = macos / "AppDateManager.app.tar.gz"
     signature = artifact.with_name(artifact.name + ".sig").read_text().strip()
     if not artifact.is_file() or not signature:
@@ -56,7 +74,6 @@ def main():
         raise SystemExit("Verify the CLI generated a version-bound signature before publication.")
     output = ROOT / "dist/desktop-release" / version
     output.mkdir(parents=True, exist_ok=True)
-    import shutil
     name = f"AppDateManager-{arch}.app.tar.gz"
     shutil.copy2(artifact, output / name)
     (output / (name + ".sig")).write_text(signature)
@@ -64,6 +81,11 @@ def main():
         "darwin-" + arch: {"url": f"https://github.com/{REPO}/releases/download/v{version}/{name}", "signature": signature}
     }}
     (output / "latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    images = list((macos.parent / "dmg").glob(f"AppDateManager_{version}_*.dmg"))
+    if len(images) != 1:
+        raise SystemExit("Expected exactly one DMG for the signed release version.")
+    shutil.copy2(images[0], output / f"AppDateManager-{arch}.dmg")
+    print("Commit:", subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip())
     print("Staged only:", output)
 
 if __name__ == "__main__":

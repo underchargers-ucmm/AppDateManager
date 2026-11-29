@@ -1,5 +1,6 @@
 """Android preflight, dedicated device assignments and queued local test automation."""
 import base64
+import binascii
 import json
 import math
 import os
@@ -9,6 +10,7 @@ import struct
 import subprocess
 import time
 import uuid
+import zlib
 import xml.etree.ElementTree as ET
 
 from adm_android import tool, inspect, java_certificates, check_certs
@@ -60,7 +62,7 @@ def validate_pair(pair):
         raise ValueError("Client and Tasker must have distinct devices")
     return pair
 
-def save_pair(project, pair, env):
+def save_pair(project, pair, env, provision_job=None):
     pair = validate_pair(pair)
     available = (probe(env, "emulator", "-list-avds") or "").splitlines()
     if any(row["avd"] and row["avd"] not in available for row in pair.values()):
@@ -71,7 +73,8 @@ def save_pair(project, pair, env):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         project_row(db, project)
-        if setting(db, "self_update_pending", None) or db.execute("SELECT 1 FROM jobs WHERE state IN ('running','publishing') OR (kind='device_lab' AND state='queued')").fetchone():
+        if setting(db, "self_update_pending", None) or db.execute("""SELECT 1 FROM jobs WHERE id<>? AND (state IN ('running','publishing')
+                OR (kind IN ('device_lab','provision_emulators') AND project=? AND state='queued'))""", (provision_job or 0, project)).fetchone():
             raise ValueError("Finish active and queued Device Lab jobs before changing assignments")
         for row in db.execute("SELECT key,value FROM settings WHERE key LIKE 'device_lab:%' AND key<>?", ("device_lab:" + project,)):
             other = json.loads(row["value"])
@@ -130,7 +133,8 @@ def inventory(project, env):
              "adb": probe(env, "adb", "version") is not None,
              "apksigner": probe(env, "apksigner", "version") is not None,
              "apkanalyzer": bool(tool(env, "apkanalyzer", required=False))}
-    return {"pair": pair, "enabled": enabled, "identities": identities, "network_recovery": recovery, "artifacts": artifacts, "runs": runs, "devices": parse_devices(probe(env, "adb", "devices")),
+    import adm_avd
+    return {"images": adm_avd.images(env), "pair": pair, "enabled": enabled, "identities": identities, "network_recovery": recovery, "artifacts": artifacts, "runs": runs, "devices": parse_devices(probe(env, "adb", "devices")),
             "avds": [x.strip() for x in (probe(env, "emulator", "-list-avds") or "").splitlines() if AVD.fullmatch(x.strip())],
             "verification": verification_rows(p["android"], head, bool(validated), receipt, tools)}
 
@@ -219,9 +223,21 @@ OPERATIONS = {
     "swipe": ("x", "y", "x2", "y2", "duration_ms"), "text": ("text",),
     "back": (), "wait": ("seconds",), "gps": ("latitude", "longitude"),
     "permission": ("permission", "granted"), "offline": (), "online": (),
-    "crashes": (), "maestro": (),
+    "crashes": (), "maestro": (), "restart": (), "hierarchy": (),
+    "key": ("key",), "rotate": ("orientation",), "gps_route": ("points",),
+    "network": ("profile",), "gallery_list": (), "gallery_add": ("fixture",), "gallery_remove": ("name",),
+    "logcat": ("limit", "level"),
 }
-NO_ARTIFACT = {"boot", "stop", "wait", "online"}
+NO_ARTIFACT = {"boot", "stop", "restart", "wait", "online", "gallery_list", "gallery_add", "gallery_remove", "rotate"}
+EMULATOR_ONLY = {"boot", "stop", "restart", "gps", "gps_route", "offline", "online", "network",
+                 "gallery_list", "gallery_add", "gallery_remove", "rotate"}
+NETWORKS = {"edge": ("edge", "edge"), "3g": ("umts", "umts"), "lte": ("lte", "none")}
+ROTATIONS = {"portrait": "0", "landscape": "1", "reverse_portrait": "2", "reverse_landscape": "3"}
+KEYS = {"back": "4", "home": "3", "enter": "66", "tab": "61"}
+FIXTURES = {"checkerboard", "color-bars"}
+LEVELS = "VDIWEF"
+MEDIA_DIR = "/sdcard/Pictures/ADM-Test"
+MEDIA_NAME = re.compile(r"adm-(?:checkerboard|color-bars)-[a-f0-9]{12}\.png")
 PERMISSIONS = {
     "camera": ("android.permission.CAMERA",),
     "microphone": ("android.permission.RECORD_AUDIO",),
@@ -232,6 +248,13 @@ SYSTEM_DIALOGS = {"com.android.permissioncontroller", "com.google.android.permis
 SAFE_TEXT = re.compile(r"[A-Za-z0-9 @._,+-]{1,120}")
 PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+")
 BOUNDS = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+
+def coordinates(point):
+    for key, limit in (("latitude", 90), ("longitude", 180)):
+        value = point[key]
+        if type(value) not in (float, int) or not math.isfinite(value) or not -limit <= value <= limit:
+            raise ValueError("Use valid simulated coordinates")
+
 
 def validate_steps(steps):
     if not isinstance(steps, list) or not 1 <= len(steps) <= 60:
@@ -253,10 +276,29 @@ def validate_steps(steps):
         if action == "wait":
             integer(step["seconds"], 1, 30, "Wait seconds")
         if action == "gps":
-            for key, limit in (("latitude", 90), ("longitude", 180)):
-                value = step[key]
-                if type(value) not in (float, int) or not math.isfinite(value) or not -limit <= value <= limit:
-                    raise ValueError("Use valid simulated coordinates")
+            coordinates(step)
+        if action == "gps_route":
+            points = step["points"]
+            if not isinstance(points, list) or not 1 <= len(points) <= 30:
+                raise ValueError("Provide 1–30 simulated route points")
+            for point in points:
+                if not isinstance(point, dict) or set(point) != {"latitude", "longitude", "seconds"}:
+                    raise ValueError("Provide location and delay for each route point")
+                coordinates(point)
+                integer(point["seconds"], 0, 10, "Route point delay")
+            if sum(point["seconds"] for point in points) > 120:
+                raise ValueError("A simulated route may take at most 120 seconds")
+        options = {"key": ("key", KEYS), "rotate": ("orientation", (*ROTATIONS, "auto")),
+                   "network": ("profile", NETWORKS), "gallery_add": ("fixture", FIXTURES),
+                   "logcat": ("level", LEVELS)}
+        if action in options:
+            field, choices = options[action]
+            if not isinstance(step[field], str) or step[field] not in list(choices):
+                raise ValueError("Select a supported " + field)
+        if action == "gallery_remove" and (not isinstance(step["name"], str) or not MEDIA_NAME.fullmatch(step["name"])):
+            raise ValueError("Choose a named ADM synthetic fixture")
+        if action == "logcat":
+            integer(step["limit"], 1, 200, "Logcat limit")
         if action == "permission" and (step["permission"] not in PERMISSIONS or type(step["granted"]) is not bool):
             raise ValueError("Choose a supported runtime permission and grant/revoke")
         if action == "text" and (not isinstance(step["text"], str) or not SAFE_TEXT.fullmatch(step["text"])):
@@ -290,7 +332,7 @@ def prepare_request(db, project, data):
     if any(setting(db, "device_lab_network:" + project["id"] + ":" + role, None) for role in ROLES) and any(step["action"] not in {"boot", "online"} for step in steps):
         raise ValueError("Restore networking on the original emulator before starting another test")
     for step in steps:
-        if not pair[step["role"]]["avd"] and step["action"] in {"boot", "stop", "gps", "offline", "online"}:
+        if not pair[step["role"]]["avd"] and step["action"] in EMULATOR_ONLY:
             raise ValueError("Emulator management and simulated GPS/network are emulator-only")
     artifact = data.get("artifact")
     request = {"pair": pair, "steps": steps}
@@ -312,7 +354,7 @@ def read_report(project, job):
         row = db.execute("SELECT id,sha,state,detail FROM jobs WHERE id=? AND project=? AND kind='device_lab'", (job, project)).fetchone()
         if row is None:
             raise ValueError("Device Lab job not found in this project")
-        files = [dict(x) for x in db.execute("SELECT id,kind,path,sha256 FROM artifacts WHERE job=? AND project=? AND kind IN ('lab-report','lab-screen','lab-crash','lab-maestro') ORDER BY id", (job, project))]
+        files = [dict(x) for x in db.execute("SELECT id,kind,path,sha256 FROM artifacts WHERE job=? AND project=? AND kind IN ('lab-report','lab-screen','lab-crash','lab-maestro','lab-logcat') ORDER BY id", (job, project))]
     result = {"job": dict(row), "report": None, "evidence": []}
     for file in files:
         path = pathlib.Path(file["path"])
@@ -322,7 +364,7 @@ def read_report(project, job):
             result["report"] = json.loads(path.read_text())
         else:
             item = {"id": file["id"], "kind": file["kind"], "name": path.name, "sha256": file["sha256"]}
-            if file["kind"] in ("lab-crash", "lab-maestro") and path.stat().st_size <= 65536:
+            if file["kind"] in ("lab-crash", "lab-maestro", "lab-logcat") and path.stat().st_size <= 65536:
                 item["summary"] = json.loads(path.read_text())
             result["evidence"].append(item)
     return result
@@ -389,6 +431,112 @@ def crash_summary(log, package):
                 events[-1]["frames"].append(frame[1])
     return events[-20:]
 
+
+def fixture_png(name):
+    colors = [(255, 255, 255), (255, 210, 0), (20, 180, 220), (45, 180, 35),
+              (200, 65, 200), (220, 50, 40), (30, 70, 210), (25, 25, 25)]
+    size = 320
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", binascii.crc32(kind + data))
+    rows = []
+    for y in range(size):
+        row = bytearray(b"\x00")
+        for x in range(size):
+            index = x // 40 if name == "color-bars" else 7 * ((x // 40 + y // 40) % 2)
+            row.extend(colors[index])
+        rows.append(row)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+
+
+def hierarchy_nodes(xml, packages):
+    result = []
+    for node in ET.fromstring(xml).iter("node"):
+        package = node.get("package")
+        bounds = BOUNDS.fullmatch(node.get("bounds", ""))
+        if package not in packages or not bounds:
+            continue
+        resource = node.get("resource-id", "")
+        cls = node.get("class", "")
+        result.append({"class": cls if re.fullmatch(r"[A-Za-z0-9_.$]+", cls) else "",
+                       "resource_id": resource if re.fullmatch(re.escape(package) + r":id/[A-Za-z0-9_]+", resource) else "",
+                       "bounds": list(map(int, bounds.groups())),
+                       "clickable": node.get("clickable") == "true", "enabled": node.get("enabled") == "true"})
+        if len(result) == 200:
+            break
+    return result
+
+
+def logcat_events(log, pid, limit):
+    result = []
+    pattern = re.compile(r"^(\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s+" + re.escape(pid)
+                         + r"\s+\d+\s+([VDIWEF])\s+([^:]{1,100}):\s*(.*)$")
+    for line in log.splitlines():
+        match = pattern.match(line)
+        if not match:
+            continue
+        timestamp, level, tag, body = match.groups()
+        event = re.search(r"\b([A-Za-z][A-Za-z0-9_.$]*(?:Exception|Error))\b", body)
+        result.append({"timestamp": timestamp, "level": level,
+                       "tag": tag.strip() if re.fullmatch(r"[A-Za-z0-9_.-]{1,75}", tag.strip()) else "",
+                       "exception": event[1] if event else None})
+    return result[-limit:]
+
+
+def network_status(output):
+    values = []
+    for name, unit in (("upload speed", "bits/s"), ("download speed", "bits/s"),
+                       ("minimum latency", "ms"), ("maximum latency", "ms")):
+        match = re.search(r"(?im)^\s*" + name + r":\s*(\d+(?:\.\d+)?)\s*" + unit, output)
+        if not match:
+            raise ValueError("Cannot verify the emulator network baseline for safe restoration")
+        value = float(match[1])
+        values.append(format(value / 1000 if unit == "bits/s" else value, "g"))
+    return ":".join(values[:2]), ":".join(values[2:])
+
+
+
+def restore_network(project, role, row, env):
+    key = "device_lab_network:" + project + ":" + role
+    with database() as db:
+        saved = setting(db, key, None)
+    if not saved:
+        return False
+    if saved["row"] != row or not row["avd"]:
+        raise ValueError("Original emulator assignment is required for network recovery")
+    base = [tool(env, "adb"), "-s", row["serial"]]
+
+    def raw(args):
+        result = subprocess.run(base + args, env=env, timeout=5, capture_output=True, text=True)
+        if result.returncode:
+            raise ValueError("Network restoration failed; retry Restore network on the assigned emulator")
+        return result.stdout.strip()
+
+    if not avd_matches(row["avd"], raw(["emu", "avd", "name"])):
+        raise ValueError("Network restoration requires the original AVD")
+    if "throttle" in saved:
+        speed, delay = saved["throttle"]
+        for field, value in (("speed", speed), ("delay", delay)):
+            if raw(["emu", "network", field, value]) != "OK":
+                raise ValueError("Emulator did not acknowledge network restoration")
+        restored = network_status(raw(["emu", "network", "status"])) == (speed, delay)
+    else:
+        for transport in ("wifi", "data"):
+            raw(["shell", "svc", transport, "enable" if saved[transport] == "1" else "disable"])
+        restored = False
+        for _ in range(5):
+            if raw(["shell", "settings", "get", "global", "wifi_on"]) == saved["wifi"] and raw(
+                ["shell", "settings", "get", "global", "mobile_data"]) == saved["data"]:
+                restored = True
+                break
+            time.sleep(1)
+    if not restored:
+        raise ValueError("Network state restoration not confirmed")
+    with database() as db:
+        put_setting(db, key, None)
+    return True
+
+
 class LabRun:
     def __init__(self, runner, project, job, request, work, record, checkout=None):
         self.runner, self.project, self.job, self.request, self.work, self.record = runner, project, job, request, work, record
@@ -428,7 +576,9 @@ class LabRun:
             available = self.text([tool(self.runner.env, "emulator"), "-list-avds"], "List available AVDs").splitlines()
             if row["avd"] not in available:
                 raise ValueError("Configured AVD is missing")
-            started = subprocess.Popen([tool(self.runner.env, "emulator"), "-avd", row["avd"], "-port", row["serial"].split("-")[1], "-no-snapshot-save"], env=self.runner.env,
+            import adm_avd
+            args = [tool(self.runner.env, "emulator"), "-avd", row["avd"], "-port", row["serial"].split("-")[1]]
+            started = subprocess.Popen(args + adm_avd.camera_args(self.project["id"], role, row), env=self.runner.env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         deadline = time.monotonic() + 180
         try:
@@ -499,19 +649,23 @@ class LabRun:
         screen_size(raw)
         return raw
 
-    def locate(self, base, selector):
+    def hierarchy(self, base):
         packages = self.foreground(base)
         remote = "/sdcard/adm-" + uuid.uuid4().hex + ".xml"
         try:
             self.runner.run(self.work, base + ["shell", "uiautomator", "dump", remote], "Inspect exact accessibility view", quiet=True)
             raw = self.runner.run(self.work, base + ["exec-out", "cat", remote], "Read test view hierarchy", capture=True, quiet=True, limit=2_097_152)
-            return matched_view(raw, selector, packages)
+            return raw, packages
         finally:
             # Don't persist hierarchy text or expose other views.
             try:
                 subprocess.run(base + ["shell", "rm", "-f", remote], env=self.runner.env, timeout=5, capture_output=True)
             except (OSError, subprocess.TimeoutExpired):
                 pass
+
+    def locate(self, base, selector):
+        raw, packages = self.hierarchy(base)
+        return matched_view(raw, selector, packages)
 
     def network_key(self, role):
         return "device_lab_network:" + self.project["id"] + ":" + role
@@ -539,41 +693,68 @@ class LabRun:
         raise ValueError("Offline test state not confirmed")
 
     def online(self, role):
+        restore_network(self.project["id"], role, self.pair[role], self.runner.env)
+        self.network.discard(role)
+
+    def throttle(self, role, base, profile):
         key = self.network_key(role)
+        original = network_status(self.text(base + ["emu", "network", "status"], "Read original emulator network profile"))
         with database() as db:
-            saved = setting(db, key, None)
-        if not saved:
-            return
-        if saved["row"] != self.pair[role] or not self.pair[role]["avd"]:
-            raise ValueError("Original emulator assignment is required for network recovery")
-        base = self.device(role)
-        # Bounded cleanup deliberately doesn't call runner.check(): it must restore
-        # network even if the user cancelled the test or its deadline expired.
-        def raw(args):
-            result = subprocess.run(base + args, env=self.runner.env, timeout=8, capture_output=True, text=True)
-            if result.returncode:
-                raise ValueError("Network restoration failed; retry Restore network on the assigned emulator")
-            return result.stdout.strip()
-        if not avd_matches(self.pair[role]["avd"], raw(["emu", "avd", "name"])):
-            raise ValueError("Network restoration requires the original AVD")
-        for transport in ("wifi", "data"):
-            raw(["shell", "svc", transport, "enable" if saved[transport] == "1" else "disable"])
-        for _ in range(5):
-            if raw(["shell", "settings", "get", "global", "wifi_on"]) == saved["wifi"] and raw(["shell", "settings", "get", "global", "mobile_data"]) == saved["data"]:
-                with database() as db:
-                    put_setting(db, key, None)
-                self.network.discard(role)
-                return
-            time.sleep(1)
-        raise ValueError("Network state restoration not confirmed")
+            if setting(db, key, None) is not None:
+                raise ValueError("Restore the previous network test first")
+            put_setting(db, key, {"row": self.pair[role], "throttle": original})
+        self.network.add(role)
+        for field, value in zip(("speed", "delay"), NETWORKS[profile]):
+            if self.text(base + ["emu", "network", field, value], "Apply emulator network condition") != "OK":
+                raise ValueError("Emulator did not acknowledge network condition")
+        self.report["simulated"] = True
+        return {"profile": profile}
+
+    def gallery(self, base):
+        files = self.text(base + ["shell", "ls", "-1", MEDIA_DIR], "List ADM gallery fixtures") if self.text(
+            base + ["shell", "test", "-d", MEDIA_DIR, "&&", "echo", "exists", "||", "echo", "missing"],
+            "Check ADM media folder") == "exists" else ""
+        return sorted(name for name in files.splitlines() if MEDIA_NAME.fullmatch(name))
+
+    def scan_media(self, base, name):
+        self.runner.run(self.work, base + ["shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                                          "-d", "file://" + MEDIA_DIR + "/" + name], "Request Android media indexing", quiet=True)
+
+    def remove_fixture(self, base, name):
+        if name not in self.gallery(base):
+            return {"removed": False}
+        self.runner.run(self.work, base + ["shell", "rm", "-f", MEDIA_DIR + "/" + name], "Remove approved ADM fixture", quiet=True)
+        self.scan_media(base, name)
+        if name in self.gallery(base):
+            raise ValueError("Synthetic gallery fixture was not removed")
+        return {"removed": True}
+
+    def add_fixture(self, base, fixture):
+        path = self.work / ("adm-" + fixture + "-" + uuid.uuid4().hex[:12] + ".png")
+        path.write_bytes(fixture_png(fixture))
+        remote = MEDIA_DIR + "/" + path.name
+        try:
+            self.runner.run(self.work, base + ["shell", "mkdir", "-p", MEDIA_DIR], "Create ADM media folder", quiet=True)
+            self.runner.run(self.work, base + ["push", str(path), remote], "Add synthetic fixture to emulator gallery", quiet=True)
+            self.scan_media(base, path.name)
+            if path.name not in self.gallery(base):
+                raise ValueError("Synthetic gallery fixture was not confirmed on the emulator")
+            self.record(path, "lab-media", {"fixture": fixture})
+            return {"fixture": path.name, "index_requested": True}
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+
+    def wait(self, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.runner.check()
+            time.sleep(min(0.2, max(0, end - time.monotonic())))
 
     def step(self, step, number):
         action, role = step["action"], step["role"]
         if action == "wait":
-            end = time.monotonic() + step["seconds"]
-            while time.monotonic() < end:
-                self.runner.check()
-                time.sleep(min(0.2, max(0, end - time.monotonic())))
+            self.wait(step["seconds"])
             return {}
         if action == "boot":
             return self.boot(role)
@@ -581,11 +762,28 @@ class LabRun:
             self.online(role)
             return {"restored": True}
         base = self.require_device(role)
-        if action == "stop":
+        if action in {"stop", "restart"}:
             self.online(role)
             self.runner.run(self.work, base + ["emu", "kill"], "Stop assigned emulator", quiet=True)
             self.verified.discard(role)
-            return {}
+            for _ in range(20):
+                detected = parse_devices(self.text([self.adb, "devices"], "Confirm assigned emulator stopped"))
+                if not any(row["serial"] == self.pair[role]["serial"] for row in detected):
+                    return self.boot(role) if action == "restart" else {"stopped": True}
+                self.wait(0.5)
+            raise ValueError("Emulator did not release the assigned port")
+        if action == "rotate":
+            orientation = step["orientation"]
+            rotation = ["free"] if orientation == "auto" else ["lock", ROTATIONS[orientation]]
+            self.runner.run(self.work, base + ["shell", "cmd", "window", "user-rotation", *rotation],
+                            "Set assigned emulator orientation", quiet=True)
+            return {"orientation": orientation}
+        if action == "gallery_list":
+            return {"fixtures": self.gallery(base)}
+        if action == "gallery_add":
+            return self.add_fixture(base, step["fixture"])
+        if action == "gallery_remove":
+            return self.remove_fixture(base, step["name"])
         if action == "install":
             self.require_apk()
             result = self.text(base + ["install", "-r", str(self.apk)], "Install verified APK")
@@ -597,15 +795,38 @@ class LabRun:
         self.require_installed(role, base)
         if action == "launch":
             result = self.text(base + ["shell", "cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", self.package], "Resolve configured launcher")
-            component = result.splitlines()[-1]
+            component = result.splitlines()[-1] if result else ""
             if not re.fullmatch(re.escape(self.package) + r"/[A-Za-z0-9_.]+", component):
                 raise ValueError("Configured launcher not available")
             self.runner.run(self.work, base + ["shell", "am", "start", "-W", "-n", component], "Launch test app", quiet=True)
             return {"component": component}
-        if action == "gps":
-            self.runner.run(self.work, base + ["emu", "geo", "fix", str(step["longitude"]), str(step["latitude"])], "Inject simulated emulator location", quiet=True)
+        if action in {"gps", "gps_route"}:
+            points = [step] if action == "gps" else step["points"]
+            for point in points:
+                result = self.text(base + ["emu", "geo", "fix", str(point["longitude"]), str(point["latitude"])],
+                                   "Inject simulated emulator location")
+                if result != "OK":
+                    raise ValueError("Emulator did not acknowledge simulated GPS")
+                self.wait(point.get("seconds", 0))
             self.report["simulated"] = True
-            return {"simulated": True}
+            return {"simulated": True, "points": len(points)}
+        if action == "network":
+            return self.throttle(role, base, step["profile"])
+        if action == "logcat":
+            pid = self.text(base + ["shell", "pidof", self.package], "Locate verified app log process")
+            if not re.fullmatch(r"[1-9][0-9]{0,8}", pid):
+                raise ValueError("Launch the application before collecting logcat")
+            limit = step["limit"]
+            log = self.text(base + ["logcat", "-d", "-b", "main", "-v", "threadtime", "--pid=" + pid,
+                                    "-t", str(limit), "*:" + step["level"]], "Collect scoped logcat events", limit=1_048_576)
+            current = self.text(base + ["shell", "pidof", self.package], "Confirm app log process did not change")
+            if current != pid:
+                raise ValueError("App process changed during logcat capture")
+            events = logcat_events(log, pid, limit)
+            path = self.work / f"{number:03}-{role}-logcat.json"
+            path.write_text(encode(events))
+            self.record(path, "lab-logcat", {"count": len(events)})
+            return {"events": len(events), "level": step["level"]}
         if action == "offline":
             self.offline(role, base)
             return {"simulated": True}
@@ -661,6 +882,9 @@ class LabRun:
             width, height = screen_size(raw)
             self.record(path, "lab-screen", {"width": width, "height": height})
             return {"width": width, "height": height}
+        if action == "hierarchy":
+            raw, packages = self.hierarchy(base)
+            return {"nodes": hierarchy_nodes(raw, packages)}
         if action in {"find", "tap_view"}:
             view = self.locate(base, step["selector"])
             if not view["enabled"]:
@@ -690,9 +914,10 @@ class LabRun:
             # encoded spaces are permitted. Never accept arbitrary shell arguments.
             self.runner.run(self.work, base + ["shell", "input", "text", step["text"].replace(" ", "%s")], "Enter synthetic test text", quiet=True)
             return {}
-        if action == "back":
-            self.runner.run(self.work, base + ["shell", "input", "keyevent", "4"], "Android Back", quiet=True)
-            return {}
+        if action in {"back", "key"}:
+            key = step.get("key", "back")
+            self.runner.run(self.work, base + ["shell", "input", "keyevent", KEYS[key]], "Send scoped Android key", quiet=True)
+            return {"key": key}
         raise ValueError("Unsupported action")
 
     def run(self):
@@ -704,7 +929,7 @@ class LabRun:
                 try:
                     item.update(status="passed", result=self.step(step, number))
                 except Exception as error:
-                    item.update(status="failed", error=str(error)[:240] if isinstance(error, (Failed, ValueError)) else type(error).__name__)
+                    item.update(status="failed", error=self.runner.redact(str(error))[:240] if isinstance(error, (Failed, ValueError)) else type(error).__name__)
                     raise
         finally:
             failed = False

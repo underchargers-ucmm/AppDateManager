@@ -1,5 +1,7 @@
 # ADM desktop updates
 
+For the current installer, see [ADM v0.4.0](RELEASE_0_4_0.md).
+
 This is separate from the Expo OTA feature. Desktop updates use Tauri's native updater and a pinned minisign public key. No network-supplied code or Git pull is executed to update the installed application. Updates require a newer stable signed version; no automatic publication or installation. Settings > AppDateManager updates checks the GitHub Releases manifest and shows release notes.
 
 ## First signed bootstrap (macOS only)

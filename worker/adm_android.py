@@ -119,7 +119,10 @@ def inspect(runner, cwd, path, config):
     version = int(tree.get(ATTR + "versionCode", "0"), 0)
     if not 0 < version <= 2100000000:
         raise ValueError("Android version code is outside the supported range")
-    return {"package": package, "version_code": version, **values}, app
+    version_name = tree.get(ATTR + "versionName", "")
+    return {"package": package, "version_code": version,
+            "version_name": version_name if re.fullmatch(r"[A-Za-z0-9._+-]{1,80}", version_name) else None,
+            **values}, app
 
 def apk_resource(runner, cwd, apk, value):
     if not value.startswith("@"):

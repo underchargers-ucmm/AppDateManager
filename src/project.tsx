@@ -23,6 +23,7 @@ export function ProjectEditor({initial, save, cancel, busy}: {
   const [project, setProject] = useState(initial ?? blank);
   const [env, setEnv] = useState(JSON.stringify(project.env, null, 2));
   const [commands, setCommands] = useState(Object.fromEntries(commandNames.map(key => [key, project.commands[key].join('\n')])));
+  const [required, setRequired] = useState((project.required_env ?? []).join('\n'));
   const [paths, setPaths] = useState(project.artifacts.join('\n'));
   const [problem, setProblem] = useState('');
   const [tab, setTab] = useState('General');
@@ -34,7 +35,7 @@ export function ProjectEditor({initial, save, cancel, busy}: {
     try {
       setProblem('');
       const values = Object.fromEntries(commandNames.map(key => [key, commands[key].split('\n').map(x => x.trim()).filter(Boolean)]));
-      await save({...project, env: JSON.parse(env), artifacts: paths.split('\n').map(x => x.trim()).filter(Boolean),
+      await save({...project, env: JSON.parse(env), required_env: required.split('\n').map(x => x.trim()).filter(Boolean), artifacts: paths.split('\n').map(x => x.trim()).filter(Boolean),
         commands: values as Project['commands']});
     } catch (error) { setProblem(String(error)); }
   }}>
@@ -63,6 +64,14 @@ export function ProjectEditor({initial, save, cancel, busy}: {
       <Field label="Artifact paths (one per line, relative to repository)"><textarea rows={3} spellCheck={false} value={paths} onChange={e => setPaths(e.target.value)}/></Field>
       <Field label="Job timeout (seconds)"><input type="number" min={5} max={21600} value={project.timeout} onChange={e => set('timeout', e.target.valueAsNumber)}/></Field>
       <Field label="Automatic retries"><input type="number" min={0} max={5} value={project.retries} onChange={e => set('retries', e.target.valueAsNumber)}/></Field>
+      <Field label="Minimum free storage (GiB)"><input type="number" min={1} max={500}
+        value={project.min_free_gib ?? (androidAdapters.has(project.adapter) ? 4 : 1)}
+        onChange={e => set('min_free_gib', e.target.valueAsNumber)}/></Field>
+      <Field label="Local environment file path"><input spellCheck={false} value={project.build_env_file ?? ''}
+        onChange={e => set('build_env_file', e.target.value)}/></Field>
+      <Field label="Required environment variable names (one per line)" wide>
+        <textarea rows={4} spellCheck={false} value={required} onChange={e => setRequired(e.target.value)}/>
+      </Field>
       <Field label="Public environment variables (JSON)" wide><textarea rows={4} spellCheck={false} value={env} onChange={e => setEnv(e.target.value)}/></Field>
       <label className="toggle wide"><input type="checkbox" checked={project.cache_prepare} onChange={e => set('cache_prepare', e.target.checked)}/> Reuse npm ci output when lockfiles and toolchain match</label>
     </div>}
@@ -73,6 +82,14 @@ export function ProjectEditor({initial, save, cancel, busy}: {
       </Field>)}
       <Field label="Minimum version code"><input type="number" min={0} max={2100000000} value={project.android.version_floor}
         onChange={e => set('android', {...project.android, version_floor: e.target.valueAsNumber})}/></Field>
+      <Field label="JDK major (optional)"><input type="number" min={0} max={99} value={project.android.java_major || ''}
+        onChange={e => set('android', {...project.android, java_major: Number(e.target.value)})}/></Field>
+      <Field label="SDK platform (optional)"><input type="number" min={0} max={999} value={project.android.sdk_platform || ''}
+        onChange={e => set('android', {...project.android, sdk_platform: Number(e.target.value)})}/></Field>
+      <Field label="Build Tools version (optional)"><input value={project.android.build_tools ?? ''}
+        onChange={e => set('android', {...project.android, build_tools: e.target.value})}/></Field>
+      <Field label="NDK version (optional)"><input value={project.android.ndk ?? ''}
+        onChange={e => set('android', {...project.android, ndk: e.target.value})}/></Field>
       <p className="muted wide">Use the existing signing key. Store its passwords in Credentials as ADM_STORE_PASSWORD and ADM_KEY_PASSWORD.</p>
     </div>}
     {tab === 'Expo Updates' && <div className="fields">

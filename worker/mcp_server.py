@@ -3,52 +3,61 @@
 import argparse
 import base64
 import os
-import pathlib
-import plistlib
 
 from mcp.server.fastmcp import FastMCP, Image
 
-from adm_store import database, project_row
-from adm_worker import call, configured_env, worker_active
+from adm_store import database, project_row, setting
+from adm_worker import bundle_version, call, configured_env, worker_active
 import adm_android
 import adm_remote
+import adm_permissions as permissions
 
 mcp = FastMCP("AppDateManager")
-WRITES = {"fetch_repository", "run_tests", "start_build", "cancel_build", "publish_ota", "rollback_release", "run_device_lab", "update_project_release_config", "verify_project_signing", "control_adm_ui"}
+WRITES = permissions.OPERATIONS
 ALLOWED = set()
 PROJECTS = set()
+PROFILE = None
 
-def bundled_version():
-    info = pathlib.Path(__file__).resolve().parents[2] / "Info.plist"
-    if not info.is_file():
-        return None
-    with info.open("rb") as stream:
-        return plistlib.load(stream).get("CFBundleShortVersionString")
 
-START_VERSION = bundled_version()
+def access():
+    if PROFILE:
+        policy = permissions.grants(PROFILE)
+        return {project: set(ops) for project, ops in policy.get("projects", {}).items()}
+    return {project: ALLOWED for project in PROJECTS}
+
+
+START_VERSION = bundle_version()
+
 
 def grant(tool, project):
-    if bundled_version() != START_VERSION:
-        raise ValueError("ADM was updated. Restart the configured MCP tunnel service before writing.")
-    if tool not in ALLOWED or project not in PROJECTS:
-        raise ValueError("Start this stdio server with the explicit tool grant and exact project ID")
+    scoped(project)
+    if tool not in access().get(project, ()):
+        raise ValueError("Grant this operation to the exact project in local ADM permissions")
+
 
 def current(project):
     with database() as db:
         return project_row(db, project)
 
 def public(project):
-    return {key: project[key] for key in ("id", "name", "repo", "branch", "adapter", "auto", "remote_sha", "poll_error")}
+    result = {key: project[key] for key in ("id", "name", "repo", "branch", "adapter", "auto", "remote_sha", "poll_error")}
+    if not result["repo"].startswith("https://github.com/"):
+        result["repo"] = None
+    return result
 
 @mcp.tool()
 def list_projects() -> list[dict]:
     """List configured projects and their last observed commits."""
+    scoped_projects = access()
+    permissions.seen(PROFILE, START_VERSION)
     with database() as db:
-        return [public(project_row(db, row["id"])) for row in db.execute("SELECT id FROM projects ORDER BY rowid")]
+        return [public(project_row(db, row["id"])) for row in db.execute("SELECT id FROM projects ORDER BY rowid")
+                if row["id"] in scoped_projects]
 
 @mcp.tool()
 def get_project(project: str) -> dict:
     """Get branch, adapter and permitted release target metadata for a project."""
+    scoped(project)
     row = current(project)
     return {**public(row), "package": row["android"]["package"], "channel": row["ota"]["channel"]}
 
@@ -61,6 +70,7 @@ def fetch_repository(project: str) -> int:
 @mcp.tool()
 def detect_changes(project: str) -> dict:
     """Compare the last fetched branch head with the last successful build or update."""
+    scoped(project)
     row = current(project)
     with database() as db:
         job = db.execute("""SELECT sha FROM jobs WHERE project=? AND sha IS NOT NULL AND state='success'
@@ -84,13 +94,18 @@ def start_build(project: str, sha: str | None = None, format: str = "apk") -> in
 @mcp.tool()
 def cancel_build(job: int) -> bool:
     """Cancel authorised queued or running work before release submission."""
-    status = get_build_status(job)
-    grant("cancel_build", status["project"])
+    grant("cancel_build", job_status(job)["project"])
     return call("cancel", {"id": job})
 
 @mcp.tool()
 def get_build_status(job: int) -> dict:
     """Read durable state for an individual job."""
+    row = job_status(job)
+    scoped(row["project"])
+    return {**row, "diagnostic": call("job_diagnostic", {"id": job})}
+
+
+def job_status(job):
     with database() as db:
         row = db.execute("SELECT id,project,kind,sha,state,detail,attempt,queued,started,finished FROM jobs WHERE id=?", (job,)).fetchone()
     if row is None:
@@ -100,18 +115,22 @@ def get_build_status(job: int) -> dict:
 @mcp.tool()
 def get_build_logs(job: int, after: int = 0) -> list[dict]:
     """Read the next page of redacted log entries after the supplied cursor."""
+    scoped(job_status(job)["project"])
     return call("logs", {"id": job, "after": after})
 
 @mcp.tool()
 def list_artifacts(project: str) -> list[dict]:
-    """List recorded local artifacts and their checksums."""
+    """List scoped artifact IDs and checksums."""
+    scoped(project)
     with database() as db:
-        return [dict(row) for row in db.execute("""SELECT id,job,kind,path,sha256 FROM artifacts
-                WHERE project=? ORDER BY id DESC LIMIT 100""", (project,))]
+        share = setting(db, "device_lab_enabled:" + project, False) is True
+        return [dict(row) for row in db.execute("""SELECT id,job,kind,sha256 FROM artifacts
+                WHERE project=? AND (? OR kind NOT LIKE 'lab-%') ORDER BY id DESC LIMIT 100""", (project, share))]
 
 @mcp.tool()
 def get_release_history(project: str) -> list[dict]:
     """Read the latest local Expo release receipts, including unresolved publications."""
+    scoped(project)
     with database() as db:
         return [dict(row) for row in db.execute("""SELECT id,job,channel,branch,runtime,sha,operation,state,remote_group,marker,created
                 FROM releases WHERE project=? ORDER BY id DESC LIMIT 100""", (project,))]
@@ -130,19 +149,27 @@ def rollback_release(project: str, release: int, sha: str, channel: str, approve
                           "release": release, "approved": approved})
 
 def scoped(project):
-    if bundled_version() != START_VERSION:
+    if bundle_version() != START_VERSION:
         raise ValueError("ADM was updated. Restart the configured MCP tunnel service.")
-    if project not in PROJECTS:
-        raise ValueError("Start this stdio server with the exact project ID")
+    if project not in access():
+        raise ValueError("Grant this project scope locally before using the MCP tool")
+    permissions.seen(PROFILE, START_VERSION)
 
 
 @mcp.tool()
 def get_adm_capabilities() -> dict:
     """Report this MCP process version and explicit local operation grants."""
-    return {"protocol_revision": 3, "bundle_version": START_VERSION,
-            "installed_version": bundled_version(), "restart_required": bundled_version() != START_VERSION,
-            "granted_operations": sorted(ALLOWED), "granted_projects": sorted(PROJECTS),
-            "capabilities": ["release_config", "credential_status", "signing_preflight", "system_diagnostics", "device_lab", "adm_ui_control", "build_log_search"]}
+    current_access = access()
+    permissions.seen(PROFILE, START_VERSION)
+    return {"protocol_revision": permissions.PROTOCOL, "bundle_version": START_VERSION,
+            "installed_version": bundle_version(), "restart_required": bundle_version() != START_VERSION,
+            "granted_operations": sorted(set().union(*current_access.values())),
+            "granted_projects": sorted(current_access),
+            "project_grants": {project: sorted(ops) for project, ops in current_access.items()},
+            "capabilities": ["release_config", "credential_status", "signing_preflight", "system_diagnostics",
+                             "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
+                             "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles"]}
+
 
 
 @mcp.tool()
@@ -179,7 +206,7 @@ def get_system_diagnostics(project: str) -> dict:
     """Read scoped queue state and local tool availability; no raw environment, logs, device serials or secrets."""
     scoped(project)
     env = configured_env(current(project)["env"])
-    names = ("git", "node", "npm", "java", "javac", "keytool", "adb", "apksigner", "apkanalyzer", "emulator", "maestro", "eas")
+    names = ("git", "node", "npm", "java", "javac", "keytool", "adb", "apksigner", "apkanalyzer", "emulator", "avdmanager", "sdkmanager", "maestro", "eas")
     return {**adm_remote.queue_status(project), "worker_running": worker_active(),
             "tools": {name: bool(adm_android.tool(env, name, required=False)) for name in names},
             "bundle_version": START_VERSION}
@@ -193,19 +220,44 @@ def get_device_lab(project: str) -> dict:
     pair = result.get("pair") or {}
     assigned = {row["serial"] for row in pair.values()}
     return {"pair": pair, "devices": [row for row in result["devices"] if row["serial"] in assigned],
-            "verification": result["verification"], "enabled": result["enabled"],
+            "verification": result["verification"], "enabled": result["enabled"], "images": result["images"],
             "network_recovery": result["network_recovery"], "artifacts": result["artifacts"], "runs": result["runs"]}
 
 @mcp.tool()
 def run_device_lab(project: str, steps: list[dict], artifact: int | None = None, approved: bool = False) -> int:
-    """Queue 1–60 typed steps on dedicated, locally authorized Client/Tasker devices. No arbitrary ADB commands. Steps use role and action; boot/stop/wait/online need no APK. Others require a recorded verified APK. Supported actions: install, launch, screenshot, find/tap_view (selector), tap (x,y), swipe (x,y,x2,y2,duration_ms), text (synthetic text only), back, wait (seconds), gps (latitude,longitude), permission (permission,granted), offline/online, crashes, maestro. Emulator simulation is not physical-device acceptance."""
+    """Queue typed steps on the locally authorized Client/Tasker pair. Use role and action per step.
+    Emulator management: boot, stop, restart, wait(seconds), online, rotate(orientation),
+    gallery_list, gallery_add(fixture: checkerboard/color-bars). These need no APK.
+    App operations require the exact recorded APK: install, launch, screenshot, hierarchy,
+    find/tap_view(selector), tap(x,y), swipe(x,y,x2,y2,duration_ms), text(text), back, key(key),
+    gps(latitude,longitude), gps_route(points with latitude,longitude,seconds), network(profile:
+    edge/3g/lte), offline, permission(permission,granted), logcat(limit,level), crashes, maestro.
+    Set approved=true for the selected test run. Use synthetic identities and test data.
+    """
     grant("run_device_lab", project)
+    from adm_device_lab import validate_steps
+    steps = validate_steps(steps)
+    if any(step["action"] == "gallery_remove" for step in steps):
+        raise ValueError("Use the explicit remove_test_media operation for fixture deletion")
     return call("queue", {"project": project, "kind": "device_lab", "steps": steps, "artifact": artifact, "approved": approved})
+
+
+@mcp.tool()
+def remove_test_media(project: str, role: str, fixture: str, approved: bool = False) -> int:
+    """Delete a named ADM-generated gallery fixture from the assigned emulator after explicit approval."""
+    grant("remove_test_media", project)
+    if approved is not True:
+        raise ValueError("Explicit test media deletion approval is required")
+    return call("queue", {"project": project, "kind": "device_lab", "approved": True,
+                          "steps": [{"role": role, "action": "gallery_remove", "name": fixture}]})
 
 @mcp.tool()
 def get_device_lab_result(project: str, job: int) -> dict:
     """Read scoped Device Lab step results and evidence identifiers, without exposing unrelated device data."""
     grant("run_device_lab", project)
+    with database() as db:
+        if setting(db, "device_lab_enabled:" + project, False) is not True:
+            raise ValueError("Local Device Lab evidence sharing is disabled")
     return call("device_lab_result", {"project": project, "job": job})
 
 @mcp.tool()
@@ -223,39 +275,113 @@ def get_adm_ui_status(project: str) -> dict:
 
 
 @mcp.tool()
-def control_adm_ui(project: str, operation: str, value: str) -> dict:
-    """Navigate the locally authorized ADM desktop or type into its loaded-log search.
-    Operations: navigate (Dashboard, Projects, Build Queue, Live Logs, Build History,
-    Artifacts, Device Lab, Environment), log_filter (non-sensitive search text).
-    Does not expose credentials, shell, production actions or arbitrary OS input.
-    Poll get_adm_ui_status to confirm the UI accepted the operation.
+def control_adm_ui(project: str, operation: str, value: str = "", interaction: dict | None = None) -> dict:
+    """Operate the scoped ADM desktop. Use navigate (page) or log_filter (text) with value.
+    Other operations: hierarchy, screenshot, click(target), type(target=log-filter,text),
+    scroll(region=content/logs,pixels), shortcut(key=find/escape/home/end), drag(source=job-ID,target=nav-live-logs).
+    Pass parameters in interaction. Poll get_adm_ui_status for the receipt.
     """
     grant("control_adm_ui", project)
-    return call("ui_control_submit", {"project": project, "operation": operation, "value": value})
+    return call("ui_control_submit", {"project": project, "operation": operation, "value": value,
+                                      "interaction": interaction})
+
+
+@mcp.tool()
+def get_adm_ui_screenshot(project: str, interaction_id: str) -> Image:
+    """Return the current verified ADM window screenshot from its interaction receipt."""
+    grant("control_adm_ui", project)
+    data = call("ui_control_screen", {"project": project, "id": interaction_id})
+    return Image(data=base64.b64decode(data, validate=True), format="png")
+
+
+@mcp.tool()
+def run_preflight(project: str, sha: str | None = None) -> int:
+    """Queue configuration and toolchain preflight on the selected commit."""
+    grant("run_preflight", project)
+    return call("queue", {"project": project, "kind": "preflight", "sha": sha})
+
+
+@mcp.tool()
+def retry_build(job: int) -> int:
+    """Requeue a failed/cancelled routine job with its original pinned inputs."""
+    grant("retry_build", job_status(job)["project"])
+    return call("retry", {"id": job})
+
+
+@mcp.tool()
+def provision_emulators(project: str, image: str, camera: str = "virtualscene") -> int:
+    """Create and pair two new AVDs using an installed image listed by get_device_lab."""
+    grant("provision_emulators", project)
+    return call("queue", {"project": project, "kind": "provision_emulators", "image": image, "camera": camera})
+
+
+@mcp.tool()
+def inspect_artifact(project: str, artifact: int) -> dict:
+    """Verify file bytes against the receipt and return scoped artifact and APK/AAB identity metadata."""
+    scoped(project)
+    return call("inspect_artifact", {"project": project, "id": artifact})
+
+
+@mcp.tool()
+def export_artifacts(project: str, artifacts: list[int]) -> int:
+    """Queue a local ZIP of selected project artifacts and a checksum manifest."""
+    grant("export_artifacts", project)
+    return call("queue", {"project": project, "kind": "export_artifacts", "ids": artifacts})
+
+
+@mcp.tool()
+def reconcile_release(project: str, release: int, approved: bool = False, group: str | None = None) -> int:
+    """Reconcile an uncertain release with the authoritative Expo receipt after approval."""
+    grant("reconcile_release", project)
+    if approved is not True:
+        raise ValueError("Explicit approval is required")
+    return call("queue", {"project": project, "kind": "reconcile", "release": release, "group": group})
+
+
+@mcp.tool()
+def rollout_release(project: str, release: int, channel: str, percent: int, approved: bool = False) -> int:
+    """Advance an approved release rollout on the current channel."""
+    grant("rollout_release", project)
+    return call("queue", {"project": project, "kind": "rollout", "release": release, "channel": channel,
+                          "percent": percent, "approved": approved})
+
+
+@mcp.tool()
+def distribute_artifact(project: str, artifact: int, tag: str, approved: bool = False) -> int:
+    """Attach the selected artifact to the explicitly approved existing GitHub draft."""
+    grant("distribute_artifact", project)
+    return call("queue", {"project": project, "kind": "distribute", "artifact": artifact, "tag": tag, "approved": approved})
+
+
+@mcp.tool()
+def capture_ota_baseline(project: str, approved: bool = False) -> int:
+    """Capture the signing and runtime identity from the configured baseline device after local approval."""
+    grant("capture_ota_baseline", project)
+    if approved is not True or not current(project)["android"]["serial"]:
+        raise ValueError("Approve the locally configured baseline device")
+    return call("queue", {"project": project, "kind": "baseline"})
 
 
 @mcp.tool()
 def search_build_logs(project: str, job: int, query: str, after: int = 0, limit: int = 100) -> list[dict]:
     """Search persisted redacted logs for a literal term in an authorized project's job."""
     scoped(project)
-    if not isinstance(query, str) or not 1 <= len(query) <= 120:
-        raise ValueError("Enter a search term of 1–120 characters")
-    if type(limit) is not int or not 1 <= limit <= 200 or type(after) is not int or after < 0:
-        raise ValueError("Invalid result limit or cursor")
-    with database() as db:
-        if not db.execute("SELECT 1 FROM jobs WHERE id=? AND project=?", (job, project)).fetchone():
-            raise ValueError("Job not found in authorized project")
-        return [dict(row) for row in db.execute(
-            "SELECT id,message FROM logs WHERE job=? AND id>? AND instr(lower(message),lower(?))>0 ORDER BY id LIMIT ?",
-            (job, after, query, limit))]
+    if job_status(job)["project"] != project:
+        raise ValueError("Job not found in authorized project")
+    return call("search_logs", {"id": job, "query": query, "after": after, "limit": limit})
 
 
 def main():
+    global PROFILE
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument("--allow", choices=sorted(WRITES), action="append", default=[])
     parser.add_argument("--project", action="append", default=[])
+    parser.add_argument("--permission-profile")
     args = parser.parse_args()
+    if args.permission_profile:
+        permissions.key(args.permission_profile)
+    PROFILE = args.permission_profile
     if args.allow and not args.project:
         parser.error("mutating tool grants require --project PROJECT_ID")
     ALLOWED.update(args.allow)

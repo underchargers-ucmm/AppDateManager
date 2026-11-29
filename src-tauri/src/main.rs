@@ -112,9 +112,19 @@ fn call(app: &AppHandle, action: &str, data: Value) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn adm(app: AppHandle, action: String, data: Value) -> Result<Value, String> {
+async fn adm(app: AppHandle, action: String, mut data: Value) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if action.starts_with("self_update_") { return Err("Use the native update controls.".into()); }
+        if action.starts_with("self_update_") || action == "desktop_start" {
+            return Err("Use the native update controls.".into());
+        }
+        if action == "ui_control_capture" {
+            let window = app.get_webview_window("main").ok_or("ADM window unavailable")?;
+            if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
+                return Err("Open the ADM window before requesting evidence.".into());
+            }
+            let object = data.as_object_mut().ok_or("Missing screenshot ticket")?;
+            object.insert("pid".into(), json!(std::process::id()));
+        }
         if action == "reveal" {
             let path = call(&app, "artifact_path", data)?;
             let path = path.as_str().ok_or("Artifact file unavailable")?;
@@ -220,9 +230,7 @@ fn main() {
                     let paused = event.id().as_ref() == "pause";
                     tauri::async_runtime::spawn_blocking(move || {
                         if call(&app, "settings", json!({ "paused": paused })).is_ok() && !paused {
-                            let version = app.package_info().version.to_string();
-                let _ = call(&app, "self_update_complete", json!({"current":version}));
-                let _ = call(&app, "wake", json!({}));
+                            let _ = call(&app, "wake", json!({}));
                         }
                     });
                 }
@@ -231,7 +239,8 @@ fn main() {
             .build(app)?;
             let app = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
-                let _ = call(&app, "wake", json!({}));
+                let version = app.package_info().version.to_string();
+                let _ = call(&app, "desktop_start", json!({ "current": version }));
             });
             Ok(())
         })

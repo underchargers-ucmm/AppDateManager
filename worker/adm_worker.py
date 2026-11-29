@@ -21,6 +21,8 @@ import adm_adapters as adapters
 import adm_android as android
 import adm_expo as expo
 import adm_keychain as keychain
+import adm_preflight as preflight
+from adm_preflight import Blocked as ConfigurationBlocked
 from adm_process import Cancelled, Failed, Runner
 from adm_store import (ACTIVE, APP_ID, ENV, ROOT, SHA, contained, database, digest_file, encode,
                        integer, project_row, put_setting, queue, save_project, setting)
@@ -28,6 +30,18 @@ from adm_store import (ACTIVE, APP_ID, ENV, ROOT, SHA, contained, database, dige
 HERE = pathlib.Path(__file__).resolve().parent
 LABEL = APP_ID + ".worker"
 STOP = False
+
+
+def bundle_version():
+    info = HERE.parents[1] / "Info.plist"
+    if not info.is_file():
+        return None
+    with info.open("rb") as stream:
+        return plistlib.load(stream).get("CFBundleShortVersionString")
+
+
+START_WORKER_VERSION = bundle_version()
+
 
 def configured_env(extra=None):
     prefixes = [str(pathlib.Path.home() / ".cargo/bin"), "/opt/homebrew/bin", "/usr/local/bin"]
@@ -153,10 +167,6 @@ def run_tests(runner, checkout, cwd, project, sha):
         runner.run(cwd, commands[key], f"Run {key} validation")
     clean_tracked(runner, checkout, sha)
 
-class ConfigurationBlocked(ValueError):
-    """Deterministic preflight failure; changing inputs is required before retry."""
-
-
 def expo_config_preflight(runner, cwd, project):
     # Resolve the actual trusted checkout's config with the same environment as
     # prebuild. Never emit the resolved config or its environment to logs.
@@ -167,15 +177,12 @@ def expo_config_preflight(runner, cwd, project):
             cwd, ["npx", "--no-install", "expo", "config", "--type", "public", "--json"],
             "Preflight Expo application configuration", quiet=True))
     except (Failed, ValueError) as error:
-        raise ConfigurationBlocked(
-            "Expo configuration preflight failed. Review required project environment variables, "
-            "credential registration, backend identity, and Expo profile before retrying."
-        ) from error
-    if not isinstance(config, dict):
-        raise ConfigurationBlocked("Expo configuration must resolve to an object.")
+        raise ConfigurationBlocked(*preflight.expo_hint(error)) from None
+    if not isinstance(config, dict) or not isinstance(config.get("android", {}), dict):
+        raise ConfigurationBlocked("expo_config", "Expo configuration must resolve to an object.")
     expected = project["android"]["package"]
     if expected and config.get("android", {}).get("package") != expected:
-        raise ConfigurationBlocked("Expo Android package differs from the configured release identity.")
+        raise ConfigurationBlocked("package_mismatch", "Expo Android package differs from the configured release identity.")
     runner.log("Expo configuration preflight passed (configuration values omitted)")
 
 
@@ -408,12 +415,25 @@ def distribute(runner, project, request):
                "Upload verified artifact to GitHub draft release", quiet=True, env=env)
     return "Verified artifact uploaded to the existing draft release"
 
+def recorder(job):
+    def record(path, artifact_kind, info):
+        with database() as db:
+            record_artifact(db, job, path, artifact_kind, info)
+    return record
+
+
 def execute(job, runner, project, request):
     kind = job["kind"]
     work = ROOT / "artifacts" / str(job["id"])
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if kind == "export_artifacts":
+        import adm_artifacts
+        return adm_artifacts.export(runner, project["id"], job["id"], request, work, recorder(job))
+    if kind == "provision_emulators":
+        import adm_avd
+        return adm_avd.provision(runner, work, project, job, request)
     if kind == "device_lab":
         import adm_device_lab as lab
         checkout = None
@@ -421,10 +441,7 @@ def execute(job, runner, project, request):
             checkout, sha = workspace(runner, project, job)
             if sha != request["sha"]:
                 raise ValueError("Maestro source SHA differs from the approved APK")
-        def record(path, artifact_kind, info):
-            with database() as db:
-                record_artifact(db, job, path, artifact_kind, info)
-        return lab.run_lab(runner, project, job, request, work, record, checkout)
+        return lab.run_lab(runner, project, job, request, work, recorder(job), checkout)
     if kind == "baseline":
         return baseline(runner, project, job, request, work)
     if kind == "distribute":
@@ -441,6 +458,7 @@ def execute(job, runner, project, request):
                 return "Commit already processed"
     cwd = command_dir(checkout, project)
     runner.env.update(secrets_for(runner, project))
+    runner.env.update(preflight.file_environment(runner, project))
     if project["adapter"] == "expo" and project["ota"]["profile"]:
         runner.env.setdefault("EAS_BUILD_PROFILE", project["ota"]["profile"])
         runner.env.setdefault("NODE_ENV", "production")
@@ -459,9 +477,15 @@ def execute(job, runner, project, request):
         if release is None:
             raise ValueError("Uncertain Expo release not found")
         return expo.reconcile(runner, cwd, project, release, secrets_for(runner, project, {"EXPO_TOKEN"}), request.get("group"))
+    native = kind in ("build", "auto", "publish", "rollback") or (kind in ("tests", "preflight") and bool(project["android"]["maestro"]))
+    preflight.requirements(runner, cwd, project, native=native or kind == "preflight")
     prepare(runner, checkout, cwd, project)
-    if kind in ("build", "auto", "publish", "rollback") or (kind == "tests" and project["android"]["maestro"]):
+    if native or kind == "preflight":
         expo_config_preflight(runner, cwd, project)
+    if kind == "preflight":
+        if project["adapter"] in adapters.ANDROID:
+            android.check_keystore(runner, project["android"], cwd)
+        return "Project environment and available toolchain passed preflight"
     run_tests(runner, checkout, cwd, project, sha)
     if kind == "tests":
         if project["android"]["maestro"]:
@@ -500,7 +524,7 @@ def process(job, lock_fd):
     runner = Runner(job, lock_fd, configured_env(project["env"]))
     runner.stop = lambda: STOP
     sleeper = None
-    blocked = False
+    diagnostic = None
     try:
         with database() as db:
             prevent_sleep = setting(db, "prevent_sleep", False)
@@ -510,7 +534,7 @@ def process(job, lock_fd):
         detail = execute(job, runner, project, request)
         state = "skipped" if detail == "Commit already processed" else "success"
     except Exception as error:
-        blocked = isinstance(error, ConfigurationBlocked)
+        diagnostic = preflight.failure(error)
         state = "cancelled" if isinstance(error, Cancelled) else "failed"
         if isinstance(error, (ValueError, Cancelled, Failed)) and not isinstance(error, (json.JSONDecodeError, UnicodeError)):
             detail = runner.redact(str(error))
@@ -531,14 +555,16 @@ def process(job, lock_fd):
             state, detail = "uncertain", "Expo publication outcome unknown. Reconcile the receipt before retrying."
         elif current["cancel"]:
             state, detail = "cancelled", "Cancelled"
-        elif state == "failed" and not blocked and job["kind"] in ("auto", "build", "tests", "fetch") and job["attempt"] <= project["retries"]:
+        elif state == "failed" and diagnostic["retryable"] and job["kind"] in ("auto", "build", "tests", "fetch", "preflight") and job["attempt"] <= project["retries"]:
             state = "queued"
             runner_note = f"{detail} Retrying automatically."
+            put_setting(db, "job_diagnostic:" + str(job["id"]), {**diagnostic, "recovery": "retry_scheduled"})
             db.execute("UPDATE jobs SET state=?,detail=?,available=? WHERE id=?",
                        (state, runner_note, now + 5 * 2 ** (job["attempt"] - 1), job["id"]))
             return
         if state == "failed" and job["kind"] in ("auto", "fetch") and not current["sha"]:
             db.execute("UPDATE projects SET poll_error=? WHERE id=?", (detail, project["id"]))
+        put_setting(db, "job_diagnostic:" + str(job["id"]), diagnostic if state == "failed" else None)
         db.execute("UPDATE jobs SET state=?,detail=?,finished=? WHERE id=?", (state, detail, now, job["id"]))
 
 def claim(once=False):
@@ -546,7 +572,7 @@ def claim(once=False):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         if not once:
-            put_setting(db, "worker", {"pid": os.getpid(), "updated": now})
+            put_setting(db, "worker", {"pid": os.getpid(), "updated": now, "bundle_version": START_WORKER_VERSION})
         if setting(db, "self_update_pending", None):
             return None
         if setting(db, "restart_requested", False):
@@ -577,9 +603,27 @@ def recover():
         db.execute("UPDATE releases SET state='uncertain' WHERE state='submitting'")
         db.execute("UPDATE jobs SET state='uncertain',detail='Worker interrupted during Expo publication. Reconcile the receipt.',finished=? WHERE state='publishing'",
                    (time.time(),))
-        db.execute("""UPDATE jobs SET state=CASE WHEN cancel=1 THEN 'cancelled' WHEN kind IN ('distribute','rollout','device_lab') THEN 'failed'
+        db.execute("""UPDATE jobs SET state=CASE WHEN cancel=1 THEN 'cancelled' WHEN kind IN ('distribute','rollout','device_lab','provision_emulators','export_artifacts') THEN 'failed'
                     WHEN attempt>json_extract(snapshot,'$.retries') THEN 'failed' ELSE 'queued' END,
-                    detail='Worker interrupted. Check the job before retrying any external action.',available=? WHERE state='running'""", (time.time(),))
+                    detail='Worker interrupted. Check the job before retrying any external action.',available=?,
+                    finished=CASE WHEN cancel=1 OR kind IN ('distribute','rollout','device_lab','provision_emulators','export_artifacts')
+                                  OR attempt>json_extract(snapshot,'$.retries') THEN ? END WHERE state='running'""", (time.time(), time.time()))
+
+
+def recover_device_network():
+    import adm_device_lab as lab
+    with database() as db:
+        pending = []
+        for entry in db.execute("SELECT key FROM settings WHERE key LIKE 'device_lab_network:%' AND value <> 'null'"):
+            _, project_id, role = entry["key"].split(":")
+            pair = setting(db, "device_lab:" + project_id, {})
+            if pair and role in pair:
+                pending.append((project_row(db, project_id), role, pair[role]))
+    for project, role, row in pending:
+        try:
+            lab.restore_network(project["id"], role, row, configured_env(project["env"]))
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            continue
 
 def run_worker(once=False, wait_lock=False):
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -594,6 +638,7 @@ def run_worker(once=False, wait_lock=False):
                     return
                 time.sleep(2)
         recover()
+        recover_device_network()
         while not STOP:
             job = claim(once)
             if job == "restart":
@@ -680,16 +725,46 @@ def diagnostics(project):
 UI_PAGES = ("Dashboard", "Projects", "Build Queue", "Live Logs", "Build History", "Artifacts", "Device Lab", "Environment")
 
 
+UI_VISUAL_PAGES = ("Dashboard", "Build Queue", "Live Logs", "Build History", "Artifacts")
+UI_TARGET = re.compile(r"(?:nav-(?:dashboard|projects|build-queue|live-logs|build-history|artifacts|device-lab|environment)|job-[1-9][0-9]{0,15}|log-filter)")
+
+
+def ui_interaction(operation, value, details):
+    if operation == "navigate" and value in UI_PAGES or operation == "log_filter" and (
+            isinstance(value, str) and len(value) <= 120 and all(ord(c) >= 32 for c in value)):
+        return {"value": value}
+    if operation in ("screenshot", "hierarchy") and not details:
+        return {}
+    if not isinstance(details, dict):
+        raise ValueError("Provide explicit interaction parameters")
+    if operation == "click" and set(details) == {"target"} and isinstance(details["target"], str) and UI_TARGET.fullmatch(details["target"]):
+        return details
+    if operation == "type" and set(details) == {"target", "text"} and details["target"] == "log-filter":
+        ui_interaction("log_filter", details["text"], {})
+        return details
+    if operation == "scroll" and set(details) == {"region", "pixels"} and details["region"] in ("content", "logs"):
+        integer(details["pixels"], -1200, 1200, "Scroll pixels")
+        return details
+    if operation == "shortcut" and set(details) == {"key"} and details["key"] in ("find", "escape", "home", "end"):
+        return details
+    if operation == "drag" and set(details) == {"source", "target"} and details["target"] == "nav-live-logs":
+        source = details["source"]
+        if isinstance(source, str) and source.startswith("job-") and UI_TARGET.fullmatch(source):
+            return details
+    raise ValueError("Unsupported ADM UI interaction or parameters")
+
+
 def ui_control(action, data):
-    """A bounded mailbox for the actual ADM webview, not an OS input bridge."""
+    """A bounded mailbox for the actual ADM webview."""
+    capture = action == "ui_control_capture"
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         project = project_row(db, data["project"])["id"]
         key = "ui_control:" + project
         state = setting(db, key, {})
         now = time.time()
+        command = state.get("command")
         if action == "ui_control_enable":
-            # This is only exposed to the local desktop, never as an MCP tool.
             if type(data.get("enabled")) is not bool:
                 raise ValueError("Expected explicit local UI authorization")
             state = {"enabled": data["enabled"], "heartbeat": 0, "page": None, "command": None}
@@ -700,58 +775,95 @@ def ui_control(action, data):
             if page not in UI_PAGES:
                 page = None
             state.update(heartbeat=now, page=page)
-            command = state.get("command")
-            if command and command["state"] == "pending":
-                if command["expires"] < now:
-                    command["state"] = "expired"
-                elif page is not None and data.get("ready") is True:
-                    command["state"] = "dispatched"
-                    put_setting(db, key, state)
-                    return {"enabled": True, "command": command}
-            if command and command["state"] == "dispatched" and command["expires"] < now:
+            if command and command["state"] in ("pending", "dispatched") and command["expires"] < now:
                 command["state"] = "expired"
-        elif action == "ui_control_ack":
-            command = state.get("command")
-            if not state.get("enabled") or not command or command["id"] != data.get("id") or command["state"] != "dispatched":
+            if command and command["state"] == "pending" and page is not None and data.get("ready") is True:
+                command.update(state="dispatched", dispatched_page=page)
+                put_setting(db, key, state)
+                return {"enabled": True, "command": command}
+        elif action in ("ui_control_ack", "ui_control_capture"):
+            if (not state.get("enabled") or not command or command["id"] != data.get("id")
+                    or command["state"] != "dispatched" or command["expires"] < now):
                 raise ValueError("No matching in-flight UI operation")
-            command["state"] = "applied" if data.get("applied") is True else "rejected"
+            if capture:
+                if command["operation"] != "screenshot" or command["dispatched_page"] not in UI_VISUAL_PAGES:
+                    raise ValueError("This ADM page cannot be captured")
+            else:
+                applied = data.get("applied") is True
+                result = data.get("result")
+                if result is not None:
+                    if not isinstance(result, dict) or len(encode(result)) > 24000:
+                        raise ValueError("Invalid desktop interaction receipt")
+                    command["result"] = result
+                command.update(state="applied" if applied else "rejected", finished=now,
+                               page=data.get("page") if data.get("page") in UI_PAGES else None)
+                if applied and command["operation"] == "screenshot":
+                    path = ui_screenshot_path(project, command["id"])
+                    if data.get("verified") is not True or not path.is_file():
+                        command["state"] = "rejected"
+                    else:
+                        command["screenshot"] = {"sha256": digest_file(path), "bytes": path.stat().st_size}
         elif action == "ui_control_submit":
             if not state.get("enabled") or now - state.get("heartbeat", 0) > 15 or state.get("page") not in UI_PAGES:
                 raise ValueError("Open ADM, select this project and enable remote UI control locally")
-            old = state.get("command")
-            if old and old["state"] in ("pending", "dispatched") and old["expires"] >= now:
+            if command and command["state"] in ("pending", "dispatched") and command["expires"] >= now:
                 raise ValueError("A UI operation is already in flight")
             operation = data.get("operation")
-            value = data.get("value")
-            if operation == "navigate":
-                if value not in UI_PAGES:
-                    raise ValueError("Unsupported ADM screen")
-            elif operation == "log_filter":
-                if not isinstance(value, str) or len(value) > 120 or any(ord(c) < 32 for c in value):
-                    raise ValueError("Enter a bounded, non-sensitive log search term")
-            else:
-                raise ValueError("Unsupported UI operation")
+            params = ui_interaction(operation, data.get("value"), data.get("interaction"))
+            if operation in ("hierarchy", "screenshot") and state["page"] not in UI_VISUAL_PAGES:
+                raise ValueError("Switch to a supported ADM page before capturing evidence")
             state["command"] = {"id": os.urandom(16).hex(), "operation": operation,
-                                "value": value, "state": "pending", "expires": now + 15}
+                                **params, "state": "pending", "expires": now + 15}
         elif action == "ui_control_status":
-            command = state.get("command")
+            receipt = None
+            if command:
+                receipt = {key: command[key] for key in ("id", "operation", "state", "finished", "page", "result", "screenshot") if key in command}
+                if command["state"] in ("pending", "dispatched") and command["expires"] < now:
+                    receipt["state"] = "expired"
             return {"enabled": bool(state.get("enabled")),
                     "connected": now - state.get("heartbeat", 0) <= 15,
-                    "page": state.get("page"), "command": None if not command else {
-                        "id": command["id"], "operation": command["operation"],
-                        "state": "expired" if command["state"] in ("pending", "dispatched") and command["expires"] < now else command["state"]}}
+                    "page": state.get("page"), "command": receipt}
+        elif action == "ui_control_screen":
+            receipt = command and command.get("screenshot")
+            if not state.get("enabled") or not receipt or command["state"] != "applied" or command["id"] != data.get("id"):
+                raise ValueError("No verified ADM screenshot for that interaction")
+            path = ui_screenshot_path(project, command["id"])
+            if not path.is_file() or path.stat().st_size != receipt["bytes"] or digest_file(path) != receipt["sha256"]:
+                raise ValueError("ADM screenshot changed or is unavailable")
+            return base64.b64encode(path.read_bytes()).decode("ascii")
         else:
             raise ValueError("Unsupported UI bridge request")
-        put_setting(db, key, state)
-        if action == "ui_control_poll":
-            return {"enabled": bool(state.get("enabled")), "command": None}
-        if action == "ui_control_submit":
-            return {"id": state["command"]["id"], "state": "pending"}
-        return {"enabled": bool(state.get("enabled"))}
+        if not capture:
+            if command and (action in ("ui_control_enable", "ui_control_submit") or command["state"] in ("expired", "rejected")):
+                if command["operation"] == "screenshot":
+                    ui_screenshot_path(project, command["id"]).unlink(missing_ok=True)
+            put_setting(db, key, state)
+            if action == "ui_control_poll":
+                return {"enabled": True, "command": None}
+            if action == "ui_control_submit":
+                return {"id": state["command"]["id"], "state": "pending"}
+            return {"enabled": bool(state.get("enabled"))}
+
+    import adm_screen
+    raw = adm_screen.capture(data.get("pid"))
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        latest = setting(db, key, {}).get("command")
+        if not latest or latest["id"] != command["id"] or latest["state"] != "dispatched" or latest["expires"] < time.time():
+            raise ValueError("The ADM screenshot request expired")
+        path = ui_screenshot_path(project, command["id"])
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.write_bytes(raw)
+    return True
+
+
+def ui_screenshot_path(project, ticket):
+    return ROOT / "ui-evidence" / project / (ticket + ".png")
 
 
 def call(action, data):
-    if action in ("ui_control_enable", "ui_control_poll", "ui_control_ack", "ui_control_submit", "ui_control_status"):
+    if action in ("ui_control_enable", "ui_control_poll", "ui_control_ack", "ui_control_submit", "ui_control_status",
+                  "ui_control_capture", "ui_control_screen"):
         return ui_control(action, data)
     if action == "test_accounts":
         import adm_test_accounts
@@ -774,6 +886,37 @@ def call(action, data):
         if action == "device_lab_screen":
             return lab.read_screen(project["id"], data["job"], data["artifact"])
         return lab.save_pair(project["id"], data["pair"], env)
+    if action in ("mcp_permissions_status", "mcp_permissions_save", "mcp_permissions_attach"):
+        import adm_permissions as permissions
+        name = data["profile"]
+        if action == "mcp_permissions_status":
+            return permissions.status(name)
+        if action == "mcp_permissions_attach":
+            return permissions.attach(name)
+        return permissions.save(name, data["projects"], data["revision"], data.get("routine") is True, data.get("selected"))
+    if action == "inspect_artifact":
+        import adm_artifacts
+        return adm_artifacts.inspect(data["project"], data["id"])
+    if action == "job_status":
+        with database() as db:
+            row = db.execute("SELECT id,sha,state,detail FROM jobs WHERE id=?", (data["id"],)).fetchone()
+            if row is None:
+                raise ValueError("Job not found")
+            return dict(row)
+    if action == "job_diagnostic":
+        return preflight.job_diagnostic(data["id"])
+    if action == "desktop_start":
+        version = data["current"]
+        call("self_update_complete", {"current": version})
+        if START_WORKER_VERSION and START_WORKER_VERSION == version:
+            with database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                existing = setting(db, "worker", {})
+                if not setting(db, "self_update_pending", None) and existing.get("bundle_version") != version and worker_active():
+                    # The current job can finish. The existing scheduler re-execs before claiming another.
+                    put_setting(db, "restart_requested", True)
+        ensure_worker()
+        return True
     if action == "wake":
         ensure_worker()
         return True
@@ -796,7 +939,7 @@ def call(action, data):
             ensure_worker()
         return True
     with database() as db:
-        if action not in ("overview", "logs", "artifact_path"):
+        if action not in ("overview", "logs", "search_logs", "artifact_path"):
             db.execute("BEGIN IMMEDIATE")
         pending = setting(db, "self_update_pending", None)
         if action == "self_update_begin":
@@ -821,7 +964,7 @@ def call(action, data):
             put_setting(db, "paused", pending["was_paused"])
             put_setting(db, "self_update_pending", None)
             return True
-        if pending and action not in ("overview", "logs", "artifact_path"):
+        if pending and action not in ("overview", "logs", "search_logs", "artifact_path"):
             raise ValueError("ADM self-update is holding the queue. Restart the installed version or follow recovery instructions.")
         if action == "overview":
             return {
@@ -845,6 +988,15 @@ def call(action, data):
             if not path.is_file() or not path.resolve().is_relative_to(ROOT.resolve()):
                 raise ValueError("Artifact file is missing from local storage")
             return str(path)
+        if action == "search_logs":
+            query = data["query"]
+            after = integer(data.get("after", 0), 0, 2**53 - 1, "Log cursor")
+            limit = integer(data.get("limit", 100), 1, 200, "Result limit")
+            if not isinstance(query, str) or not 1 <= len(query) <= 120:
+                raise ValueError("Enter a log search term of 1–120 characters")
+            return [dict(row) for row in db.execute(
+                "SELECT id,message FROM logs WHERE job=? AND id>? AND instr(lower(message),lower(?))>0 ORDER BY id LIMIT ?",
+                (data["id"], after, query, limit))]
         if action == "logs":
             return [dict(row) for row in db.execute("SELECT id,message FROM logs WHERE job=? AND id>? ORDER BY id LIMIT 500",
                                                     (data["id"], data.get("after", 0)))]
@@ -883,7 +1035,7 @@ def call(action, data):
             return True
         if action == "retry":
             old = db.execute("SELECT * FROM jobs WHERE id=?", (data["id"],)).fetchone()
-            if old is None or old["state"] not in ("failed", "cancelled") or old["kind"] not in ("auto", "build", "tests", "fetch"):
+            if old is None or old["state"] not in ("failed", "cancelled") or old["kind"] not in ("auto", "build", "tests", "fetch", "preflight"):
                 raise ValueError("This job cannot be retried. Release jobs require a fresh approval or reconciliation.")
             db.execute("UPDATE jobs SET state='queued',cancel=0,attempt=0,available=?,finished=NULL,detail='' WHERE id=?",
                        (time.time(), data["id"]))
@@ -894,6 +1046,25 @@ def call(action, data):
             raise ValueError("Unknown ADM operation")
         project = project_row(db, data["project"])
         kind = data["kind"]
+        if kind == "export_artifacts":
+            import adm_artifacts
+            number = queue(db, project, kind, adm_artifacts.request(db, project["id"], data.get("ids")))
+            db.commit()
+            ensure_worker()
+            return number
+        if kind == "provision_emulators":
+            import adm_avd
+            if project["adapter"] not in adapters.ANDROID:
+                raise ValueError("Emulator provisioning requires an Android project")
+            if setting(db, "device_lab:" + project["id"], None) or db.execute(
+                "SELECT 1 FROM jobs WHERE project=? AND kind=? AND state IN " + str(ACTIVE),
+                (project["id"], kind),
+            ).fetchone():
+                raise ValueError("Keep the existing device pair or wait for provisioning to finish")
+            number = queue(db, project, kind, adm_avd.request(configured_env(project["env"]), data))
+            db.commit()
+            ensure_worker()
+            return number
         if kind == "device_lab":
             import adm_device_lab as lab
             request = lab.prepare_request(db, project, data)
@@ -901,7 +1072,7 @@ def call(action, data):
             db.commit()
             ensure_worker()
             return number
-        if kind not in ("fetch", "build", "tests", "baseline", "publish", "reconcile", "rollback", "rollout", "distribute"):
+        if kind not in ("fetch", "build", "tests", "preflight", "baseline", "publish", "reconcile", "rollback", "rollout", "distribute"):
             raise ValueError("Unknown job type")
         if kind in ("publish", "rollback", "rollout", "distribute") and data.get("approved") is not True:
             raise ValueError("Explicit release approval is required")

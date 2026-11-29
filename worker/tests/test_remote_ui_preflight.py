@@ -1,9 +1,13 @@
 """Focused tests for ADM's scoped UI mailbox and Expo config preflight."""
 import contextlib
 import json
+import pathlib
+import sys
 import sqlite3
 import unittest
 from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 import adm_worker as worker
 from adm_process import Failed
