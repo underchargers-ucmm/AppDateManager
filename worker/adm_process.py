@@ -34,16 +34,37 @@ def guard(fd, argv):
                 os.killpg(os.getpgrp(), signal.SIGKILL)
         return child.returncode if child.returncode >= 0 else 128 - child.returncode
 
-def terminate(value):
+def group_has_live_members(pgid):
+    # Darwin may return EPERM for a group containing only zombies. Do not
+    # suppress genuine permission failures or treat a failed ps as evidence.
+    listing = subprocess.check_output(
+        ["/bin/ps", "-ax", "-o", "pgid=", "-o", "stat="],
+        text=True, timeout=5,
+    )
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) < 2:
+            raise RuntimeError("Cannot verify process group state")
+        if int(fields[0]) == pgid and not fields[1].startswith("Z"):
+            return True
+    return False
+
+def signal_group(value, sig):
     try:
-        os.killpg(value.pid, signal.SIGTERM)
+        os.killpg(value.pid, sig)
+        return True
     except ProcessLookupError:
+        return False
+    except PermissionError:
+        if sys.platform == "darwin" and not group_has_live_members(value.pid):
+            return False
+        raise
+
+def terminate(value):
+    if not signal_group(value, signal.SIGTERM):
         return
     time.sleep(0.16)
-    try:
-        os.killpg(value.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    signal_group(value, signal.SIGKILL)
 
 class Runner:
     def __init__(self, job, lock_fd, env):
@@ -143,10 +164,12 @@ class Runner:
                 os.close(read)
             if process is not None:
                 # Also clean up descendants of commands that exited early.
-                terminate(process)
-                process.wait()
-                process.stdout.close()
-                process.stderr.close()
+                try:
+                    terminate(process)
+                    process.wait()
+                finally:
+                    process.stdout.close()
+                    process.stderr.close()
         return bytes(output)
 
     def text(self, cwd, argv, label, **options):

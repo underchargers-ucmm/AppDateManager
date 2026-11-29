@@ -9,12 +9,14 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 import zipfile
 
 WORKER = pathlib.Path(__file__).resolve().parents[1] / "adm_worker.py"
 sys.path.insert(0, str(WORKER.parent))
 import adm_android
 import adm_expo
+import adm_process
 
 class EngineTests(unittest.TestCase):
     def setUp(self):
@@ -193,6 +195,30 @@ class ReleaseValidationTests(unittest.TestCase):
         self.assertEqual(adm_expo.receipt_from([entry], "ADM marker", "runtime", "production"), group)
         with self.assertRaisesRegex(ValueError, "differs"):
             adm_expo.receipt_from([{**entry, "platform": "ios"}], "ADM marker", "runtime", "production")
+
+class ProcessCleanupTests(unittest.TestCase):
+    def test_darwin_empty_group_permission_error_is_benign(self):
+        child = mock.Mock(pid=12345)
+        with mock.patch.object(adm_process.sys, "platform", "darwin"), \
+             mock.patch.object(adm_process.os, "killpg", side_effect=PermissionError(1, "Operation not permitted")), \
+             mock.patch.object(adm_process.subprocess, "check_output", return_value="12345 Z\n54321 S\n"):
+            adm_process.terminate(child)
+
+    def test_darwin_live_group_permission_error_is_not_hidden(self):
+        child = mock.Mock(pid=12345)
+        with mock.patch.object(adm_process.sys, "platform", "darwin"), \
+             mock.patch.object(adm_process.os, "killpg", side_effect=PermissionError(1, "Operation not permitted")), \
+             mock.patch.object(adm_process.subprocess, "check_output", return_value="12345 S\n"):
+            with self.assertRaises(PermissionError):
+                adm_process.terminate(child)
+
+    def test_darwin_second_signal_after_exit(self):
+        child = mock.Mock(pid=12345)
+        with mock.patch.object(adm_process.sys, "platform", "darwin"), \
+             mock.patch.object(adm_process.os, "killpg", side_effect=[None, PermissionError(1, "Operation not permitted")]), \
+             mock.patch.object(adm_process.subprocess, "check_output", return_value="12345 Z\n"), \
+             mock.patch.object(adm_process.time, "sleep"):
+            adm_process.terminate(child)
 
 if __name__ == "__main__":
     unittest.main()
