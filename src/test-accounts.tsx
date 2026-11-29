@@ -19,7 +19,7 @@ export function TestAccounts({project,paired,refreshDevices}:{project:string;pai
     let live=true;
     adm<Vault>('test_accounts',{project,operation:'list'}).then(v=>{if(live)setVault(v);}).catch(e=>{if(live)setError(String(e));});
     return()=>{live=false;};
-  },[project]);
+  },[project,paired]);
   const perform=async(operation:string,fields:Record<string,unknown>={},refresh=true)=>{
     setBusy(true);setError('');setNotice('');
     try {

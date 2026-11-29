@@ -60,7 +60,7 @@ def run(project, operation, data):
         account = data.get("account")
         if operation == "save":
             label, email, password = data.get("label"), data.get("email"), data.get("password")
-            if not field(label, 80) or not isinstance(email, str) or len(email) > 254 or not EMAIL.fullmatch(email):
+            if not field(label, 80) or not label.strip() or not isinstance(email, str) or len(email) > 254 or not EMAIL.fullmatch(email):
                 raise ValueError("Enter a short label and a valid test email.")
             email = email.strip()
             if password is not None and not field(password, 1024):
