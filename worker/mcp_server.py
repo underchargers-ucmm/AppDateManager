@@ -14,7 +14,7 @@ import adm_android
 import adm_remote
 
 mcp = FastMCP("AppDateManager")
-WRITES = {"fetch_repository", "run_tests", "start_build", "cancel_build", "publish_ota", "rollback_release", "run_device_lab", "update_project_release_config", "verify_project_signing"}
+WRITES = {"fetch_repository", "run_tests", "start_build", "cancel_build", "publish_ota", "rollback_release", "run_device_lab", "update_project_release_config", "verify_project_signing", "control_adm_ui"}
 ALLOWED = set()
 PROJECTS = set()
 
@@ -139,10 +139,10 @@ def scoped(project):
 @mcp.tool()
 def get_adm_capabilities() -> dict:
     """Report this MCP process version and explicit local operation grants."""
-    return {"protocol_revision": 2, "bundle_version": START_VERSION,
+    return {"protocol_revision": 3, "bundle_version": START_VERSION,
             "installed_version": bundled_version(), "restart_required": bundled_version() != START_VERSION,
             "granted_operations": sorted(ALLOWED), "granted_projects": sorted(PROJECTS),
-            "capabilities": ["release_config", "credential_status", "signing_preflight", "system_diagnostics", "device_lab"]}
+            "capabilities": ["release_config", "credential_status", "signing_preflight", "system_diagnostics", "device_lab", "adm_ui_control", "build_log_search"]}
 
 
 @mcp.tool()
@@ -214,6 +214,41 @@ def get_device_lab_screenshot(project: str, job: int, artifact: int) -> Image:
     grant("run_device_lab", project)
     data = call("device_lab_screen", {"project": project, "job": job, "artifact": artifact})
     return Image(data=base64.b64decode(data, validate=True), format="png")
+
+@mcp.tool()
+def get_adm_ui_status(project: str) -> dict:
+    """Read authorized ADM desktop bridge status, current safe page and last operation receipt."""
+    grant("control_adm_ui", project)
+    return call("ui_control_status", {"project": project})
+
+
+@mcp.tool()
+def control_adm_ui(project: str, operation: str, value: str) -> dict:
+    """Navigate the locally authorized ADM desktop or type into its loaded-log search.
+    Operations: navigate (Dashboard, Projects, Build Queue, Live Logs, Build History,
+    Artifacts, Device Lab, Environment), log_filter (non-sensitive search text).
+    Does not expose credentials, shell, production actions or arbitrary OS input.
+    Poll get_adm_ui_status to confirm the UI accepted the operation.
+    """
+    grant("control_adm_ui", project)
+    return call("ui_control_submit", {"project": project, "operation": operation, "value": value})
+
+
+@mcp.tool()
+def search_build_logs(project: str, job: int, query: str, after: int = 0, limit: int = 100) -> list[dict]:
+    """Search persisted redacted logs for a literal term in an authorized project's job."""
+    scoped(project)
+    if not isinstance(query, str) or not 1 <= len(query) <= 120:
+        raise ValueError("Enter a search term of 1–120 characters")
+    if type(limit) is not int or not 1 <= limit <= 200 or type(after) is not int or after < 0:
+        raise ValueError("Invalid result limit or cursor")
+    with database() as db:
+        if not db.execute("SELECT 1 FROM jobs WHERE id=? AND project=?", (job, project)).fetchone():
+            raise ValueError("Job not found in authorized project")
+        return [dict(row) for row in db.execute(
+            "SELECT id,message FROM logs WHERE job=? AND id>? AND instr(lower(message),lower(?))>0 ORDER BY id LIMIT ?",
+            (job, after, query, limit))]
+
 
 def main():
     os.umask(0o077)
