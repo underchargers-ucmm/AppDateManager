@@ -1,4 +1,5 @@
 import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
+import {invoke} from '@tauri-apps/api/core';
 import {createRoot} from 'react-dom/client';
 import {adm, active, androidAdapters, stamp, type Job, type Log, type Project, type Snapshot} from './adm';
 import {Field, ProjectEditor} from './project';
@@ -84,6 +85,41 @@ function LiveLogs({job, jobs, choose, names}: {
     {error && <p className="error">{error}</p>}
     <pre ref={output} className="terminal">{lines.map(line => line.message).join('\n') ||
       (job?.detail || (jobId ? 'Waiting for output…' : 'Select a job to inspect its output.'))}</pre>
+  </section>;
+}
+
+type UpdateInfo = {current: string; configured: boolean; update: {version: string; notes: string | null} | null};
+
+function AppUpdates({blocked}: {blocked: boolean}) {
+  const [info, setInfo] = useState<UpdateInfo>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function check() {
+    setBusy(true); setError('');
+    try { setInfo(await invoke<UpdateInfo>('adm_update_check')); }
+    catch (err) { setError(explain(err)); }
+    finally { setBusy(false); }
+  }
+  async function install() {
+    if (!info?.update || !window.confirm('Install ADM ' + info.update.version + ' and restart?')) return;
+    setBusy(true); setError('');
+    try { await invoke('adm_update_install', {expected: info.update.version}); }
+    catch (err) { setError(explain(err)); }
+    finally { setBusy(false); }
+  }
+  useEffect(() => { void check(); }, []);
+  return <section className="panel">
+    <div className="section-heading"><h2>AppDateManager updates</h2></div>
+    <p className="muted">{info ? 'Installed version ' + info.current : 'Signed desktop releases'}</p>
+    {info && !info.configured && <p>Install the signed bootstrap build to enable updates.</p>}
+    {info?.configured && !info.update && <p>No newer release found.</p>}
+    {info?.update && <><h3>Version {info.update.version}</h3><p style={{whiteSpace:'pre-wrap'}}>{info.update.notes || 'No release notes.'}</p></>}
+    {blocked && <p>Finish or cancel all jobs before installing.</p>}
+    {error && <p className="error" role="alert">{error}</p>}
+    <div className="actions">
+      <button disabled={busy} onClick={() => void check()}>Check for updates</button>
+      {info?.update && <button className="primary" disabled={busy || blocked} onClick={() => void install()}>{busy ? 'Working…' : 'Install and restart'}</button>}
+    </div>
   </section>;
 }
 
@@ -368,6 +404,7 @@ function App() {
       </section>}
 
       {snapshot && page === 'Settings' && <>
+        <AppUpdates blocked={allJobs.some(job => active.has(job.state))}/>
         <section className="panel"><div className="section-heading"><h2>Background worker</h2><Status state={workerState}/></div>
           <div className="setting-row"><div><b>Pause queue</b><small>Let active work finish and hold new jobs.</small></div>
             <input aria-label="Pause queue" type="checkbox" checked={snapshot.settings.paused} disabled={busy} onChange={e => {

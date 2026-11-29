@@ -98,6 +98,33 @@ class EngineTests(unittest.TestCase):
             time.sleep(.12)
         self.fail("Worker did not reach the expected state")
 
+    def test_self_update_holds_queue_until_target_starts(self):
+        project = self.save()
+        self.call("self_update_begin", current="0.2.0", target="0.2.1")
+        self.assertTrue(self.call("overview")["settings"]["paused"])
+        with self.assertRaisesRegex(ValueError, "holding the queue"):
+            self.call("queue", project=project["id"], kind="fetch")
+        with self.assertRaisesRegex(ValueError, "holding the queue"):
+            self.call("settings", paused=False)
+        self.assertFalse(self.call("self_update_complete", current="0.2.0"))
+        self.assertTrue(self.call("overview")["self_update_pending"])
+        self.assertTrue(self.call("self_update_complete", current="0.2.1"))
+        self.assertFalse(self.call("overview")["settings"]["paused"])
+        self.assertIsNone(self.call("overview")["self_update_pending"])
+
+    def test_self_update_refuses_queued_work_and_downgrade(self):
+        project = self.save()
+        self.call("settings", paused=True)
+        job = self.enqueue(project, kind="fetch")
+        with self.assertRaisesRegex(ValueError, "queued and active"):
+            self.call("self_update_begin", current="0.2.0", target="0.2.1")
+        self.call("cancel", id=job)
+        with self.assertRaisesRegex(ValueError, "newer"):
+            self.call("self_update_begin", current="0.2.0", target="0.1.0")
+        self.call("self_update_begin", current="0.2.0", target="0.2.1")
+        self.call("self_update_complete", current="0.2.1")
+        self.assertTrue(self.call("overview")["settings"]["paused"])
+
     def test_exact_commit_and_artifact(self):
         second = self.commit("two")
         project = self.save()

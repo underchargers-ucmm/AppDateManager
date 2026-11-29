@@ -2,6 +2,8 @@
 """ADM's local stdio MCP bridge. Writes require a granted tool and project ID."""
 import argparse
 import os
+import pathlib
+import plistlib
 
 from mcp.server.fastmcp import FastMCP
 
@@ -13,7 +15,18 @@ WRITES = {"fetch_repository", "run_tests", "start_build", "cancel_build", "publi
 ALLOWED = set()
 PROJECTS = set()
 
+def bundled_version():
+    info = pathlib.Path(__file__).resolve().parents[2] / "Info.plist"
+    if not info.is_file():
+        return None
+    with info.open("rb") as stream:
+        return plistlib.load(stream).get("CFBundleShortVersionString")
+
+START_VERSION = bundled_version()
+
 def grant(tool, project):
+    if bundled_version() != START_VERSION:
+        raise ValueError("ADM was updated. Restart the configured MCP tunnel service before writing.")
     if tool not in ALLOWED or project not in PROJECTS:
         raise ValueError("Start this stdio server with the explicit tool grant and exact project ID")
 

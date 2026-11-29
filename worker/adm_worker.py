@@ -506,6 +506,8 @@ def claim(once=False):
         db.execute("BEGIN IMMEDIATE")
         if not once:
             put_setting(db, "worker", {"pid": os.getpid(), "updated": now})
+        if setting(db, "self_update_pending", None):
+            return None
         if setting(db, "restart_requested", False):
             put_setting(db, "restart_requested", False)
             return "restart"
@@ -657,6 +659,33 @@ def call(action, data):
             ensure_worker()
         return True
     with database() as db:
+        if action not in ("overview", "logs", "artifact_path"):
+            db.execute("BEGIN IMMEDIATE")
+        pending = setting(db, "self_update_pending", None)
+        if action == "self_update_begin":
+            if pending:
+                raise ValueError("An interrupted or active ADM update is holding the queue")
+            if db.execute("SELECT 1 FROM jobs WHERE state IN ('queued','running','publishing')").fetchone():
+                raise ValueError("Finish or cancel all queued and active jobs before updating ADM")
+            current, target = data["current"], data["target"]
+            if not all(isinstance(v, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v) for v in (current, target)):
+                raise ValueError("Only stable release versions are supported")
+            if tuple(map(int, target.split("."))) <= tuple(map(int, current.split("."))):
+                raise ValueError("The update must be newer than the installed version")
+            put_setting(db, "self_update_pending", {"current": current, "target": target, "was_paused": setting(db, "paused", False)})
+            put_setting(db, "paused", True)
+            return True
+        if action == "self_update_complete":
+            if not pending:
+                return False
+            if data.get("current") != pending["target"]:
+                return False
+            put_setting(db, "restart_requested", worker_active())
+            put_setting(db, "paused", pending["was_paused"])
+            put_setting(db, "self_update_pending", None)
+            return True
+        if pending and action not in ("overview", "logs", "artifact_path"):
+            raise ValueError("ADM self-update is holding the queue. Restart the installed version or follow recovery instructions.")
         if action == "overview":
             return {
                 "projects": [project_row(db, row["id"]) for row in db.execute("SELECT id FROM projects ORDER BY rowid")],
@@ -667,6 +696,7 @@ def call(action, data):
                 "baselines": {row["project"]: json.loads(row["metadata"]) for row in db.execute("SELECT * FROM baselines")},
                 "credentials": [dict(row) for row in db.execute("SELECT * FROM credentials ORDER BY project,name")],
                 "settings": {key: setting(db, key, False) for key in ("paused", "prevent_sleep")},
+                "self_update_pending": pending,
                 "worker": worker_active(),
                 "launch_agent": (pathlib.Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")).is_file(),
             }

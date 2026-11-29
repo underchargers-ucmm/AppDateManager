@@ -5,6 +5,8 @@ use std::{
     path::PathBuf,
     process::{Command, Stdio},
 };
+use tauri_plugin_updater::UpdaterExt;
+use std::{sync::atomic::{AtomicBool, Ordering}, time::Duration};
 use tauri::{menu::MenuBuilder, tray::TrayIconBuilder, AppHandle, Manager, WindowEvent};
 
 const PYTHON_ERROR: &str =
@@ -112,6 +114,7 @@ fn call(app: &AppHandle, action: &str, data: Value) -> Result<Value, String> {
 #[tauri::command]
 async fn adm(app: AppHandle, action: String, data: Value) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        if action.starts_with("self_update_") { return Err("Use the native update controls.".into()); }
         if action == "reveal" {
             let path = call(&app, "artifact_path", data)?;
             let path = path.as_str().ok_or("Artifact file unavailable")?;
@@ -132,6 +135,55 @@ async fn adm(app: AppHandle, action: String, data: Value) -> Result<Value, Strin
     .map_err(|error| error.to_string())?
 }
 
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+
+struct InstallGuard;
+impl Drop for InstallGuard {
+    fn drop(&mut self) { INSTALLING.store(false, Ordering::Release); }
+}
+
+fn updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
+    let key = option_env!("ADM_UPDATER_PUBLIC_KEY").filter(|key| !key.trim().is_empty())
+        .ok_or("This build has no pinned update signing key. Install the signed bootstrap release first.")?;
+    app.updater_builder()
+        .pubkey(key)
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn adm_update_check(app: AppHandle) -> Result<Value, String> {
+    let current = app.package_info().version.to_string();
+    if option_env!("ADM_UPDATER_PUBLIC_KEY").filter(|key| !key.trim().is_empty()).is_none() {
+        return Ok(json!({"current":current,"configured":false,"update":null}));
+    }
+    let update = updater(&app)?.check().await.map_err(|e| e.to_string())?;
+    Ok(json!({"current":current,"configured":true,"update":update.map(|u| json!({
+        "version":u.version,"notes":u.body
+    }))}))
+}
+
+#[tauri::command]
+async fn adm_update_install(app: AppHandle, expected: String) -> Result<(), String> {
+    if !cfg!(target_os = "macos") { return Err("Self-update is supported on macOS only.".into()); }
+    if INSTALLING.swap(true, Ordering::AcqRel) { return Err("An update is already running.".into()); }
+    let _guard = InstallGuard;
+    let update = updater(&app)?.check().await.map_err(|e| e.to_string())?
+        .ok_or("No newer release is available.")?;
+    if update.version != expected { return Err("The available release changed. Check again before installing.".into()); }
+    if update.download_url.scheme() != "https" { return Err("Update downloads require HTTPS.".into()); }
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    let current = app.package_info().version.to_string();
+    let a = app.clone();
+    let target = expected.clone();
+    tauri::async_runtime::spawn_blocking(move || call(&a, "self_update_begin", json!({"current":current,"target":target})))
+        .await.map_err(|e| e.to_string())??;
+    // Fail closed if the installer fails: the on-disk bundle may have changed.
+    update.install(bytes).map_err(|e| format!("Install failed; queue remains held. See self-update recovery instructions: {e}"))?;
+    app.restart();
+}
+
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -142,6 +194,7 @@ fn show_window(app: &AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let menu = MenuBuilder::new(app)
                 .text("show", "Open AppDateManager")
@@ -167,7 +220,9 @@ fn main() {
                     let paused = event.id().as_ref() == "pause";
                     tauri::async_runtime::spawn_blocking(move || {
                         if call(&app, "settings", json!({ "paused": paused })).is_ok() && !paused {
-                            let _ = call(&app, "wake", json!({}));
+                            let version = app.package_info().version.to_string();
+                let _ = call(&app, "self_update_complete", json!({"current":version}));
+                let _ = call(&app, "wake", json!({}));
                         }
                     });
                 }
@@ -186,7 +241,7 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![adm])
+        .invoke_handler(tauri::generate_handler![adm, adm_update_check, adm_update_install])
         .build(tauri::generate_context!())
         .expect("Unable to initialize AppDateManager")
         .run(|_app, _event| {

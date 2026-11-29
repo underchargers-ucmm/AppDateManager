@@ -23,3 +23,7 @@ Install the release tooling on the Mac with `npm install -g eas-cli@27.11.0`. Us
 The TSKR Android template uses the existing company Expo project, production build profile/channel, and canonical Supabase URL from TSKR source. The production package and signing pins are operator inputs. Enter the verified package in Android settings and as `TSKR_PRODUCTION_ANDROID_PACKAGE`, and set `TSKR_PRODUCTION_VERSION_CODE` in the project environment. Enter the existing Mapbox and canonical publishable environment values using the project credential screen. Authenticate private GitHub fetches with a repository-scoped `GITHUB_TOKEN` or an existing Git credential helper. Keep watch and OTA authorization disabled until the actual installed baseline and Android signing identity are verified.
 
 The TSKR Admin template builds the existing `react-admin` app to a local artifact with that repository's test and production build commands. The templates do not provision a backend or configure a hosted deployment.
+
+## ADM desktop software releases
+
+See [Desktop updates](DESKTOP_UPDATES.md) for the local signed release and recovery procedure. This does not publish Expo updates.
