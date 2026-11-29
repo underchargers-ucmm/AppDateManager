@@ -1,7 +1,12 @@
 import pathlib
+import struct
+import tempfile
+from unittest import mock
 import sys
 import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import adm_device_lab as lab
+import adm_store
 from adm_device_lab import parse_devices, validate_pair, verification_rows
 
 class DeviceLabTests(unittest.TestCase):
@@ -24,3 +29,79 @@ class DeviceLabTests(unittest.TestCase):
         receipt["sha"] = "new"
         rows = verification_rows(config,"new",True,receipt,{"java":True})
         self.assertEqual([row["status"] for row in rows], ["passed","external","passed","passed","passed","passed"])
+
+
+    def test_physical_devices_are_explicit_and_distinct(self):
+        pair = {"client":{"avd":"","serial":"usb-phone-1"},"tasker":{"avd":"","serial":"192.168.1.20:5555"}}
+        self.assertEqual(validate_pair(pair), pair)
+        pair["client"]["serial"] = "emulator-invalid"
+        with self.assertRaises(ValueError):
+            validate_pair(pair)
+
+    def test_scenario_rejects_unbounded_actions_or_shell_input(self):
+        self.assertEqual(lab.validate_steps([{"role":"client","action":"gps","latitude":14.5,"longitude":121.0}])[0]["action"], "gps")
+        for bad in [
+            {"role":"client","action":"shell","command":"id"},
+            {"role":"other","action":"screenshot"},
+            {"role":"client","action":"tap","x":True,"y":1},
+            {"role":"client","action":"gps","latitude":91,"longitude":0},
+            {"role":"client","action":"gps","latitude":float("nan"),"longitude":0},
+            {"role":"client","action":"text","text":"foo;id"},
+            {"role":"client","action":"text","text":"$(id)"},
+            {"role":"client","action":"wait","seconds":31},
+            {"role":"client","action":"permission","permission":"root","granted":True},
+            {"role":"client","action":"tap","x":5,"y":5,"serial":"other-device"},
+        ]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                lab.validate_steps([bad])
+        with self.assertRaises(ValueError):
+            lab.validate_steps([{"role":"client","action":"screenshot"}]*61)
+
+    def test_exact_avd_and_screen_geometry(self):
+        self.assertTrue(lab.avd_matches("Client","Client\nOK"))
+        self.assertFalse(lab.avd_matches("Client","Wrong\nOK"))
+        header=b"\x89PNG\r\n\x1a\n"+struct.pack(">I",13)+b"IHDR"+struct.pack(">II",1080,2400)
+        self.assertEqual(lab.screen_size(header),(1080,2400))
+        with self.assertRaises(ValueError):
+            lab.screen_size(b"invalid")
+
+    def test_view_is_scoped_exact_and_unambiguous(self):
+        xml=b'<hierarchy><node package="com.example.app" text="Book" bounds="[0,1][20,21]" enabled="true" clickable="true"/><node package="other.app" text="Book" bounds="[0,0][20,20]" enabled="true"/></hierarchy>'
+        self.assertEqual(lab.matched_view(xml,"Book",{"com.example.app"})["bounds"],[0,1,20,21])
+        with self.assertRaises(ValueError):
+            lab.matched_view(xml,"Boo",{"com.example.app"})
+        with self.assertRaises(ValueError):
+            lab.matched_view(xml,"Book",{"com.example.app","other.app"})
+
+    def test_crash_summary_omits_unrelated_logs_and_exception_messages(self):
+        log="""FATAL EXCEPTION: main
+Process: com.example.app, PID: 123
+java.lang.IllegalStateException: private customer content
+    at com.example.app.Job.run(Job.java:20)
+FATAL EXCEPTION: main
+Process: other.app, PID: 222
+java.lang.SecurityException: unrelated
+    at other.app.Hidden.run(Hidden.java:20)
+"""
+        result=lab.crash_summary(log,"com.example.app")
+        self.assertEqual(result,[{"exception":"java.lang.IllegalStateException","frames":["com.example.app.Job.run"]}])
+
+    def test_authorization_and_artifact_scope(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(adm_store,"ROOT",pathlib.Path(root)):
+            with adm_store.database() as db:
+                project=adm_store.save_project(db,{"name":"Lab","repo":root,"adapter":"android"})
+                pair={"client":{"avd":"Client","serial":"emulator-5554"},"tasker":{"avd":"Tasker","serial":"emulator-5556"}}
+                adm_store.put_setting(db,"device_lab:"+project["id"],pair)
+                boot={"approved":True,"steps":[{"role":"client","action":"boot"}]}
+                with self.assertRaises(ValueError):
+                    lab.prepare_request(db,project,boot)
+                adm_store.put_setting(db,"device_lab_enabled:"+project["id"],True)
+                self.assertEqual(lab.prepare_request(db,project,boot)["pair"],pair)
+                with self.assertRaises(ValueError):
+                    lab.prepare_request(db,project,{**boot,"approved":False})
+                with self.assertRaises(ValueError):
+                    lab.prepare_request(db,project,{"approved":True,"artifact":999,"steps":[{"role":"client","action":"launch"}]})
+                adm_store.put_setting(db,"device_lab_network:"+project["id"]+":client",{"wifi":"1","data":"1","row":pair["client"]})
+                with self.assertRaises(ValueError):
+                    lab.prepare_request(db,project,{"approved":True,"steps":[{"role":"client","action":"stop"}]})
+                self.assertEqual(lab.prepare_request(db,project,{"approved":True,"steps":[{"role":"client","action":"online"}]})["pair"],pair)

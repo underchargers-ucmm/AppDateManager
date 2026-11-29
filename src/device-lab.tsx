@@ -89,11 +89,11 @@ function AutomationPanel({project, inventory, refresh}: {project: Project; inven
   const [text,setText] = useState('');
   const [lat,setLat] = useState('14.5995');
   const [lng,setLng] = useState('120.9842');
-  const running = job !== null && (result?.job.id !== job || !terminal.has(result.job.state));
+  const running = job !== null && (result?.job.id !== job || !terminal.has(result?.job.state ?? ''));
   useEffect(() => {
     if (job === null) return;
     let live = true;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       try {
         const value = await adm<Result>('device_lab_result',{project:project.id,job});
@@ -117,7 +117,7 @@ function AutomationPanel({project, inventory, refresh}: {project: Project; inven
   };
   const submit = async (steps:Step[]) => {
     setError('');
-    if(!Array.isArray(steps)||!steps.length){setError('Enter a nonempty scenario array.');return;}
+    if(!Array.isArray(steps)||!steps.length||steps.some(step=>!step||typeof step!=='object'||typeof step.action!=='string')){setError('Enter a nonempty scenario array.');return;}
     const needsApk=steps.some(step=>!noApk.has(step.action));
     if(needsApk && !artifact){setError('Select the exact previously verified APK. No new APK is built by Device Lab.');return;}
     if(!window.confirm('Run '+steps.length+' step(s) on the assigned test devices? This may interact with the configured app and its backend. Use synthetic accounts only.'))return;

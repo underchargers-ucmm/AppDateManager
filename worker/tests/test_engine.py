@@ -98,6 +98,50 @@ class EngineTests(unittest.TestCase):
             time.sleep(.12)
         self.fail("Worker did not reach the expected state")
 
+    def test_device_lab_uses_durable_worker_and_fails_wrong_avd(self):
+        sdk=pathlib.Path(self.local.name)/"sdk"
+        (sdk/"platform-tools").mkdir(parents=True)
+        (sdk/"emulator").mkdir()
+        adb=sdk/"platform-tools"/"adb"
+        adb.write_text("""#!/usr/bin/env python3
+import sys
+args=sys.argv[1:]
+if args==["devices"]:
+    print("List of devices attached\\nemulator-5554\\tdevice\\nemulator-5556\\tdevice")
+elif args[0:1]==["-s"]:
+    serial=args[1]
+    cmd=args[2:]
+    if cmd==["get-state"]: print("device")
+    elif cmd==["emu","avd","name"]: print(("Client" if serial=="emulator-5554" else "Tasker")+"\\nOK")
+    elif cmd==["shell","getprop","sys.boot_completed"]: print("1")
+    else: sys.exit(2)
+else: sys.exit(2)
+""")
+        adb.chmod(0o700)
+        emulator=sdk/"emulator"/"emulator"
+        emulator.write_text("#!/bin/sh\nprintf 'Client\\nTasker\\nWrong\\n'\n")
+        emulator.chmod(0o700)
+        project=self.save(adapter="android",env={"ANDROID_HOME":str(sdk),"ANDROID_SDK_ROOT":str(sdk)})
+        p=project["id"]
+        pair={"client":{"avd":"Client","serial":"emulator-5554"},"tasker":{"avd":"Tasker","serial":"emulator-5556"}}
+        self.call("device_lab_save_pair",project=p,pair=pair)
+        steps=[{"role":"client","action":"boot"},{"role":"tasker","action":"boot"}]
+        with self.assertRaisesRegex(ValueError,"Enable dedicated"):
+            self.call("queue",project=p,kind="device_lab",steps=steps,approved=True)
+        self.call("device_lab_enable",project=p,enabled=True)
+        job=self.enqueue(project,kind="device_lab",steps=steps,approved=True)
+        state=self.wait_for(lambda:(j:=self.get_job(job))["state"] in ("success","failed") and j)
+        self.assertEqual(state["state"],"success",state["detail"])
+        result=self.call("device_lab_result",project=p,job=job)
+        self.assertEqual([s["status"] for s in result["report"]["steps"]],["passed","passed"])
+        pair["client"]["avd"]="Wrong"
+        self.call("device_lab_save_pair",project=p,pair=pair)
+        self.call("device_lab_enable",project=p,enabled=True)
+        job=self.enqueue(project,kind="device_lab",steps=steps,approved=True)
+        state=self.wait_for(lambda:(j:=self.get_job(job))["state"] in ("success","failed") and j)
+        self.assertEqual(state["state"],"failed")
+        self.assertIn("not running the selected AVD",state["detail"])
+
     def test_self_update_holds_queue_until_target_starts(self):
         project = self.save()
         self.call("self_update_begin", current="0.2.0", target="0.2.1")
