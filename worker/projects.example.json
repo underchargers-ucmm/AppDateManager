@@ -1,0 +1,30 @@
+[
+  {
+    "enabled": false,
+    "path": "/absolute/trusted/checkout",
+    "branch": "main",
+    "prepare": [
+      "npm",
+      "ci"
+    ],
+    "test": [
+      "npm",
+      "test"
+    ],
+    "build": [
+      "./gradlew",
+      "assembleRelease"
+    ],
+    "apk": "app/build/outputs/apk/release/app-release.apk",
+    "apksigner": "/absolute/android/sdk/build-tools/version/apksigner",
+    "certificate_sha256": "REPLACE_WITH_EXISTING_SIGNER_SHA256",
+    "expo": true,
+    "auto_ota": false,
+    "channel": "preview",
+    "baseline": {
+      "fingerprint": "",
+      "identity": {},
+      "channel": "preview"
+    }
+  }
+]
