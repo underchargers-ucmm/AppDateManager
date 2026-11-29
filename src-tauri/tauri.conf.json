@@ -46,6 +46,7 @@
       "../worker/adm_device_lab.py": "worker/adm_device_lab.py",
       "../worker/adm_expo.py": "worker/adm_expo.py",
       "../worker/adm_keychain.py": "worker/adm_keychain.py",
+      "../worker/adm_test_accounts.py": "worker/adm_test_accounts.py",
       "../worker/adm_process.py": "worker/adm_process.py",
       "../worker/adm_adapters.py": "worker/adm_adapters.py",
       "../worker/adm-signing.gradle": "worker/adm-signing.gradle",

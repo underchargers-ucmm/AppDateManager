@@ -1,5 +1,6 @@
 import {useEffect, useState} from 'react';
 import {adm, type Project} from './adm';
+import {TestAccounts} from './test-accounts';
 
 type Role = 'client' | 'tasker';
 type Pair = Record<Role, {avd: string; serial: string}>;
@@ -79,6 +80,7 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
       <button className="primary" disabled={busy || !inventory || !pair.client.serial || !pair.tasker.serial} onClick={() => void save()}>Save assignments</button>
       <small>Identity confirmation is local operator attestation, not verification by Google. Assignment changes clear confirmation and authorization.</small>
     </section>
+    <TestAccounts project={project.id} paired={Boolean(inventory?.pair)&&!dirty} refreshDevices={refresh}/>
     <section className="panel"><h2>Connected devices</h2>
       {inventory?.devices.length ? inventory.devices.map(d => <div className="project-row" key={d.serial}><b>{d.serial}</b><small>{d.virtual ? 'Virtual' : 'Physical'} · {d.state}</small></div>) : <p>No devices detected.</p>}
       <small>Virtual GPS and offline simulation are never physical GPS or carrier-network evidence.</small>

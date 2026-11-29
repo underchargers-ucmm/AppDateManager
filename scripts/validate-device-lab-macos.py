@@ -26,7 +26,7 @@ def main():
     run(["npm", "run", "tauri", "build", "--", "--bundles", "app"])
     app = ROOT / "src-tauri/target/release/bundle/macos/AppDateManager.app"
     worker = app / "Contents/Resources/worker/adm_worker.py"
-    if not worker.is_file() or not worker.with_name("adm_device_lab.py").is_file():
+    if not worker.is_file() or any(not worker.with_name(name).is_file() for name in ("adm_device_lab.py", "adm_test_accounts.py")):
         raise SystemExit("Bundled worker or Device Lab resources missing.")
     with tempfile.TemporaryDirectory(prefix="adm-validation-") as state:
         env = {**os.environ, "ADM_DATA_DIR": state, "PYTHONDONTWRITEBYTECODE": "1"}

@@ -82,6 +82,10 @@ def save_pair(project, pair, env):
         if setting(db, "device_lab:" + project, None) != pair:
             put_setting(db, "device_lab_enabled:" + project, False)
             put_setting(db, "device_lab_identities:" + project, {})
+            accounts = setting(db, "test_accounts:" + project, None)
+            if accounts:
+                accounts["assignments"] = {}
+                put_setting(db, "test_accounts:" + project, accounts)
         put_setting(db, "device_lab:" + project, pair)
     return pair
 

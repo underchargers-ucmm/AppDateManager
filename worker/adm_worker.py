@@ -648,6 +648,9 @@ def diagnostics(project):
     return result
 
 def call(action, data):
+    if action == "test_accounts":
+        import adm_test_accounts
+        return adm_test_accounts.run(data["project"], data["operation"], data)
     if action in ("device_lab_inventory", "device_lab_save_pair", "device_lab_enable", "device_lab_result", "device_lab_screen", "device_lab_identity", "device_lab_signing"):
         import adm_device_lab as lab
         with database() as db:
