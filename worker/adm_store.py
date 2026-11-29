@@ -10,7 +10,9 @@ import time
 import uuid
 
 APP_ID = "com.underchargers.appdatemanager"
-ROOT = pathlib.Path(os.environ.get("ADM_DATA_DIR", pathlib.Path.home() / "Library/Application Support" / APP_ID))
+# Canonicalize the trusted state root once (Darwin /var -> /private/var).
+# Keep strict symlink checks for repository-controlled artifact paths.
+ROOT = pathlib.Path(os.environ.get("ADM_DATA_DIR", pathlib.Path.home() / "Library/Application Support" / APP_ID)).expanduser().resolve()
 SHA = re.compile(r"[a-f0-9]{40}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")

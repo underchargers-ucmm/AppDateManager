@@ -103,7 +103,8 @@ class EngineTests(unittest.TestCase):
         project = self.save()
         self.assertNotEqual(second, self.sha)
         job = self.enqueue(project, sha=self.sha)
-        status = self.wait_for(lambda: (j := self.get_job(job))["state"] == "success" and j)
+        status = self.wait_for(lambda: (j := self.get_job(job))["state"] in ("success", "failed") and j)
+        self.assertEqual(status["state"], "success", status["detail"])
         self.assertEqual(status["sha"], self.sha)
         artifact, = self.call("overview")["artifacts"]
         path = self.call("artifact_path", id=artifact["id"])
@@ -118,6 +119,19 @@ class EngineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Credentials"):
             self.save(env={"EXPO_TOKEN": "a value"})
 
+    def test_state_root_alias_preserves_artifact_build(self):
+        # Reproduce macOS's symlinked temporary-directory prefix on any host.
+        real_state = pathlib.Path(self.local.name) / "real-state"
+        real_state.mkdir()
+        self.data.symlink_to(real_state, target_is_directory=True)
+        project = self.save()
+        job = self.enqueue(project, sha=self.sha)
+        status = self.wait_for(lambda: (j := self.get_job(job))["state"] in ("success", "failed") and j)
+        self.assertEqual(status["state"], "success", status["detail"])
+        artifact, = self.call("overview")["artifacts"]
+        self.assertTrue(pathlib.Path(artifact["path"]).is_file())
+        self.assertTrue(pathlib.Path(artifact["path"]).is_relative_to(real_state.resolve()))
+
     def test_automatic_commit_deduplication(self):
         project = self.save(auto=True)
         self.once()
@@ -126,7 +140,7 @@ class EngineTests(unittest.TestCase):
             db.execute("UPDATE projects SET next_poll=0 WHERE id=?", (project["id"],))
         self.once()
         results = self.call("overview")
-        self.assertEqual([job["state"] for job in results["jobs"]], ["skipped", "success"])
+        self.assertEqual([job["state"] for job in results["jobs"]], ["skipped", "success"], [job["detail"] for job in results["jobs"]])
         self.assertEqual(len(results["artifacts"]), 1)
 
     def test_worker_lock_and_running_cancellation(self):
