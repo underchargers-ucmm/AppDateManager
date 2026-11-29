@@ -14,7 +14,10 @@
       {
         "title": "AppDateManager",
         "width": 1100,
-        "height": 760
+        "height": 760,
+        "label": "main",
+        "minWidth": 680,
+        "minHeight": 530
       }
     ],
     "security": {
@@ -24,8 +27,32 @@
   "bundle": {
     "active": true,
     "targets": [
-      "app"
+      "app",
+      "dmg"
     ],
-    "icon": []
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    },
+    "resources": {
+      "../worker/adm_worker.py": "worker/adm_worker.py",
+      "../worker/adm_store.py": "worker/adm_store.py",
+      "../worker/adm_android.py": "worker/adm_android.py",
+      "../worker/adm_expo.py": "worker/adm_expo.py",
+      "../worker/adm_keychain.py": "worker/adm_keychain.py",
+      "../worker/adm_process.py": "worker/adm_process.py",
+      "../worker/adm_adapters.py": "worker/adm_adapters.py",
+      "../worker/adm-signing.gradle": "worker/adm-signing.gradle",
+      "../worker/adm_eas_guard.cjs": "worker/adm_eas_guard.cjs",
+      "../worker/projects.example.json": "worker/projects.example.json",
+      "../worker/tskr.example.json": "worker/tskr.example.json",
+      "../worker/mcp_server.py": "worker/mcp_server.py",
+      "../worker/requirements-mcp.txt": "worker/requirements-mcp.txt"
+    }
   }
 }

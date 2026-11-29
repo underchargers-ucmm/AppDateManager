@@ -1,23 +1,401 @@
-import React,{useEffect,useRef,useState} from 'react';
+import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
-import {invoke} from '@tauri-apps/api/core';
+import {adm, active, androidAdapters, stamp, type Job, type Log, type Project, type Snapshot} from './adm';
+import {Field, ProjectEditor} from './project';
 import './style.css';
-type Project={name:string,path:string,branch:string,test:string[],build:string[],auto:boolean,last?:string};
-type Receipt={sha:string,status:string,log:string};
-const blank:Project={name:'',path:'',branch:'main',test:['npm','test'],build:['npm','run','build'],auto:false};
-function App(){
- const [projects,setProjects]=useState<Project[]>([]),[draft,setDraft]=useState<Project>(blank),[busy,setBusy]=useState(false),[log,setLog]=useState(''),[ready,setReady]=useState(false);
- const current=useRef<Project[]>([]), running=useRef(false);
- useEffect(()=>{invoke<Project[]>('load').then(p=>{current.current=p;setProjects(p);setReady(true)}).catch(e=>setLog(String(e)))},[]);
- async function persist(p:Project[]){await invoke('save',{projects:p});current.current=p;setProjects(p)}
- async function build(i:number,force:boolean){if(running.current)return;running.current=true;setBusy(true);
- try{const p=current.current[i];if(!p)return;setLog('Running '+p.name+'…');const r=await invoke<Receipt>('build',{project:p,force});setLog(r.status+' '+r.sha+'\n'+r.log);if(r.status==='success')await persist(current.current.map((x,j)=>j===i?{...x,last:r.sha}:x))}
- catch(e){setLog(String(e))}finally{running.current=false;setBusy(false)}}
- useEffect(()=>{if(!ready)return;const id=setInterval(async()=>{if(running.current)return;for(let i=0;i<current.current.length;i++){if(current.current[i].auto)await build(i,false)}},60000);return()=>clearInterval(id)},[ready]);
- return <main><header><h1>AppDateManager</h1><span>LOCAL BUILD ENGINE · v0.1</span></header><section><h2>Projects</h2>{projects.map((p,i)=><article key={p.path}><div><b>{p.name}</b><small>{p.path} · {p.branch}</small><small>{p.last||'No successful build yet'}</small></div><label><input type="checkbox" disabled={busy} checked={p.auto} onChange={e=>persist(projects.map((x,j)=>j===i?{...x,auto:e.target.checked}:x)).catch(e=>setLog(String(e)))}/> Auto</label><button disabled={busy} onClick={()=>build(i,true)}>Build</button></article>)}</section>
- <section><h2>Add trusted project</h2><form onSubmit={async e=>{e.preventDefault();try{if(projects.some(p=>p.path===draft.path))throw Error('Checkout already configured');await persist([...projects,draft]);setDraft(blank)}catch(e){setLog(String(e))}}}>
- {(['name','path','branch'] as const).map(k=><label key={k}>{k}<input required value={draft[k]} onChange={e=>setDraft({...draft,[k]:e.target.value})}/></label>)}
- {(['test','build'] as const).map(k=><label key={k}>{k} command (one argument per line)<textarea required value={draft[k].join('\n')} onChange={e=>setDraft({...draft,[k]:e.target.value.split('\n')})}/></label>)}
- <button disabled={!ready||busy}>Add project</button></form></section><section><h2>Build output</h2><pre>{log||'No activity'}</pre></section></main>
+
+const navigation = [
+  ['Workspace', [['Dashboard', '◫'], ['Projects', '▱'], ['Build Queue', '≋'], ['Live Logs', '⌁'], ['Build History', '◷']]],
+  ['Release', [['Artifacts', '◇'], ['OTA Updates', '↗'], ['Credentials', '⚿']]],
+  ['System', [['Environment', '⊞'], ['Settings', '⚙']]],
+] as const;
+type Page = typeof navigation[number][1][number][0];
+type Confirm = {text: string; label: string; run: () => Promise<void>};
+const explain = (err: unknown) => err instanceof Error ? err.message : String(err);
+const id = (sha?: string) => sha?.slice(0, 8) ?? 'Pending fetch';
+
+function Status({state}: {state: string}) {
+  return <span className={`status ${state}`}><i/>{state.replaceAll('-', ' ')}</span>;
 }
+
+function Empty({children}: {children: ReactNode}) {
+  return <div className="empty">{children}</div>;
+}
+
+function Jobs({items, names, pick, cancel, retry}: {
+  items: Job[]; names: Record<string, string>; pick: (id: number) => void;
+  cancel: (id: number) => void; retry: (id: number) => void;
+}) {
+  if (!items.length) return <Empty>No jobs to display.</Empty>;
+  return <div className="table-scroll"><table>
+    <thead><tr><th>Job</th><th>Commit</th><th>Status</th><th>Queued</th><th>Actions</th></tr></thead>
+    <tbody>{items.map(job => <tr key={job.id}>
+      <td><strong>{names[job.project]}</strong><small>#{job.id} · {job.kind}{job.attempt > 1 ? ` · attempt ${job.attempt}` : ''}</small>{job.detail && <small className="detail">{job.detail}</small>}</td>
+      <td className="mono">{id(job.sha)}</td><td><Status state={job.state}/></td><td>{stamp(job.queued)}</td>
+      <td><div className="actions"><button onClick={() => pick(job.id)}>Logs</button>
+        {['queued', 'running'].includes(job.state) && <button onClick={() => cancel(job.id)}>Cancel</button>}
+        {['failed', 'cancelled'].includes(job.state) && ['auto', 'fetch', 'tests', 'build'].includes(job.kind) &&
+          <button onClick={() => retry(job.id)}>Retry</button>}
+      </div></td>
+    </tr>)}</tbody>
+  </table></div>;
+}
+
+function LiveLogs({job, jobs, choose, names}: {
+  job?: Job; jobs: Job[]; choose: (id: number) => void; names: Record<string, string>;
+}) {
+  const [lines, setLines] = useState<Log[]>([]);
+  const [error, setError] = useState('');
+  const [follow, setFollow] = useState(true);
+  const output = useRef<HTMLPreElement>(null);
+  const jobId = job?.id;
+  useEffect(() => {
+    if (!jobId) return;
+    let disposed = false;
+    let cursor = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const entries = await adm<Log[]>('logs', {id: jobId, after: cursor});
+        if (disposed) return;
+        setError('');
+        if (entries.length > 0) {
+          cursor = entries[entries.length - 1].id;
+          setLines(old => [...old, ...entries].slice(-5000));
+        }
+      } catch (err) { if (!disposed) setError(explain(err)); }
+      if (!disposed) timer = setTimeout(poll, 900);
+    };
+    void poll();
+    return () => {disposed = true; clearTimeout(timer);};
+  }, [jobId]);
+  useEffect(() => {
+    if (follow && output.current) output.current.scrollTop = output.current.scrollHeight;
+  }, [follow, lines]);
+  return <section className="panel">
+    <div className="bar">
+      <select aria-label="Select a build job" value={jobId ?? ''} onChange={e => choose(Number(e.target.value))}>
+        <option value="" disabled>Select a job</option>
+        {jobs.map(item => <option key={item.id} value={item.id}>#{item.id} · {names[item.project]} · {item.kind} · {id(item.sha)}</option>)}
+      </select>
+      {job && <Status state={job.state}/>}
+      <label className="toggle"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)}/> Follow output</label>
+    </div>
+    {error && <p className="error">{error}</p>}
+    <pre ref={output} className="terminal">{lines.map(line => line.message).join('\n') ||
+      (job?.detail || (jobId ? 'Waiting for output…' : 'Select a job to inspect its output.'))}</pre>
+  </section>;
+}
+
+function App() {
+  const [page, setPage] = useState<Page>('Dashboard');
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [projectId, setProjectId] = useState('');
+  const [editing, setEditing] = useState<Project | 'new'>();
+  const [logJob, setLogJob] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const [confirm, setConfirm] = useState<Confirm>();
+  const [diagnostics, setDiagnostics] = useState<Record<string, string | null>>();
+  const [secretName, setSecretName] = useState('EXPO_TOKEN');
+  const [secret, setSecret] = useState('');
+  const [serial, setSerial] = useState('');
+  const [group, setGroup] = useState('');
+  const [percent, setPercent] = useState('');
+  const [tag, setTag] = useState('');
+  const [history, setHistory] = useState('');
+  const [setupChecked, setSetupChecked] = useState(false);
+  const refresh = useCallback(async () => setSnapshot(await adm<Snapshot>('overview')), []);
+  useEffect(() => {
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        if (!disposed) await refresh();
+      } catch (err) {
+        if (!disposed) setError(explain(err));
+      } finally {
+        if (!disposed) timer = setTimeout(poll, 2200);
+      }
+    };
+    void poll();
+    return () => {disposed = true; clearTimeout(timer);};
+  }, [refresh]);
+  const projects = snapshot?.projects ?? [];
+  const selected = projects.find(p => p.id === projectId) ?? projects[0];
+  const allJobs = snapshot?.jobs ?? [];
+  const jobs = projectId ? allJobs.filter(job => job.project === projectId) : allJobs;
+  const names = Object.fromEntries(projects.map(p => [p.id, p.name]));
+  const queued = jobs.filter(job => active.has(job.state));
+  const finished = jobs.filter(job => !active.has(job.state) && job.state !== 'skipped');
+  const last = finished.filter(job => job.kind !== 'fetch').slice(0, 5);
+  const workerState = snapshot?.settings.paused ? 'paused' : snapshot?.worker ? 'running' : 'offline';
+
+  const go = (target: Page) => {
+    setPage(target); setEditing(undefined); setNotice(''); setError(''); setConfirm(undefined);
+  };
+  const chooseProject = (value: string) => {
+    setProjectId(value); setSerial(''); setGroup(''); setPercent(''); setTag(''); setSecret(''); setEditing(undefined); setDiagnostics(undefined);
+  };
+  async function perform(run: () => Promise<unknown>, message = '') {
+    setBusy(true); setError(''); setNotice('');
+    try {
+      await run();
+      await refresh();
+      setNotice(message);
+    } catch (err) { setError(explain(err)); }
+    finally { setBusy(false); }
+  }
+  const jobAction = async (project: Project, kind: string, fields: Record<string, unknown> = {}) => {
+    const result = await adm<number>('queue', {project: project.id, kind, ...fields});
+    setLogJob(result);
+    setPage(kind === 'fetch' ? 'Projects' : 'Build Queue');
+  };
+  const pick = (job: number) => {setLogJob(job); go('Live Logs');};
+  const work = (project: Project, kind: string, fields: Record<string, unknown> = {}) =>
+    void perform(() => jobAction(project, kind, fields), 'Job queued.');
+  const showJobs = (items: Job[]) => <Jobs items={items} names={names} pick={pick}
+    cancel={number => void perform(() => adm('cancel', {id: number}), 'Cancellation requested.')}
+    retry={number => void perform(() => adm('retry', {id: number}), 'Job queued again.')}/>;
+  const buildButtons = (p: Project) => <div className="actions">
+    <button disabled={busy} onClick={() => work(p, 'fetch')}>Fetch</button>
+    <button disabled={busy} onClick={() => work(p, 'tests', {sha: p.remote_sha ?? undefined})}>Run tests</button>
+    <button className="primary" disabled={busy} onClick={() => work(p, 'build', {sha: p.remote_sha ?? undefined})}>
+      {androidAdapters.has(p.adapter) ? 'Build APK' : 'Build'}</button>
+    {androidAdapters.has(p.adapter) && <button disabled={busy} onClick={() => work(p, 'build', {
+      sha: p.remote_sha ?? undefined, format: 'aab',
+    })}>Build AAB</button>}
+  </div>;
+
+  return <div className="app-shell">
+    <aside>
+      <div className="brand"><span className="app-icon" aria-hidden="true">◇</span><div><b>AppDateManager</b><small>Local build workspace</small></div></div>
+      <nav aria-label="Workspace">
+        {navigation.map(([section, links]) => <div className="nav-section" key={section}><div className="nav-label">{section}</div>
+          {links.map(([label, glyph]) => <button key={label} aria-current={page === label ? 'page' : undefined}
+            className={page === label ? 'selected' : ''} onClick={() => go(label)}>
+            <span className="nav-icon" aria-hidden="true">{glyph}</span>{label}
+            {label === 'Build Queue' && queued.length > 0 && <span className="count">{queued.length}</span>}
+          </button>)}
+        </div>)}
+      </nav>
+      <div className="worker-status"><Status state={workerState}/><small>Local worker</small></div>
+    </aside>
+    <main>
+      <header>
+        <div><h1>{editing ? (editing === 'new' ? 'Add project' : 'Edit project') : page}</h1>
+        {page === 'Dashboard' && <p>Build, validate, and release from this Mac.</p>}</div>
+        <div className="actions">
+          {!editing && projects.length > 0 && page !== 'Settings' && <select aria-label="Project filter" value={projectId}
+            onChange={e => chooseProject(e.target.value)}>
+            <option value="">All projects</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>}
+          {!editing && ['Dashboard', 'Projects'].includes(page) && <button className="primary" onClick={() => {
+            go('Projects'); setEditing('new');
+          }}>＋ Add project</button>}
+        </div>
+      </header>
+      {error && <div className="error banner" role="alert">{error}<button onClick={() => setError('')}>Dismiss</button></div>}
+      {notice && <div className="notice banner" role="status">{notice}</div>}
+      {busy && <div className="progress" role="status" aria-label="Working"/>}
+      {!snapshot && !error && <section className="panel"><Empty>Loading local workspace…</Empty></section>}
+
+      {snapshot && page === 'Dashboard' && <>
+        <div className="metrics">
+          <div className="panel metric"><span>Tracked projects</span><strong>{projectId ? 1 : projects.length}</strong><small>{projects.filter(x => x.auto && (!projectId || x.id === projectId)).length} watching a branch</small></div>
+          <div className="panel metric"><span>Active jobs</span><strong>{queued.length}</strong><small>{queued.filter(j => j.state !== 'queued').length} executing</small></div>
+          <div className="panel metric"><span>Verified artifacts</span><strong>{snapshot.artifacts.filter(x => (!projectId || x.project === projectId) && ['apk','aab','file'].includes(x.kind)).length}</strong><small>Stored locally</small></div>
+        </div>
+        {!projects.length && <section className="panel">
+          <div className="setup">
+            <div><h2>Set up your first project</h2><p>{setupChecked ? 'Add a trusted repository and define its validation pipeline.' : 'Check your local tools before adding a project.'}</p></div>
+            <div className="actions">
+              {!setupChecked && <button disabled={busy} onClick={() => void perform(async () => {
+                setDiagnostics(await adm<Record<string, string | null>>('diagnostics'));
+                setSetupChecked(true);
+              })}>Check tools</button>}
+              {setupChecked && <button className="primary" onClick={() => { go('Projects'); setEditing('new'); }}>Continue to project setup</button>}
+              <button onClick={() => go('Settings')}>Import examples</button>
+            </div>
+          </div>
+          {setupChecked && diagnostics && <dl className="diagnostics">{['git', 'node', 'javac', 'Android SDK'].map(name =>
+            <div key={name}><dt>{name}</dt><dd>{diagnostics[name] || 'Missing or not configured'}</dd></div>)}
+          </dl>}
+        </section>}
+        <section className="panel"><div className="section-heading"><h2>Recent activity</h2><button onClick={() => go('Build History')}>View history</button></div>
+          {showJobs(last)}
+        </section>
+      </>}
+
+      {page === 'Projects' && (editing
+        ? <ProjectEditor key={editing === 'new' ? 'new' : editing.id} initial={editing === 'new' ? undefined : editing} busy={busy}
+            cancel={() => setEditing(undefined)} save={async data => {
+              setBusy(true);
+              try {
+                const result = await adm<Project>('save', {project: data});
+                await refresh(); setProjectId(result.id); setEditing(undefined); setNotice('Project saved.');
+              } finally {setBusy(false);}
+            }}/>
+        : <section className="panel">
+          {projects.filter(p => !projectId || p.id === projectId).map(p => <article key={p.id} className="project-row">
+            <div className="project-identity"><b>{p.name}</b><small>{p.repo}</small><small>{p.branch} · {p.adapter} · {id(p.remote_sha)}</small>
+              {p.poll_error && <small className="error">{p.poll_error}</small>}</div>
+            <div className="actions"><Status state={p.auto ? 'watching' : 'manual'}/>{buildButtons(p)}
+              <button onClick={() => setEditing(p)}>Edit</button></div>
+          </article>)}
+          {snapshot && !projects.length && <Empty>Add a repository to configure its pipeline.</Empty>}
+        </section>)}
+
+      {snapshot && page === 'Build Queue' && <section className="panel">
+        <div className="section-heading"><h2>{queued.length} active {queued.length === 1 ? 'job' : 'jobs'}</h2><button disabled={busy}
+          onClick={() => void perform(async () => {
+            await adm('settings', {paused: !snapshot.settings.paused});
+            if (snapshot.settings.paused) await adm('wake');
+          })}>{snapshot.settings.paused ? 'Resume queue' : 'Pause queue'}</button></div>
+        {showJobs(queued)}
+      </section>}
+
+      {snapshot && page === 'Live Logs' && <LiveLogs key={logJob} job={allJobs.find(job => job.id === logJob)}
+        jobs={jobs} choose={setLogJob} names={names}/>}
+
+      {snapshot && page === 'Build History' && <section className="panel">
+        <div className="section-heading"><h2>Completed jobs</h2><select aria-label="Filter by result" value={history} onChange={e => setHistory(e.target.value)}>
+          <option value="">All outcomes</option>{['success', 'failed', 'cancelled', 'uncertain'].map(s => <option key={s}>{s}</option>)}
+        </select></div>{showJobs(finished.filter(job => !history || job.state === history))}
+      </section>}
+
+      {snapshot && page === 'Artifacts' && <section className="panel">
+        <div className="section-heading"><h2>Local files</h2>
+          {selected?.distribution === 'github-release' && <input aria-label="GitHub draft tag" value={tag} placeholder="Existing GitHub draft tag" onChange={e => setTag(e.target.value)}/>}
+        </div>
+        {snapshot.artifacts.filter(item => !projectId || item.project === projectId).map(item => {
+          const project = projects.find(p => p.id === item.project);
+          const meta = JSON.parse(item.metadata);
+          return <article className="project-row" key={item.id}><div className="project-identity">
+            <b>{item.path.split('/').pop()}</b><small>{names[item.project]} · Job #{item.job} · {item.kind}{meta.version_code ? ` · Version ${meta.version_code}` : ''}</small>
+            <small className="mono">SHA-256 {item.sha256}</small></div>
+            <div className="actions"><button onClick={() => void perform(() => adm('reveal', {id: item.id}))}>Show in Finder</button>
+              {project?.distribution === 'github-release' && ['apk', 'aab', 'file'].includes(item.kind) &&
+                <button disabled={!tag || busy} onClick={() => setConfirm({
+                  text: `Upload this artifact to the existing draft ${tag} in ${project.repo}?`,
+                  label: 'Upload', run: () => jobAction(project, 'distribute', {artifact: item.id, tag, approved: true}),
+                })}>Upload</button>}
+            </div></article>;
+        })}
+        {!snapshot.artifacts.some(item => !projectId || item.project === projectId) && <Empty>Validated build artifacts and emulator reports appear here.</Empty>}
+      </section>}
+
+      {snapshot && page === 'OTA Updates' && (!selected || selected.adapter !== 'expo'
+        ? <section className="panel"><Empty>Select an Expo project to inspect its installed baseline and releases.</Empty></section>
+        : <>
+          <section className="panel">
+            <div className="section-heading"><div><h2>{selected.name}</h2><small>{selected.ota.channel || 'Channel required'} · {selected.ota.environment || 'Environment required'}</small></div>
+              <Status state={selected.ota.auto ? 'watching' : 'manual'}/></div>
+            <div className="release-target">
+              {snapshot.baselines[selected.id] ? <div><b>Verified installed APK</b><small>{snapshot.baselines[selected.id].package} · Version {snapshot.baselines[selected.id].version_code} · {snapshot.baselines[selected.id].device_kind}</small>
+                <small className="mono">{snapshot.baselines[selected.id].fingerprint}</small></div>
+                : <p className="muted">Capture the APK from the device that has the current release installed.</p>}
+              <div className="actions"><input aria-label="Connected ADB device serial" placeholder="Device serial from adb devices" value={serial} onChange={e => setSerial(e.target.value)}/>
+                <button disabled={!serial || busy} onClick={() => work(selected, 'baseline', {serial})}>Capture baseline</button></div>
+            </div>
+            <div className="actions editor-footer">
+              <button onClick={() => work(selected, 'fetch')} disabled={busy}>Fetch target commit</button>
+              <button className="primary" disabled={!selected.remote_sha || !snapshot.baselines[selected.id] || busy}
+                onClick={() => setConfirm({text: `Publish Android commit ${id(selected.remote_sha)} to ${selected.ota.channel} at ${selected.ota.rollout}% rollout?`,
+                  label: 'Publish OTA', run: () => jobAction(selected, 'publish', {sha: selected.remote_sha, channel: selected.ota.channel, approved: true}),
+                })}>Publish OTA</button>
+            </div>
+          </section>
+          <section className="panel"><div className="section-heading"><h2>Release history</h2>
+            <div className="actions">
+              <input aria-label="Optional Expo group UUID" placeholder="Group UUID for recovery (optional)" value={group} onChange={e => setGroup(e.target.value)}/>
+              <input aria-label="New rollout percentage" placeholder="Rollout %" type="number" min={1} max={100}
+                value={percent} onChange={e => setPercent(e.target.value)}/>
+            </div>
+          </div>
+            {snapshot.releases.filter(r => r.project === selected.id).map(release => <article className="project-row" key={release.id}>
+              <div className="project-identity"><b>{release.operation.startsWith('rollback') ? 'Rollback' : 'Android update'} · {id(release.sha)}</b>
+                <small>{release.channel} · {stamp(release.created)}</small><small className="mono">{release.remote_group ?? release.marker}</small></div>
+              <Status state={release.state}/>
+              {release.state === 'uncertain' && <button disabled={busy} onClick={() => work(selected, 'reconcile', {release: release.id, group})}>Reconcile</button>}
+              {release.state === 'published' && <button disabled={!/^([1-9][0-9]?|100)$/.test(percent) || busy} onClick={() => setConfirm({
+                text: `Advance group ${release.remote_group} on ${selected.ota.channel} to ${percent}%?`, label: 'Advance rollout',
+                run: () => jobAction(selected, 'rollout', {release: release.id, percent: Number(percent), channel: selected.ota.channel, approved: true}),
+              })}>Advance rollout</button>}
+              {release.state === 'published' && <button disabled={!selected.remote_sha || busy} onClick={() => setConfirm({
+                text: `Republish group ${release.remote_group} to ${selected.ota.channel}?`, label: 'Roll back',
+                run: () => jobAction(selected, 'rollback', {release: release.id, sha: selected.remote_sha, channel: selected.ota.channel, approved: true}),
+              })}>Roll back to this update</button>}
+            </article>)}
+            {!snapshot.releases.some(r => r.project === selected.id) && <Empty>No Expo release receipts for this project.</Empty>}
+          </section>
+        </>)}
+
+      {snapshot && page === 'Credentials' && <section className="panel"><div className="section-heading"><h2>macOS Keychain</h2></div>
+        {!selected ? <Empty>Add a project before storing its credentials.</Empty> : <>
+          <p className="muted">Entries belong to {selected.name}. Values are masked and stored in the login Keychain.</p>
+          {snapshot.credentials.filter(x => x.project === selected.id).map(item => <article className="project-row" key={item.name}>
+            <div className="project-identity"><b className="mono">{item.name}</b><small>••••••••</small></div>
+            <button onClick={() => setSecretName(item.name)}>Replace</button><button className="danger" onClick={() => setConfirm({
+              text: `Remove ${item.name} for ${selected.name} from your login Keychain?`, label: 'Remove',
+              run: () => adm('credential', {project: selected.id, name: item.name, value: null}),
+            })}>Remove</button>
+          </article>)}
+          <form className="fields" onSubmit={e => {
+            e.preventDefault();
+            const value = secret;
+            setSecret('');
+            void perform(() => adm('credential', {project: selected.id, name: secretName, value}), 'Credential stored.');
+          }}>
+            <Field label="Environment variable"><input required list="credential-names" value={secretName} onChange={e => setSecretName(e.target.value)}/>
+              <datalist id="credential-names">{['EXPO_TOKEN', 'GITHUB_TOKEN', 'ADM_STORE_PASSWORD', 'ADM_KEY_PASSWORD'].map(s => <option key={s} value={s}/>)}</datalist></Field>
+            <Field label="Secret value"><input required type="password" value={secret} autoComplete="new-password" onChange={e => setSecret(e.target.value)}/></Field>
+            <div><button className="primary" disabled={busy}>Save in Keychain</button></div>
+          </form>
+        </>}
+      </section>}
+
+      {page === 'Environment' && <section className="panel">
+        <div className="section-heading"><div><h2>Toolchain diagnostics</h2><small>{projectId ? selected?.name : 'Default local environment'}</small></div>
+          <button className="primary" disabled={busy} onClick={() => void perform(async () => {
+            setDiagnostics(await adm<Record<string, string | null>>('diagnostics', {project: projectId || null}));
+          })}>Run diagnostics</button></div>
+        {diagnostics ? <dl className="diagnostics">{Object.entries(diagnostics).map(([tool, value]) =>
+          <div key={tool}><dt>{tool}</dt><dd className={value ? 'mono' : 'muted'}>{value ?? 'Missing or not configured'}</dd></div>)}</dl>
+          : <Empty>Check Git, Node, Java, Android SDK, connected devices, and available emulators.</Empty>}
+        <p className="muted">Gradle wrapper validation runs in each project. Emulator results and physical-device acceptance are tracked separately.</p>
+      </section>}
+
+      {snapshot && page === 'Settings' && <>
+        <section className="panel"><div className="section-heading"><h2>Background worker</h2><Status state={workerState}/></div>
+          <div className="setting-row"><div><b>Pause queue</b><small>Let active work finish and hold new jobs.</small></div>
+            <input aria-label="Pause queue" type="checkbox" checked={snapshot.settings.paused} disabled={busy} onChange={e => {
+              const paused = e.target.checked;
+              void perform(async () => { await adm('settings', {paused}); if (!paused) await adm('wake'); });
+            }}/></div>
+          <div className="setting-row"><div><b>Start worker at login</b><small>Run the local queue with macOS launchd.</small></div>
+            <input aria-label="Start worker at login" type="checkbox" checked={snapshot.launch_agent} disabled={busy}
+              onChange={e => void perform(() => adm('launch_agent', {enabled: e.target.checked}))}/></div>
+          <div className="setting-row"><div><b>Prevent idle sleep during jobs</b></div>
+            <input aria-label="Prevent idle sleep" type="checkbox" checked={snapshot.settings.prevent_sleep} disabled={busy}
+              onChange={e => void perform(() => adm('settings', {prevent_sleep: e.target.checked}))}/></div>
+          <div className="actions editor-footer"><button disabled={busy} onClick={() => void perform(() => adm('restart'), 'Worker restart requested.')}>Restart worker</button></div>
+        </section>
+        <section className="panel"><div className="section-heading"><h2>Project setup</h2></div>
+          <p className="muted">Examples start with automation disabled. Verify each project’s build commands and release identity before enabling automation.</p>
+          <div className="actions"><button disabled={busy} onClick={() => void perform(() => adm('import_example'), 'Example imported.')}>Import sample project</button>
+            <button disabled={busy} onClick={() => void perform(() => adm('import_example', {name: 'tskr'}), 'TSKR templates imported.')}>Import TSKR templates</button></div>
+        </section>
+      </>}
+    </main>
+    {confirm && <div className="scrim" onClick={() => setConfirm(undefined)}><div className="dialog panel" role="alertdialog" aria-modal="true" aria-label="Confirm action" onClick={e => e.stopPropagation()}>
+      <h2>{confirm.label}</h2><p>{confirm.text}</p><div className="actions editor-footer"><button autoFocus onClick={() => setConfirm(undefined)}>Cancel</button>
+        <button className="primary" onClick={() => {
+          const run = confirm.run; setConfirm(undefined); void perform(run, 'Action accepted.');
+        }}>{confirm.label}</button></div>
+    </div></div>}
+  </div>;
+}
+
 createRoot(document.getElementById('root')!).render(<App/>);

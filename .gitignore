@@ -6,3 +6,10 @@ target/
 *.keystore
 *.p12
 .DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+*.sqlite*
+*.pem
+*.key
+*.mobileprovision

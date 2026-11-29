@@ -1,14 +1,131 @@
 #!/usr/bin/env python3
-"""Read-only MCP status via stdio; install mcp in an isolated environment."""
-import pathlib,sqlite3
+"""ADM's local stdio MCP bridge. Writes require a granted tool and project ID."""
+import argparse
+import os
+
 from mcp.server.fastmcp import FastMCP
-mcp=FastMCP("AppDateManager")
-DB=pathlib.Path.home()/"Library/Application Support/com.underchargers.appdatemanager/jobs.sqlite"
+
+from adm_store import database, project_row
+from adm_worker import call
+
+mcp = FastMCP("AppDateManager")
+WRITES = {"fetch_repository", "run_tests", "start_build", "cancel_build", "publish_ota", "rollback_release"}
+ALLOWED = set()
+PROJECTS = set()
+
+def grant(tool, project):
+    if tool not in ALLOWED or project not in PROJECTS:
+        raise ValueError("Start this stdio server with the explicit tool grant and exact project ID")
+
+def current(project):
+    with database() as db:
+        return project_row(db, project)
+
+def public(project):
+    return {key: project[key] for key in ("id", "name", "repo", "branch", "adapter", "auto", "remote_sha", "poll_error")}
+
 @mcp.tool()
-def list_builds(limit:int=20)->list[dict]:
-    """Return local build receipts, no execution or credentials."""
-    if not DB.exists(): return []
-    with sqlite3.connect(DB.as_uri()+"?mode=ro",uri=True) as c:
-        c.row_factory=sqlite3.Row
-        return [dict(r) for r in c.execute("SELECT id,project,sha,kind,state,detail FROM jobs ORDER BY id DESC LIMIT ?",(max(1,min(limit,100)),))]
-if __name__=="__main__": mcp.run()
+def list_projects() -> list[dict]:
+    """List configured projects and their last observed commits."""
+    with database() as db:
+        return [public(project_row(db, row["id"])) for row in db.execute("SELECT id FROM projects ORDER BY rowid")]
+
+@mcp.tool()
+def get_project(project: str) -> dict:
+    """Get branch, adapter and permitted release target metadata for a project."""
+    row = current(project)
+    return {**public(row), "package": row["android"]["package"], "channel": row["ota"]["channel"]}
+
+@mcp.tool()
+def fetch_repository(project: str) -> int:
+    """Queue a fetch of the configured branch without checking out or building."""
+    grant("fetch_repository", project)
+    return call("queue", {"project": project, "kind": "fetch"})
+
+@mcp.tool()
+def detect_changes(project: str) -> dict:
+    """Compare the last fetched branch head with the last successful build or update."""
+    row = current(project)
+    with database() as db:
+        job = db.execute("""SELECT sha FROM jobs WHERE project=? AND sha IS NOT NULL AND state='success'
+                         AND kind IN ('build','publish','auto') ORDER BY finished DESC LIMIT 1""", (project,)).fetchone()
+    accepted = job["sha"] if job else None
+    return {"last_fetched": row["remote_sha"], "last_accepted": accepted,
+            "changed": row["remote_sha"] != accepted if row["remote_sha"] else None}
+
+@mcp.tool()
+def run_tests(project: str, sha: str | None = None) -> int:
+    """Queue the configured validation pipeline against an exact or newly fetched commit."""
+    grant("run_tests", project)
+    return call("queue", {"project": project, "kind": "tests", "sha": sha})
+
+@mcp.tool()
+def start_build(project: str, sha: str | None = None, format: str = "apk") -> int:
+    """Queue a local build using only the stored project configuration."""
+    grant("start_build", project)
+    return call("queue", {"project": project, "kind": "build", "sha": sha, "format": format})
+
+@mcp.tool()
+def cancel_build(job: int) -> bool:
+    """Cancel authorised queued or running work before release submission."""
+    status = get_build_status(job)
+    grant("cancel_build", status["project"])
+    return call("cancel", {"id": job})
+
+@mcp.tool()
+def get_build_status(job: int) -> dict:
+    """Read durable state for an individual job."""
+    with database() as db:
+        row = db.execute("SELECT id,project,kind,sha,state,detail,attempt,queued,started,finished FROM jobs WHERE id=?", (job,)).fetchone()
+    if row is None:
+        raise ValueError("Job not found")
+    return dict(row)
+
+@mcp.tool()
+def get_build_logs(job: int, after: int = 0) -> list[dict]:
+    """Read the next page of redacted log entries after the supplied cursor."""
+    return call("logs", {"id": job, "after": after})
+
+@mcp.tool()
+def list_artifacts(project: str) -> list[dict]:
+    """List recorded local artifacts and their checksums."""
+    with database() as db:
+        return [dict(row) for row in db.execute("""SELECT id,job,kind,path,sha256 FROM artifacts
+                WHERE project=? ORDER BY id DESC LIMIT 100""", (project,))]
+
+@mcp.tool()
+def get_release_history(project: str) -> list[dict]:
+    """Read the latest local Expo release receipts, including unresolved publications."""
+    with database() as db:
+        return [dict(row) for row in db.execute("""SELECT id,job,channel,branch,runtime,sha,operation,state,remote_group,marker,created
+                FROM releases WHERE project=? ORDER BY id DESC LIMIT 100""", (project,))]
+
+@mcp.tool()
+def publish_ota(project: str, sha: str, channel: str, approved: bool = False) -> int:
+    """Queue Android OTA for an explicitly approved commit and channel."""
+    grant("publish_ota", project)
+    return call("queue", {"project": project, "kind": "publish", "sha": sha, "channel": channel, "approved": approved})
+
+@mcp.tool()
+def rollback_release(project: str, release: int, sha: str, channel: str, approved: bool = False) -> int:
+    """Queue republishing a previously verified Android group for the approved target."""
+    grant("rollback_release", project)
+    return call("queue", {"project": project, "kind": "rollback", "sha": sha, "channel": channel,
+                          "release": release, "approved": approved})
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--allow", choices=sorted(WRITES), action="append", default=[])
+    parser.add_argument("--project", action="append", default=[])
+    args = parser.parse_args()
+    if args.allow and not args.project:
+        parser.error("mutating tool grants require --project PROJECT_ID")
+    ALLOWED.update(args.allow)
+    for project in args.project:
+        current(project)
+        PROJECTS.add(project)
+    mcp.run(transport="stdio")
+
+if __name__ == "__main__":
+    main()

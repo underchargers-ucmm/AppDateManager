@@ -1,0 +1,19 @@
+// This init script applies the operator's existing keystore to AGP release
+// variants. ADM verifies both fingerprints again on the produced artifact.
+gradle.beforeProject { project ->
+    project.pluginManager.withPlugin("com.android.application") {
+        def androidComponents = project.extensions.getByName("androidComponents")
+        androidComponents.finalizeDsl { android ->
+            def env = System.getenv()
+            if (!env.ADM_KEYSTORE || !env.ADM_KEY_ALIAS || !env.ADM_STORE_PASSWORD || !env.ADM_KEY_PASSWORD) {
+                throw new GradleException("ADM requires the existing signing keystore, alias and both passwords")
+            }
+            def signing = android.signingConfigs.maybeCreate("admRelease")
+            signing.storeFile = new File(env.ADM_KEYSTORE)
+            signing.storePassword = env.ADM_STORE_PASSWORD
+            signing.keyAlias = env.ADM_KEY_ALIAS
+            signing.keyPassword = env.ADM_KEY_PASSWORD
+            android.buildTypes.getByName("release").signingConfig = signing
+        }
+    }
+}

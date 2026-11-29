@@ -1,0 +1,245 @@
+"""SQLite state and validated configuration shared by desktop, worker and MCP."""
+import configparser
+import contextlib
+import json
+import os
+import pathlib
+import re
+import sqlite3
+import time
+import uuid
+
+APP_ID = "com.underchargers.appdatemanager"
+ROOT = pathlib.Path(os.environ.get("ADM_DATA_DIR", pathlib.Path.home() / "Library/Application Support" / APP_ID))
+SHA = re.compile(r"[a-f0-9]{40}")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+SECRET_KEY = re.compile(r"PASS(WD|WORD)?$|TOKEN$|SECRET|PRIVATE_KEY|API_KEY$|CREDENTIAL|AUTHORIZATION|SERVICE_ROLE", re.I)
+ACTIVE = ("queued", "running", "publishing")
+COMMANDS = ("prepare", "unit", "integration", "ui", "build")
+ADAPTERS = ("expo", "react-native", "android", "ios", "flutter", "web", "rust", "electron", "custom")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, config TEXT NOT NULL, next_poll REAL NOT NULL DEFAULT 0, poll_error TEXT, remote_sha TEXT);
+CREATE TABLE IF NOT EXISTS jobs(
+ id INTEGER PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), kind TEXT NOT NULL,
+ sha TEXT, state TEXT NOT NULL DEFAULT 'queued', detail TEXT NOT NULL DEFAULT '', snapshot TEXT NOT NULL,
+ request TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 0, cancel INTEGER NOT NULL DEFAULT 0,
+ queued REAL NOT NULL, available REAL NOT NULL, started REAL, finished REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pending_discovery ON jobs(project,kind)
+ WHERE sha IS NULL AND state IN ('queued','running','publishing') AND kind IN ('auto','fetch');
+CREATE UNIQUE INDEX IF NOT EXISTS automatic_commit ON jobs(project,sha)
+ WHERE kind='auto' AND sha IS NOT NULL AND state<>'skipped';
+CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs(id), message TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS logs_job ON logs(job,id);
+CREATE TABLE IF NOT EXISTS artifacts(
+ id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs(id), project TEXT NOT NULL REFERENCES projects(id),
+ kind TEXT NOT NULL, path TEXT UNIQUE NOT NULL, sha256 TEXT NOT NULL, metadata TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS baselines(project TEXT PRIMARY KEY REFERENCES projects(id), metadata TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS releases(
+ id INTEGER PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), job INTEGER NOT NULL REFERENCES jobs(id),
+ project_uuid TEXT NOT NULL, channel TEXT NOT NULL, branch TEXT NOT NULL, runtime TEXT NOT NULL, sha TEXT NOT NULL,
+ operation TEXT NOT NULL, marker TEXT NOT NULL UNIQUE, state TEXT NOT NULL, remote_group TEXT, created REAL NOT NULL,
+ UNIQUE(project_uuid,channel,runtime,sha,operation)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS unresolved_release ON releases(project_uuid,channel)
+ WHERE state IN ('submitting','uncertain');
+CREATE TABLE IF NOT EXISTS credentials(project TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL,
+ updated REAL NOT NULL, PRIMARY KEY(project,name));
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+
+@contextlib.contextmanager
+def database():
+    ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(ROOT / "jobs.sqlite", os.O_CREAT | os.O_RDONLY, 0o600)
+    os.close(fd)
+    with contextlib.closing(sqlite3.connect(ROOT / "jobs.sqlite", timeout=15)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='jobs'").fetchone():
+                    db.execute("ALTER TABLE jobs RENAME TO legacy_jobs")
+                for statement in SCHEMA.split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                migrate_desktop(db)
+                db.execute("PRAGMA user_version=1")
+            db.commit()
+        with db:
+            yield db
+
+def migrate_desktop(db):
+    try:
+        projects = json.loads((ROOT / "projects.json").read_text())
+    except (OSError, ValueError):
+        return
+    if not isinstance(projects, list):
+        return
+    for old in projects:
+        try:
+            path = pathlib.Path(old["path"]).resolve()
+            if not path.is_dir():
+                continue
+            project = normalize({
+                "name": old["name"], "repo": str(path), "branch": old["branch"],
+                "commands": {"unit": old["test"], "build": old["build"]},
+            })
+            # The local checkout is a fallback until origin is independently confirmed.
+            origin = path / ".git/config"
+            if origin.is_file():
+                config = configparser.ConfigParser(interpolation=None)
+                config.read(origin)
+                remote = config.get('remote "origin"', "url", fallback="")
+                if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+(?:\.git)?", remote):
+                    project["repo"] = remote
+            project["legacy_path"] = str(path)
+            db.execute("INSERT INTO projects(id,config) VALUES(?,?)", (project["id"], encode(project)))
+        except (ValueError, KeyError, TypeError, OSError, configparser.Error):
+            continue
+
+def setting(db, key, default=None):
+    row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return json.loads(row["value"]) if row else default
+
+def put_setting(db, key, value):
+    db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+               (key, encode(value)))
+
+def project_row(db, project_id):
+    row = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+    if row is None:
+        raise ValueError("Project not found")
+    return {**json.loads(row["config"]), "remote_sha": row["remote_sha"], "poll_error": row["poll_error"]}
+
+def contained(base, relative):
+    path = (base / relative).resolve()
+    if not path.is_relative_to(base.resolve()):
+        raise ValueError("Configured path escapes its project directory")
+    return path
+
+def relative_path(value):
+    path = pathlib.PurePosixPath(value)
+    if not value or path.is_absolute() or ".." in path.parts or ".git" in path.parts:
+        raise ValueError("Use a project-relative path")
+    return str(path)
+
+def integer(value, low, high, label):
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"{label} must be between {low} and {high}")
+    return value
+
+def digest(value, length):
+    result = value.replace(":", "").lower()
+    if not re.fullmatch(f"[a-f0-9]{{{length}}}", result):
+        raise ValueError(f"Expected a {length}-digit certificate fingerprint")
+    return result
+
+def normalize(data, project_id=None):
+    repo = data["repo"].strip()
+    if not (re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+(?:\.git)?", repo)
+            or (pathlib.Path(repo).is_absolute() and pathlib.Path(repo).is_dir())):
+        raise ValueError("Use a GitHub HTTPS repository URL or an absolute local Git repository")
+    branch = data.get("branch", "main").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,199}", branch) or ".." in branch or "@{" in branch:
+        raise ValueError("Invalid branch")
+    name = data["name"].strip()
+    if not name or len(name) > 120:
+        raise ValueError("Enter a project name up to 120 characters")
+    adapter = data.get("adapter", "custom")
+    if adapter not in ADAPTERS:
+        raise ValueError("Unknown build adapter")
+    env = data.get("env", {})
+    if not isinstance(env, dict):
+        raise ValueError("Environment variables must be a JSON object")
+    for key, value in env.items():
+        if (not ENV.fullmatch(key) or key.startswith(("LD_", "DYLD_", "GIT_CONFIG_", "ADM_"))
+                or key in {"GIT_DIR", "GIT_WORK_TREE", "GIT_SSH_COMMAND", "NODE_OPTIONS", "PYTHONPATH", "PYTHONHOME"}
+                or SECRET_KEY.search(key) or not isinstance(value, str) or "\0" in value):
+            raise ValueError("Use Credentials for sensitive environment variables")
+        if re.search(r"(?i)(gh[pousr]_|github_pat_|sb_secret_|sk_(live|test)_|://[^/\s]+:[^/\s]+@)", value):
+            raise ValueError("Use Credentials for sensitive environment variables")
+    commands = {}
+    for key in COMMANDS:
+        argv = data.get("commands", {}).get(key, [])
+        if not isinstance(argv, list) or not all(isinstance(arg, str) and arg.strip() and "\0" not in arg for arg in argv):
+            raise ValueError(f"{key} must be an array of command arguments")
+        if any(re.search(r"(?i)(gh[pousr]_|github_pat_|sb_secret_|://[^/\s]+:[^/\s]+@|(?:password|token|secret)=)", arg)
+               for arg in argv):
+            raise ValueError("Supply secrets through Credentials, outside command arguments")
+        commands[key] = argv
+    artifacts = [relative_path(value) for value in data.get("artifacts", [])]
+    if "." in artifacts or len(set(artifacts)) != len(artifacts):
+        raise ValueError("Artifact paths must be distinct files or directories beneath the repository")
+    auto = data.get("auto", False) is True
+    android = data.get("android", {})
+    package = android.get("package", "").strip()
+    if package and not re.fullmatch(r"[A-Za-z][\w]*(?:\.[A-Za-z][\w]*)+", package, re.ASCII):
+        raise ValueError("Invalid Android package identifier")
+    android = {
+        "package": package,
+        "sha1": digest(android["sha1"], 40) if android.get("sha1") else "",
+        "sha256": digest(android["sha256"], 64) if android.get("sha256") else "",
+        "version_floor": integer(android.get("version_floor", 0), 0, 2100000000, "Version code floor"),
+        **{key: android.get(key, "").strip() for key in ("keystore", "alias", "bundletool", "avd", "serial")},
+        "maestro": relative_path(android["maestro"]) if android.get("maestro") else "",
+    }
+    if any(android[key] and not pathlib.Path(android[key]).is_absolute() for key in ("keystore", "bundletool")):
+        raise ValueError("Keystore and bundletool paths must be absolute")
+    if any(android[key] and not NAME.fullmatch(android[key]) for key in ("avd", "serial")):
+        raise ValueError("Invalid emulator name or ADB serial")
+    release = data.get("ota", {})
+    ota = {key: release.get(key, "").strip() for key in ("project", "channel", "environment", "profile")}
+    if ota["project"]:
+        ota["project"] = str(uuid.UUID(ota["project"]))
+    if any(ota[key] and not NAME.fullmatch(ota[key]) for key in ("channel", "environment", "profile")):
+        raise ValueError("Invalid Expo channel, environment or profile")
+    ota["rollout"] = integer(release.get("rollout", 100), 1, 100, "Rollout percentage")
+    ota["auto"] = release.get("auto", False) is True
+    if ota["auto"] and not (adapter == "expo" and all(ota[key] for key in ("project", "channel", "environment", "profile"))):
+        raise ValueError("Automatic OTA requires an Expo project, profile, environment and channel")
+    distribution = data.get("distribution", "local")
+    if distribution not in ("local", "github-release"):
+        raise ValueError("Invalid artifact distribution target")
+    return {
+        "id": project_id or uuid.uuid4().hex, "name": name, "repo": repo, "branch": branch,
+        "adapter": adapter, "directory": relative_path(data.get("directory", ".")),
+        "auto": auto, "poll_seconds": integer(data.get("poll_seconds", 60), 15, 86400, "Poll interval"),
+        "timeout": integer(data.get("timeout", 3600), 5, 21600, "Job timeout"),
+        "retries": integer(data.get("retries", 1), 0, 5, "Automatic retry count"),
+        "commands": commands, "env": env, "artifacts": artifacts, "android": android, "ota": ota,
+        "distribution": distribution, "cache_prepare": data.get("cache_prepare", False) is True,
+    }
+
+def save_project(db, data):
+    previous = project_row(db, data["id"]) if data.get("id") else None
+    project = normalize(data, previous["id"] if previous else None)
+    if previous and previous.get("legacy_path"):
+        project["legacy_path"] = previous["legacy_path"]
+    db.execute("""INSERT INTO projects(id,config) VALUES(?,?)
+                  ON CONFLICT(id) DO UPDATE SET config=excluded.config,next_poll=0,poll_error=NULL,remote_sha=NULL""",
+               (project["id"], encode(project)))
+    return project
+
+def queue(db, project, kind, request=None):
+    request = request or {}
+    sha = request.get("sha")
+    if sha is not None and not SHA.fullmatch(sha):
+        raise ValueError("Use the full Git commit SHA")
+    now = time.time()
+    return db.execute(
+        "INSERT INTO jobs(project,kind,sha,snapshot,request,queued,available) VALUES(?,?,?,?,?,?,?)",
+        (project["id"], kind, sha, encode(project), encode(request), now, now),
+    ).lastrowid
+
+def digest_file(path):
+    import hashlib
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()

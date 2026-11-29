@@ -1,60 +1,198 @@
-use serde::{Deserialize, Serialize};
-use std::{path::{Path,PathBuf},process::Command,fs,sync::Mutex};
-use tauri::{Manager,State};
-#[derive(Clone,Serialize,Deserialize)]
-struct Project { name:String, path:String, branch:String, test:Vec<String>, build:Vec<String>, auto:bool, last:Option<String> }
-#[derive(Serialize)]
-struct Receipt { sha:String, status:String, log:String }
-#[derive(Default)]
-struct Gate(Mutex<()>);
-fn store(app:&tauri::AppHandle)->Result<PathBuf,String>{
- let p=app.path().app_data_dir().map_err(|e|e.to_string())?; fs::create_dir_all(&p).map_err(|e|e.to_string())?; Ok(p.join("projects.json"))
+use serde_json::{json, Value};
+use std::{
+    env,
+    io::Write,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
+use tauri::{menu::MenuBuilder, tray::TrayIconBuilder, AppHandle, Manager, WindowEvent};
+
+const PYTHON_ERROR: &str =
+    "Install Python 3.11 or later (for example brew install python@3.12), then restart ADM.";
+
+fn python() -> Result<PathBuf, String> {
+    let mut candidates = env::var_os("ADM_PYTHON")
+        .map(PathBuf::from)
+        .into_iter()
+        .collect::<Vec<_>>();
+    for directory in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+        for name in [
+            "python3",
+            "python3.14",
+            "python3.13",
+            "python3.12",
+            "python3.11",
+        ] {
+            candidates.push(PathBuf::from(directory).join(name));
+        }
+    }
+    if let Some(path) = env::var_os("PATH") {
+        candidates.extend(env::split_paths(&path).map(|directory| directory.join("python3")));
+    }
+    candidates
+        .into_iter()
+        .filter(|path| path.is_absolute() && path.is_file())
+        .find(|path| {
+            Command::new(path)
+                .args([
+                    "-I",
+                    "-c",
+                    "import sys; sys.exit(sys.version_info < (3, 11))",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+        .ok_or_else(|| PYTHON_ERROR.into())
 }
+
+fn worker(app: &AppHandle) -> Result<PathBuf, String> {
+    let bundled = app
+        .path()
+        .resource_dir()
+        .map_err(|error| error.to_string())?
+        .join("worker/adm_worker.py");
+    if bundled.is_file() {
+        return Ok(bundled);
+    }
+    #[cfg(debug_assertions)]
+    {
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../worker/adm_worker.py");
+        if source.is_file() {
+            return Ok(source);
+        }
+    }
+    Err("ADM's worker files are missing. Reinstall the complete application bundle.".into())
+}
+
+fn call(app: &AppHandle, action: &str, data: Value) -> Result<Value, String> {
+    let mut command = Command::new(python()?);
+    command
+        .arg(worker(app)?)
+        .arg("call")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env_remove("PYTHONPATH")
+        .env_remove("PYTHONHOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
+    command.env("ADM_DATA_DIR", data_dir);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Could not start ADM worker: {error}"))?;
+    let input = json!({ "action": action, "data": data });
+    let write_result = child
+        .stdin
+        .take()
+        .ok_or("Worker input unavailable")?
+        .write_all(input.to_string().as_bytes());
+    let output = child
+        .wait_with_output()
+        .map_err(|error| error.to_string())?;
+    write_result.map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err("Worker exited unexpectedly. Check Python and access to the application data directory.".into());
+    }
+    let response: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "Worker did not return a valid response".to_string())?;
+    if let Some(error) = response.get("error").and_then(Value::as_str) {
+        return Err(error.to_owned());
+    }
+    response
+        .get("ok")
+        .cloned()
+        .ok_or_else(|| "Worker response was empty".to_string())
+}
+
 #[tauri::command]
-fn load(app:tauri::AppHandle)->Result<Vec<Project>,String>{
- let p=store(&app)?; if !p.exists(){return Ok(vec![])} serde_json::from_slice(&fs::read(p).map_err(|e|e.to_string())?).map_err(|e|e.to_string())
+async fn adm(app: AppHandle, action: String, data: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if action == "reveal" {
+            let path = call(&app, "artifact_path", data)?;
+            let path = path.as_str().ok_or("Artifact file unavailable")?;
+            #[cfg(target_os = "macos")]
+            if Command::new("/usr/bin/open")
+                .args(["-R", path])
+                .status()
+                .map_err(|error| error.to_string())?
+                .success()
+            {
+                return Ok(json!(true));
+            }
+            return Err(format!("Open this artifact from your file manager: {path}"));
+        }
+        call(&app, &action, data)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
-#[tauri::command]
-fn save(app:tauri::AppHandle,projects:Vec<Project>)->Result<(),String>{
- let p=store(&app)?; let tmp=p.with_extension("tmp"); fs::write(&tmp,serde_json::to_vec_pretty(&projects).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?; fs::rename(tmp,p).map_err(|e|e.to_string())
+
+fn show_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
 }
-fn run(dir:&Path,args:&[String],log:&mut String)->Result<String,String>{
- let (program,rest)=args.split_first().ok_or("Empty command")?;
- let out=Command::new(program).args(rest).current_dir(dir).output().map_err(|e|e.to_string())?;
- let stdout=String::from_utf8_lossy(&out.stdout).into_owned();
- log.push_str(&format!("\n[{}] exit {}\n{}\n{}",program,out.status,stdout,String::from_utf8_lossy(&out.stderr)));
- if !out.status.success(){return Err(format!("{} failed",program))} Ok(stdout.trim().to_owned())
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let menu = MenuBuilder::new(app)
+                .text("show", "Open AppDateManager")
+                .separator()
+                .text("pause", "Pause queue")
+                .text("resume", "Resume queue")
+                .separator()
+                .text("quit", "Quit AppDateManager")
+                .build()?;
+            let mut tray = TrayIconBuilder::new().menu(&menu).tooltip("AppDateManager");
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            #[cfg(target_os = "macos")]
+            {
+                tray = tray.title("ADM");
+            }
+            tray.on_menu_event(|app, event| match event.id().as_ref() {
+                "show" => show_window(app),
+                "quit" => app.exit(0),
+                "pause" | "resume" => {
+                    let app = app.clone();
+                    let paused = event.id().as_ref() == "pause";
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if call(&app, "settings", json!({ "paused": paused })).is_ok() && !paused {
+                            let _ = call(&app, "wake", json!({}));
+                        }
+                    });
+                }
+                _ => {}
+            })
+            .build(app)?;
+            let app = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = call(&app, "wake", json!({}));
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![adm])
+        .build(tauri::generate_context!())
+        .expect("Unable to initialize AppDateManager")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                show_window(_app);
+            }
+        });
 }
-fn git(dir:&Path,args:&[&str],log:&mut String)->Result<String,String>{let a=std::iter::once("git".to_owned()).chain(args.iter().map(|s|s.to_string())).collect::<Vec<_>>();run(dir,&a,log)}
-fn execute(p:Project,force:bool)->Receipt{
- let mut log=String::new(); let mut sha=String::new();
- let result=(||->Result<String,String>{
- let dir=Path::new(&p.path); if !dir.is_absolute()||!dir.is_dir(){return Err("Use an absolute existing checkout path".into())}
- if p.branch.is_empty()||p.branch.starts_with('-'){return Err("Invalid branch".into())}
- git(dir,&["check-ref-format","--branch",&p.branch],&mut log)?;
- if !git(dir,&["status","--porcelain"],&mut log)?.is_empty(){return Err("Checkout is dirty".into())}
- let refspec=format!("refs/heads/{}",p.branch);
- git(dir,&["fetch","--no-tags","origin",&refspec],&mut log)?;
- sha=git(dir,&["rev-parse","FETCH_HEAD"],&mut log)?;
- if !force && p.last.as_deref()==Some(sha.as_str()){return Ok("unchanged".into())}
- git(dir,&["checkout","--detach",&sha],&mut log)?;
- if p.test.is_empty()||p.build.is_empty(){return Err("Validation and build commands are required".into())}
- run(dir,&p.test,&mut log)?;
- run(dir,&p.build,&mut log)?;
- Ok("success".into())
- })();
- let status=match result{Ok(s)=>s,Err(e)=>{log.push_str(&format!("\nERROR: {e}")); "failed".into()}};
- Receipt{sha,status,log}
-}
-#[tauri::command]
-async fn build(app:tauri::AppHandle,project:Project,force:bool)->Result<Receipt,String>{
- tauri::async_runtime::spawn_blocking(move||{
- let gate=app.state::<Gate>(); let _lock=gate.0.try_lock().map_err(|_|"Another build is running")?;
- let receipt=execute(project,force); let dir=app.path().app_data_dir().map_err(|e|e.to_string())?.join("logs");
- fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
- let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
- fs::write(dir.join(format!("{stamp}.log")),&receipt.log).map_err(|e|e.to_string())?;
- Ok(receipt)
- }).await.map_err(|e|e.to_string())?
-}
-fn main(){tauri::Builder::default().manage(Gate::default()).invoke_handler(tauri::generate_handler![load,save,build]).run(tauri::generate_context!()).expect("ADM failed");}

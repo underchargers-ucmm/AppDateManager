@@ -1,14 +1,52 @@
-# AppDateManager (ADM)
-Local-first multi-project build manager for macOS. No EAS Build or GitHub Actions required.
+# AppDateManager
 
-## Run
-Install Xcode command line tools, Rust, Node.js, Git, and Android SDK/JDK as required by your project. Run npm install, then npm run tauri dev. To package locally run npm run tauri build -- --bundles app.
+ADM runs local build, validation, and release pipelines for multiple projects. A Tauri v2 desktop app and an optional stdio MCP server use one Python worker and one SQLite database on the Mac. Android compilation uses Gradle on the Mac. Expo Update can upload a compatible bundle through the existing Expo project within its plan allowance.
 
-## Configure
-Clone a trusted project separately, configure its absolute checkout path in ADM, and specify a branch. The checkout must be clean. ADM fetches and checks out the exact remote commit (detached HEAD). Never use a checkout containing unpublished work. Commands run with your local permissions; only configure trusted repositories. Configure existing signing through the project's Gradle configuration outside Git, and authenticate EAS CLI locally. Never enter secrets in command arguments.
+## Install on macOS
 
-The dashboard runs a validation command before the configured build. Auto polling is opt-in and only operates while ADM is open. Builds are serialized. A successful commit is recorded per project. Manual runs can retry. Logs are local and may contain sensitive command output.
+Requires macOS 12 or later, Xcode Command Line Tools, Homebrew, Rust, Node, and Python 3.11 or later. Install Homebrew from [brew.sh](https://brew.sh) first if needed. Run each line from Terminal. Complete the Xcode Command Line Tools prompt before proceeding.
 
-OTA publishing is deliberately manual in this MVP: verify the installed runtime version and channel independently before publishing. The app does not yet verify certificate identity or runtime compatibility. A native change requires a new APK; never override the runtime fingerprint to force compatibility. See docs/RELEASE.md.
+```sh
+xcode-select --install
+brew install git node python@3.12
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+. "$HOME/.cargo/env"
+git clone https://github.com/underchargers-ucmm/AppDateManager.git
+cd AppDateManager
+npm ci
+npm run tauri build -- --bundles app,dmg
+ditto src-tauri/target/release/bundle/macos/AppDateManager.app /Applications/AppDateManager.app
+open /Applications/AppDateManager.app
+```
 
-This is a source MVP, not a tested macOS installer. SQLite, Keychain integration, background launchd, automatic OTA classification and MCP remain future work.
+Use `npm run tauri dev` for development. The installer is written under `src-tauri/target/release/bundle/dmg/`. On a Mac with both Rust targets installed, `npm run tauri build -- --target universal-apple-darwin --bundles app,dmg` creates bundles under `src-tauri/target/universal-apple-darwin/release/bundle/` for Apple Silicon and Intel.
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+```
+
+A paid Apple Developer account is unnecessary for this local build. The app is not Developer ID notarized. If Gatekeeper blocks it, use the per-app **Open Anyway** action under **System Settings → Privacy & Security** after verifying your local build. GUI launches use the conventional Homebrew binary locations. For a different Node/JDK/SDK installation, configure its path in Project → Pipeline or launch the development app from an environment with the correct paths.
+
+## First run
+
+1. Open **Environment** and run diagnostics. For Android, install Android Studio, the project-required JDK and SDK platform/build-tools, platform-tools, and Android SDK command-line tools. Add Android Emulator and an AVD for Maestro. Install Maestro separately and ensure it is on the worker's PATH.
+2. Use **Add project** or import a disabled example from **Settings**. Select the adapter, branch, application folder, and pipeline. Commands use one argument per line and run in the application folder. Artifact paths are relative to the repository root.
+3. Set up **Credentials** and Android signing pins before building a signed release. Configure at least one required test command. Fetch the branch and run tests/build from **Projects**. Use **Build Queue**, **Live Logs**, **Build History**, and **Artifacts** to check the result.
+4. Enable watch mode after a manual build passes. Use **Settings → Start worker at login** for launchd. The worker continues after the window closes. The menu bar can reopen the window or pause and resume the queue.
+
+Use only trusted repositories and build/test commands. ADM executes them locally with your account's permissions and puts each checkout in its own working directory. The original checkout is kept intact. Keep keystores and private project inputs outside Git. See [release setup](docs/RELEASE.md) for Android, Expo OTA, and TSKR.
+
+### Adapter coverage
+
+| Adapter | Local entry point | Configuration |
+| --- | --- | --- |
+| Expo, React Native, native Android | Android Gradle wrapper, APK and AAB | Signed output verification. Expo can generate an Android tree for CNG projects. |
+| Flutter | `flutter build apk` or `flutter build appbundle` | Configure existing Flutter/Gradle signing. Pin the package and certificates. |
+| React, Vite, Next.js | `npm run build` | Select the output directory and required tests. |
+| Rust, Tauri | `cargo build --release` | Use a custom command for Tauri bundle packaging. |
+| Electron | `npm run dist` | Configure the packaging command and output paths. |
+| Native iOS, custom | Operator-configured command and output paths | Configure Xcode workspace and signing locally for iOS. Artifact signing checks, device installation, and OTA for iOS have no built-in adapter. |
+
+Workspaces retain ignored build caches such as `node_modules` and Gradle output. npm preparation can skip a completed `npm ci` when supported lockfiles and tool metadata match. Local `file:` dependencies use normal npm installation. The Gradle wrapper and Gradle home provide native dependency and compilation caching.
+
+Details for background migration, local CLI controls, and MCP are in [worker/README.md](worker/README.md).

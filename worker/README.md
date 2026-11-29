@@ -1,5 +1,36 @@
-# Experimental release worker
-Run separately from desktop MVP; do not enable both schedulers for the same checkout. Python 3.10+, Git, configured Android tools and project dependencies required. Copy example config outside Git, fill values and enable only after verifying the trusted checkout. Run python3 worker/adm_worker.py --config /absolute/projects.json --once.
-For launchd copy the example to ~/Library/LaunchAgents/com.underchargers.adm.worker.plist, replace absolute paths and PATH with actual tool paths, then use launchctl bootstrap gui/$(id -u) with the plist. The Mac must be awake. Configure Gradle signing externally using existing credentials. Keychain Access can create a generic password service AppDateManager with account matching expo_token_account. Never commit tokens.
-OTA defaults off. Baseline must be independently captured from the exact installed signed binary and its source/build inputs, including Expo identity, fingerprint runtime policy and channel. Do not fabricate it from current HEAD. Check EAS channel mapping and embedded runtime before enabling. The fingerprint CLI command and JSON shape must be validated for the project's Expo SDK. A mismatch falls back to native build, never forces OTA. Failed or interrupted publish is uncertain and blocks automatic retry until manually reconciled. APK copy is local, not automatic distribution. No automatic rollback yet.
-SQLite records worker jobs, but desktop UI does not yet read this database. MCP is read-only status; install requirements in a venv and register the script as a stdio server. No remote network listener. No automatic emulator orchestration; configure tests explicitly. This source has not been executed on macOS.
+# Local worker and MCP
+
+The desktop invokes the same worker control API used by the local stdio MCP server. This API writes jobs and reads status. Only the worker does builds and publishing. The worker owns an exclusive lock and SQLite stores job state, configuration, logs, artifacts, and receipts. The macOS data directory is `~/Library/Application Support/com.underchargers.appdatemanager`.
+
+The old desktop's `projects.json` is imported with automation disabled into the new database. Old experimental worker receipts are retained in the SQLite `legacy_jobs` table. Stop an experimental worker started manually. If you installed its old launch agent, unload it before starting the desktop worker.
+
+```sh
+launchctl bootout "gui/$(id -u)/com.underchargers.adm.worker"
+```
+
+Use a stable installation location such as `/Applications/AppDateManager.app` before enabling the new login agent. Use **Settings** to pause, resume, restart, or enable/disable login startup. Pause holds pending work and the active job can finish. A shutdown during an Expo publish produces an uncertain receipt. Reconcile it before another update. Use the in-app menu bar icon to reopen the window.
+
+For source development, the control protocol reads one JSON request from stdin and replies on stdout. The worker CLI uses the same SQLite path on macOS.
+
+```sh
+printf '%s\n' '{"action":"overview"}' | python3 worker/adm_worker.py call
+python3 worker/adm_worker.py worker
+```
+
+## MCP
+
+Use Python 3.11+ and a virtual environment. Point the MCP client to the absolute paths of the environment's Python and `worker/mcp_server.py`. In an installed app, the script is under `/Applications/AppDateManager.app/Contents/Resources/worker/`.
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r worker/requirements-mcp.txt
+.venv/bin/python worker/mcp_server.py
+```
+
+Default tools read local project metadata, queue state, redacted logs, and receipts. `detect_changes` compares the last fetched commit to the last accepted build or update. Grant writes per tool and per project to a trusted MCP client.
+
+```sh
+.venv/bin/python worker/mcp_server.py --project PROJECT_ID --allow fetch_repository --allow run_tests --allow start_build --allow cancel_build
+```
+
+`publish_ota` and `rollback_release` require their own grants and an approval for the exact SHA and channel. The server exposes stdio only. It has no shell or credential access tools.

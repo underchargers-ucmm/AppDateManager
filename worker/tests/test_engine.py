@@ -1,0 +1,198 @@
+"""Exercise ADM against actual Git repositories and subprocesses in an isolated data directory."""
+import json
+import os
+import pathlib
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import zipfile
+
+WORKER = pathlib.Path(__file__).resolve().parents[1] / "adm_worker.py"
+sys.path.insert(0, str(WORKER.parent))
+import adm_android
+import adm_expo
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        self.local = tempfile.TemporaryDirectory(prefix="adm-tests-")
+        self.addCleanup(self.local.cleanup)
+        self.repo = pathlib.Path(self.local.name) / "origin"
+        self.repo.mkdir()
+        self.data = pathlib.Path(self.local.name) / "state"
+        self.env = {**os.environ, "ADM_DATA_DIR": str(self.data), "GIT_AUTHOR_NAME": "ADM fixture",
+                    "GIT_COMMITTER_NAME": "ADM fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+                    "GIT_COMMITTER_EMAIL": "fixture@example.invalid"}
+        self.git("init", "-q", "-b", "main")
+        self.sha = self.commit("one")
+        self.processes = []
+        self.addCleanup(self.stop_workers)
+
+    def stop_workers(self):
+        for process in self.processes:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], env=self.env, cwd=self.repo, text=True).strip()
+
+    def commit(self, value):
+        (self.repo / "app.py").write_text(f"print({value!r})\n")
+        self.git("add", "app.py")
+        self.git("commit", "-qm", value)
+        return self.git("rev-parse", "HEAD")
+
+    def call(self, action, **data):
+        result = subprocess.run([sys.executable, str(WORKER), "call"], env=self.env, text=True, check=True,
+                                input=json.dumps({"action": action, "data": data}), capture_output=True, timeout=15)
+        payload = json.loads(result.stdout)
+        if "error" in payload:
+            raise ValueError(payload["error"])
+        return payload["ok"]
+
+    def save(self, **settings):
+        template = {
+            "name": "Fixture", "repo": str(self.repo), "branch": "main", "retries": 0,
+            "commands": {
+                "unit": [sys.executable, "-m", "py_compile", "app.py"],
+                "build": [sys.executable, "-c",
+                          "import pathlib,py_compile; pathlib.Path('dist').mkdir();"
+                          "py_compile.compile('app.py','dist/app.pyc',doraise=True)"],
+            },
+            "artifacts": ["dist"],
+        }
+        return self.call("save", project={**template, **settings})
+
+    def once(self):
+        subprocess.run([sys.executable, str(WORKER), "worker", "--once"], env=self.env, check=True, timeout=20)
+
+    def start_worker(self):
+        process = subprocess.Popen([sys.executable, str(WORKER), "worker"], env=self.env)
+        self.processes.append(process)
+        return process
+
+    def get_job(self, number):
+        return next(job for job in self.call("overview")["jobs"] if job["id"] == number)
+
+    def enqueue(self, project, kind="build", **request):
+        if not self.call("overview")["worker"]:
+            self.start_worker()
+            self.wait_for(lambda: self.call("overview")["worker"])
+        return self.call("queue", project=project["id"], kind=kind, **request)
+
+    def wait_for(self, predicate, timeout=15):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if item := predicate():
+                return item
+            time.sleep(.12)
+        self.fail("Worker did not reach the expected state")
+
+    def test_exact_commit_and_artifact(self):
+        second = self.commit("two")
+        project = self.save()
+        self.assertNotEqual(second, self.sha)
+        job = self.enqueue(project, sha=self.sha)
+        status = self.wait_for(lambda: (j := self.get_job(job))["state"] == "success" and j)
+        self.assertEqual(status["sha"], self.sha)
+        artifact, = self.call("overview")["artifacts"]
+        path = self.call("artifact_path", id=artifact["id"])
+        with zipfile.ZipFile(path) as archive:
+            self.assertEqual(archive.namelist(), ["app.pyc"])
+            archive.extract("app.pyc", self.local.name)
+        output = subprocess.check_output([sys.executable, pathlib.Path(self.local.name) / "app.pyc"], text=True)
+        self.assertEqual(output, "one\n")
+        self.assertEqual(self.git("rev-parse", "HEAD"), second)
+        with self.assertRaisesRegex(ValueError, "approval"):
+            self.enqueue(project, kind="publish", sha=self.sha)
+        with self.assertRaisesRegex(ValueError, "Credentials"):
+            self.save(env={"EXPO_TOKEN": "a value"})
+
+    def test_automatic_commit_deduplication(self):
+        project = self.save(auto=True)
+        self.once()
+        self.once()
+        with sqlite3.connect(self.data / "jobs.sqlite") as db:
+            db.execute("UPDATE projects SET next_poll=0 WHERE id=?", (project["id"],))
+        self.once()
+        results = self.call("overview")
+        self.assertEqual([job["state"] for job in results["jobs"]], ["skipped", "success"])
+        self.assertEqual(len(results["artifacts"]), 1)
+
+    def test_worker_lock_and_running_cancellation(self):
+        project = self.save(commands={"unit": [sys.executable, "-u", "-c", "import time; print('started'); time.sleep(90)"]})
+        worker = self.start_worker()
+        self.wait_for(lambda: self.call("overview")["worker"])
+        self.once()
+        job = self.enqueue(project, kind="tests")
+        self.wait_for(lambda: any(line["message"] == "started" for line in self.call("logs", id=job)))
+        self.call("cancel", id=job)
+        self.wait_for(lambda: self.get_job(job)["state"] == "cancelled")
+        self.assertIsNone(worker.poll())
+
+    def test_retry_and_timeout(self):
+        project = self.save(timeout=5, retries=1, commands={
+            "unit": [sys.executable, "-c", "import time; time.sleep(90)"],
+        })
+        job = self.enqueue(project, kind="tests")
+        self.wait_for(lambda: (status := self.get_job(job))["state"] == "queued" and status["attempt"] == 1)
+        with sqlite3.connect(self.data / "jobs.sqlite") as db:
+            db.execute("UPDATE jobs SET available=0 WHERE id=?", (job,))
+        status = self.wait_for(lambda: (status := self.get_job(job))["state"] == "failed" and status, timeout=15)
+        self.assertEqual(status["attempt"], 2)
+        self.assertIn("timed out", status["detail"])
+
+    def test_crash_releases_lock_and_recovers(self):
+        marker = str(pathlib.Path(self.local.name) / "child.pid")
+        project = self.save(commands={"unit": [sys.executable, "-u", "-c", f"import os,time,pathlib; pathlib.Path({marker!r}).write_text(str(os.getpid())); time.sleep(90)"]})
+        worker = self.start_worker()
+        self.wait_for(lambda: self.call("overview")["worker"])
+        job = self.enqueue(project, kind="tests")
+        self.wait_for(lambda: pathlib.Path(marker).exists())
+        child = int(pathlib.Path(marker).read_text())
+        worker.send_signal(signal.SIGKILL)
+        worker.wait()
+        self.wait_for(lambda: not self.call("overview")["worker"])
+        self.once()
+        self.assertIn("interrupted", self.get_job(job)["detail"])
+        states = subprocess.run(["ps", "-o", "stat=", "-p", str(child)], capture_output=True, text=True)
+        self.assertTrue(not states.stdout.strip() or states.stdout.strip().startswith("Z"))
+
+    def test_failed_validation_never_accepts_output(self):
+        project = self.save(commands={"unit": [sys.executable, "-c", "raise SystemExit(2)"],
+                                     "build": [sys.executable, "-c", "raise SystemExit('should never run')"]})
+        job = self.enqueue(project, sha=self.sha)
+        status = self.wait_for(lambda: (item := self.get_job(job))["state"] == "failed" and item)
+        self.assertIn("unit validation failed", status["detail"])
+        self.assertEqual(self.call("overview")["artifacts"], [])
+        self.assertNotIn("Compile local artifact", [line["message"] for line in self.call("logs", id=job)])
+
+class ReleaseValidationTests(unittest.TestCase):
+    def test_certificate_pin_comparison(self):
+        sha1, sha256 = "a" * 40, "b" * 64
+        cert = {"sha1": sha1, "sha256": sha256}
+        output = f"Signer #1 certificate SHA-1 digest: {sha1}\nSigner #1 certificate SHA-256 digest: {sha256}\n"
+        adm_android.check_certs(adm_android.apk_certificates(output), cert)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            adm_android.check_certs(adm_android.apk_certificates(output), {**cert, "sha1": "c" * 40})
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            adm_android.apk_certificates(output + output.replace("#1", "#2"))
+
+    def test_expo_receipt_binds_target_and_marker(self):
+        group = "d4a7cb0e-d90a-4bfd-b51b-1aa0490698da"
+        entry = {"group": group, "platform": "android", "runtimeVersion": "runtime",
+                 "branch": "production", "message": "ADM marker"}
+        self.assertEqual(adm_expo.receipt_from([entry], "ADM marker", "runtime", "production"), group)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            adm_expo.receipt_from([{**entry, "platform": "ios"}], "ADM marker", "runtime", "production")
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,39 @@
+[
+  {
+    "name": "TSKR Android",
+    "repo": "https://github.com/underchargers-ucmm/tskr.git",
+    "branch": "main",
+    "adapter": "expo",
+    "directory": "mobile",
+    "auto": false,
+    "env": {
+      "TSKR_BUILD_TARGET": "production",
+      "EXPO_PUBLIC_TSKR_V2_STAGE": "shared-v2",
+      "EXPO_PUBLIC_TSKR_V2_HOSTED_LIFECYCLE": "true",
+      "EXPO_PUBLIC_TSKR_V2_SUPABASE_PROJECT_REF": "hosvncalahnhfmjyqgar",
+      "EXPO_PUBLIC_TSKR_V2_SUPABASE_URL": "https://hosvncalahnhfmjyqgar.supabase.co"
+    },
+    "commands": {
+      "prepare": ["npm", "--prefix", "..", "ci"],
+      "unit": ["npm", "--prefix", "..", "run", "validate"]
+    },
+    "ota": {
+      "project": "cc4b50cc-ec94-40dc-abcb-71251de4ffc1",
+      "channel": "production",
+      "environment": "production",
+      "profile": "production",
+      "auto": false
+    }
+  },
+  {
+    "name": "TSKR Admin",
+    "repo": "https://github.com/underchargers-ucmm/tskradmin.git",
+    "branch": "main",
+    "adapter": "web",
+    "directory": "react-admin",
+    "auto": false,
+    "cache_prepare": true,
+    "commands": {"prepare": ["npm", "ci"], "unit": ["npm", "run", "test:ticket"]},
+    "artifacts": ["react-admin/dist"]
+  }
+]

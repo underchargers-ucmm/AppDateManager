@@ -1,0 +1,25 @@
+# ADM session state
+
+Baseline `9a5e3816f5dfdc08ae40a47433ab96e5d7291fb8`. This document belongs to the implementation commit on `main`.
+
+## Implemented
+
+- Tauri v2 and React share the Python worker's SQLite state with a stdio MCP bridge. One file-locked worker owns fetch, test, build, and release execution. Project snapshots, exact Git SHAs, commit dedupe, cancellation, timeouts, retries, recovery, logs, and artifacts are durable. The worker uses isolated checkouts and reuses dependency caches.
+- Desktop includes a first-project flow, project editor, dashboard, queue, live logs, history, artifacts, OTA history and recovery, Credentials, diagnostics, and settings. Closing the window hides it. The menu and launch agent control the worker. macOS Keychain keeps secrets separate from configuration and the worker redacts logged values.
+- Android uses the local project Gradle wrapper or configured command. The APK/AAB gate verifies package and certificate identity and checks version-code monotonicity. Maestro can start an AVD, install an APK, run flows, and persist reports/screenshots. GitHub draft release upload is optional and requires explicit approval.
+- Expo Android OTA checks the actual APK pulled from the baseline device, matches its signed native fingerprint and release identity against the candidate, and verifies the live EAS channel mapping. The reviewed EAS CLI runtime guard can stop group creation on mismatch. Releases keep a unique marker and receipt, support staged rollout, prior-group rollback, and reconciliation. Automatic OTA starts disabled. Incompatible automatic updates route to an APK build.
+- TSKR Android and Admin templates use the existing repositories and configured mobile project identity. The Admin recipe uses `react-admin`. No TSKR credentials, backend, application configuration, or Expo release was changed.
+- macOS application and disk-image bundle configuration, icons, and dependencies are documented. Native iOS uses a configured command and has no dedicated device or signing verification engine. Other non-Android adapters use configured project tools.
+
+## Validation
+
+- `npm run build` passed TypeScript checking and Vite production bundling. The Chromium smoke used the built UI with the actual local worker via a test transport. It created a project, ran a local build, and opened its logs, history, artifact, and diagnostics.
+- `python3 -m unittest discover -s worker/tests -v` passed eight tests covering exact Git pinning, automatic commit dedupe, invalid release authorization, timeout and retry, cancellation, crash recovery, test short-circuit, and release identity parsing.
+- Stdio MCP smoke verified 13 tools, denied a write without the correct grant, and performed an actual branch fetch with a matching project grant.
+- `cargo fmt --check`, Python compilation, JavaScript guard syntax, and `git diff --check` passed. `cargo check` stopped in Linux dependencies because GLib/GObject development metadata was unavailable. Native application compilation remains unverified here.
+
+## Remaining
+
+- Build, launch, and package on macOS to validate the Tauri app, Keychain, launchd, tray, and installer. No `.app` or `.dmg` was generated on the Linux host.
+- Enter TSKR's verified production package, version code and existing signing identity. Configure private repository access and existing release inputs locally. Run a signed APK/AAB build, Maestro, and physical-device acceptance with the approved binary.
+- Live EAS publication, rollout, rollback, reconciliation, and GitHub draft distribution require separately authorized compatible credentials and targets. Those external mutations were left untouched in development. Android OTA currently requires Expo fingerprint policy, an ADB-read APK with an embedded fingerprint, EAS CLI `27.11.0`, a simple live channel mapping, and a standard unsigned Expo update manifest.
