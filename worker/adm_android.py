@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import shutil
+import struct
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -89,6 +90,143 @@ def check_keystore(runner, config, cwd):
     check_certs(java_certificates(output), config)
     runner.env.update(ADM_KEYSTORE=config["keystore"], ADM_KEY_ALIAS=config["alias"])
 
+def binary_apk_manifest(path):
+    """Read signed APK AXML directly when the SDK's text renderer emits invalid XML."""
+    with zipfile.ZipFile(path) as archive:
+        entries = [entry for entry in archive.infolist() if entry.filename == "AndroidManifest.xml"]
+        if len(entries) != 1 or entries[0].file_size > 8 * 1024 * 1024:
+            raise ValueError("APK must contain one bounded compiled manifest")
+        data = archive.read(entries[0])
+    def u16(offset):
+        return struct.unpack_from("<H", data, offset)[0]
+    def u32(offset):
+        return struct.unpack_from("<I", data, offset)[0]
+    def chunk(offset, limit):
+        kind, header, size = struct.unpack_from("<HHI", data, offset)
+        if header < 8 or size < header or offset + size > limit:
+            raise ValueError("Invalid compiled manifest chunk")
+        return kind, header, size
+    kind, header, size = chunk(0, len(data))
+    if kind != 3 or header != 8 or size != len(data):
+        raise ValueError("Expected an Android binary XML document")
+    strings = None
+    stack = []
+    root = None
+    def string(index):
+        if index == 0xffffffff:
+            return None
+        if strings is None or index >= len(strings):
+            raise ValueError("Invalid compiled manifest string index")
+        return strings[index]
+    def qualified(namespace, name):
+        ns, local = string(namespace), string(name)
+        if not local:
+            raise ValueError("Missing compiled manifest name")
+        return "{" + ns + "}" + local if ns else local
+    offset = header
+    while offset < size:
+        typ, h, n = chunk(offset, size)
+        end = offset + n
+        if typ == 1:
+            if strings is not None or h < 28:
+                raise ValueError("Invalid compiled manifest string pool")
+            count, styles, flags, start, style_start = struct.unpack_from("<IIIII", data, offset + 8)
+            if h + 4 * (count + styles) > start or start > n:
+                raise ValueError("Invalid compiled manifest string offsets")
+            pool_end = offset + (style_start or n)
+            if not offset + start <= pool_end <= end:
+                raise ValueError("Invalid compiled manifest string pool bounds")
+            def length(pos, utf8):
+                width = 1 if utf8 else 2
+                if pos + width > pool_end:
+                    raise ValueError("Truncated manifest string length")
+                value = data[pos] if utf8 else u16(pos)
+                pos += width
+                mask = 0x80 if utf8 else 0x8000
+                if value & mask:
+                    if pos + width > pool_end:
+                        raise ValueError("Truncated manifest string length")
+                    value = ((value & (mask - 1)) << (8 if utf8 else 16)) | (data[pos] if utf8 else u16(pos))
+                    pos += width
+                return value, pos
+            strings = []
+            for i in range(count):
+                pos = offset + start + u32(offset + h + i * 4)
+                utf8 = bool(flags & 0x100)
+                chars, pos = length(pos, utf8)
+                if utf8:
+                    count_bytes, pos = length(pos, True)
+                    encoding, terminator = "utf-8", b"\0"
+                else:
+                    count_bytes = chars * 2
+                    encoding, terminator = "utf-16-le", b"\0\0"
+                finish = pos + count_bytes
+                if finish + len(terminator) > pool_end or data[finish:finish + len(terminator)] != terminator:
+                    raise ValueError("Invalid compiled manifest string termination")
+                strings.append(data[pos:finish].decode(encoding))
+        elif typ == 0x0102:
+            if h != 16 or n < 36:
+                raise ValueError("Invalid compiled manifest start element")
+            ns, name, attr_start, attr_size, attr_count = struct.unpack_from("<IIHHH", data, offset + h)
+            first = offset + h + attr_start
+            if attr_start < 20 or attr_size < 20 or first + attr_count * attr_size > end:
+                raise ValueError("Invalid compiled manifest attributes")
+            node = ET.Element(qualified(ns, name))
+            for i in range(attr_count):
+                pos = first + i * attr_size
+                ans, aname, raw, value_size, reserved, value_type, value = struct.unpack_from("<IIIHBBI", data, pos)
+                if value_size != 8 or reserved != 0:
+                    raise ValueError("Invalid compiled manifest attribute value")
+                key = qualified(ans, aname)
+                if key in node.attrib:
+                    raise ValueError("Duplicate compiled manifest attribute")
+                if value_type == 3:
+                    decoded = string(value)
+                elif value_type == 0x12:
+                    decoded = "true" if value else "false"
+                elif value_type == 0x10:
+                    decoded = str(value)
+                elif value_type == 0x11:
+                    decoded = hex(value)
+                elif value_type == 1:
+                    decoded = "@0x%08x" % value
+                else:
+                    # Never use an untyped raw value for security-relevant attributes.
+                    decoded = "unsupported-type:0x%02x" % value_type
+                if decoded is None:
+                    raise ValueError("Missing compiled manifest attribute value")
+                node.set(key, decoded)
+            if stack:
+                stack[-1].append(node)
+            elif root is not None:
+                raise ValueError("Multiple compiled manifest roots")
+            else:
+                root = node
+            stack.append(node)
+        elif typ == 0x0103:
+            if h != 16 or n < 24 or not stack:
+                raise ValueError("Invalid compiled manifest end element")
+            if stack.pop().tag != qualified(u32(offset + h), u32(offset + h + 4)):
+                raise ValueError("Mismatched compiled manifest element")
+        elif typ not in (0x0180, 0x0100, 0x0101, 0x0104):
+            raise ValueError("Unsupported compiled manifest chunk")
+        offset = end
+    if stack or root is None or root.tag != "manifest":
+        raise ValueError("Incomplete compiled Android manifest")
+    return root
+
+def read_manifest(runner, cwd, path, command):
+    output = runner.text(cwd, command, "Read Android package identity", quiet=True)
+    try:
+        return ET.fromstring(output)
+    except ET.ParseError as error:
+        if path.suffix != ".apk":
+            raise ValueError(f"Invalid AAB manifest XML at {error.position}") from error
+        try:
+            return binary_apk_manifest(path)
+        except (ValueError, OSError, UnicodeError, struct.error, zipfile.BadZipFile) as fallback:
+            raise ValueError(f"APK manifest XML failed at {error.position}; compiled manifest validation failed: {fallback}") from fallback
+
 def inspect(runner, cwd, path, config):
     if path.suffix == ".apk":
         signer = [tool(runner.env, "apksigner"), "verify", "--print-certs", str(path)]
@@ -109,9 +247,12 @@ def inspect(runner, cwd, path, config):
     else:
         raise ValueError("Expected an APK or AAB")
     check_certs(values, config)
-    tree = ET.fromstring(runner.text(cwd, manifest, "Read Android package identity", quiet=True))
-    app = tree.find("application")
-    if app is None or app.get(ATTR + "debuggable") in ("true", "0xffffffff"):
+    tree = read_manifest(runner, cwd, path, manifest)
+    applications = tree.findall("application")
+    if tree.tag != "manifest" or len(applications) != 1:
+        raise ValueError("Expected exactly one Android manifest application")
+    app = applications[0]
+    if app.get(ATTR + "debuggable", "false") not in ("false", "0", "0x0"):
         raise ValueError("A signed release artifact is required")
     package = tree.get("package")
     if not config["package"] or package != config["package"]:
