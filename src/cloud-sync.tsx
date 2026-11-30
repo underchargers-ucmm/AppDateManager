@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react';
 import {adm,type Project} from './adm';
 
-type Status = {signed_in:boolean; enabled?:boolean; enabled_projects?:string[]; pending?:number; conflicts?:{operation:string;table:string;id:string;patch:unknown;current:unknown}[]; mirror_count?:number; last_sync?:number; automatic?:boolean; automatic_status?:{status:string;next_at:number}; automatic_leases?:{lease_id:string;resource:string;status:string;until:number;expires_at:number}[]};
+type Status = {signed_in:boolean; enabled?:boolean; enabled_projects?:string[]; pending?:number; conflicts?:{operation:string;table:string;id:string;patch:unknown;current:unknown}[]; mirror_count?:number; last_sync?:number; automatic?:boolean; coordination_required?:boolean; automatic_status?:{status:string;next_at:number}; automatic_leases?:{lease_id:string;resource:string;status:string;until:number;expires_at:number}[]};
 type FeatureReview={registry_revision:number;has_more:boolean;candidates:{cloud:{id:string;revision:number;name:string;contract:string;parent_id:string|null;protection:string};local:unknown}[]};
 export function CloudSync({projects}:{projects:Project[]}) {
   const [account,setAccount] = useState<Status>();
@@ -52,10 +52,13 @@ export function CloudSync({projects}:{projects:Project[]}) {
         <p>{status.enabled ? (status.pending??0)+' pending · '+(status.mirror_count??0)+' cached records' : 'No metadata is sent unless enabled and queued.'}</p>
         <button disabled={busy} onClick={()=>void run('cloud_enable',{project,enabled:!status.enabled,approved:true})}>{status.enabled?'Disable synchronization':'Enable sanitized metadata'}</button>
       </div></div>}
+      {status?.coordination_required && !status.enabled && <button disabled={busy} onClick={()=>{if(window.confirm('Disable local workspace lease requirement?'))void run('cloud_coordination',{project,enabled:false,approved:true});}}>Disable workspace coordination requirement</button>}
       {status?.enabled && <>
         <label className="toggle"><input type="checkbox" disabled={busy} checked={!!status.automatic}
           onChange={e=>{const enabled=e.target.checked;if(!enabled || window.confirm('Automatically send already queued, reviewed metadata and pull cloud updates while the local worker runs?'))void run('cloud_automatic',{project,enabled,approved:true});}}/>Automatic synchronization</label>
         {status.automatic_status && <p>Automatic sync: {status.automatic_status.status}</p>}
+        <label className="toggle"><input type="checkbox" disabled={busy || (!status.automatic&&!status.coordination_required)} checked={!!status.coordination_required}
+          onChange={e=>{const enabled=e.target.checked;if(window.confirm('Change local workspace lease requirement? Enabled projects require explicit active workspace:main leases for file edits and block terminal recipes.'))void run('cloud_coordination',{project,enabled,approved:true});}}/>Require workspace lease for managed writes</label>
         {status.automatic_leases?.map(l=><p key={l.lease_id}>Lease {l.resource}: {l.status} · authorized until {new Date(l.until*1000).toLocaleString()}</p>)}
         <div className="actions">
           <button disabled={busy} onClick={()=>void run('cloud_queue_project',{project,approved:true})}>Queue project and features</button>

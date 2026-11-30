@@ -220,7 +220,7 @@ def diff(project, path, context=3):
     return {"path": path, "base_sha": base, "sha256": current["sha256"], "diff": "".join(patch), "truncated": False}
 
 
-def write(project, path, content, expected, approved):
+def write(project, path, content, expected, approved, lease_id=None, fence=None):
     if approved is not True:
         raise ValueError("Approve the workspace file change")
     if not isinstance(content, str) or len(content) > MAX_BYTES:
@@ -234,7 +234,8 @@ def write(project, path, content, expected, approved):
     if not allow(rules, path):
         raise ValueError("The file is outside the approved file scope")
     from adm_regression import allow_write
-    with workspace_lock(root, project), allow_write(project, path), open_directory(root, parts[:-1]) as fd:
+    from adm_cloud import workspace_lease
+    with workspace_lock(root, project), workspace_lease(project,lease_id,fence), allow_write(project, path), open_directory(root, parts[:-1]) as fd:
         name = parts[-1]
         try:
             previous, info = file_bytes(fd, name)

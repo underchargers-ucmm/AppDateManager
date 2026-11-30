@@ -447,6 +447,64 @@ def lease(project, action, resource, session_id, lease_id, fence, ttl, approved,
         return result
 
 
+def coordination_enabled(db, project):
+    return store.setting(db,"cloud_require_workspace_lease:"+project,False) is True
+
+
+def set_coordination(project, enabled, approved):
+    if approved is not True or type(enabled) is not bool:
+        raise ValueError("Approve the local workspace coordination policy")
+    with serialized(), store.database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        store.project_row(db,project)
+        if enabled:
+            owner=active(db)
+            require_enabled(db,owner,project)
+            if project not in automation(db,owner)["projects"]:
+                raise ValueError("Enable automatic sync locally before requiring workspace leases")
+        if db.execute("SELECT 1 FROM jobs WHERE project=? AND kind='terminal' AND state='running'",(project,)).fetchone():
+            raise ValueError("Wait for the running terminal recipe")
+        store.put_setting(db,"cloud_require_workspace_lease:"+project,enabled)
+    return {"required":enabled}
+
+
+@contextlib.contextmanager
+def workspace_lease(project, lease_id, fence):
+    # Hold the same local mutex as release, renewal and policy changes during
+    # the bounded managed file write. No implicit selection of another agent's lease.
+    with serialized():
+        with store.database() as db:
+            required=coordination_enabled(db,project)
+        if not required:
+            yield
+            return
+        with store.database() as db:
+            owner=active(db)
+            local,data=require_enabled(db,owner,project)
+            pid,_=project_identity(local)
+            entry=automation(db,owner)["leases"].get(lease_id)
+            now=time.time()
+            if (not entry or type(fence) is not int or entry["fence"]!=fence or entry["project"]!=project
+                    or entry["cloud_project"]!=pid or entry["resource"]!="workspace:main"
+                    or entry["status"]!="active" or min(entry["expires_at"],entry["until"])<now+15):
+                raise ValueError("Acquire a current workspace:main lease with at least 15 seconds remaining and supply its exact UUID/fence")
+            session=known_record(data,"adm_sessions",entry["session_id"])
+            if not session or session.get("status")!="active" or session.get("archived_at"):
+                raise ValueError("Development session is not active")
+        result=request("/rest/v1/rpc/adm_resource_lease",{"p_action":"inspect","p_project":pid,
+                       "p_resource":"workspace:main"},token(owner))
+        if (result.get("status")!="held" or result.get("session_id")!=entry["session_id"]
+                or result.get("fence")!=fence or min(lease_expiry(result),entry["until"])<time.time()+15):
+            raise ValueError("Workspace lease is lost or too close to expiry")
+        yield
+
+
+def require_terminal_coordination_disabled(project):
+    with store.database() as db:
+        if coordination_enabled(db,project):
+            raise ValueError("Coordinated projects use bounded managed file writes; terminal recipes cannot guarantee lease confinement")
+
+
 def lease_expiry(result):
     try:
         return datetime.datetime.fromisoformat(result["expires_at"].replace("Z","+00:00")).timestamp()
@@ -718,13 +776,14 @@ def status(project=None):
     with store.database() as db:
         owner = store.setting(db, "cloud_owner", None)
         if not owner:
-            return {"signed_in": False, "enabled": False, "pending": 0}
+            return {"signed_in": False, "enabled": False, "pending": 0,
+                    "coordination_required":coordination_enabled(db,project) if project else False}
         data = state(db, owner)
         if project is None:
             return {"signed_in": True, "owner": owner, "enabled_projects": list(data["enabled"]), "last_sync": data["last_sync"]}
         local = store.project_row(db, project)
         if project not in data["enabled"]:
-            return {"signed_in": True, "enabled": False, "pending": 0}
+            return {"signed_in": True, "enabled": False, "pending": 0,"coordination_required":coordination_enabled(db,project)}
         pid, _ = project_identity(local)
         rows = []
         for k, row in data["mirror"].items():
@@ -740,6 +799,7 @@ def status(project=None):
                   for x in auto["leases"].values() if x["project"] == project]
         return {"signed_in": True, "enabled": True, "pending": len(entries),
                 "automatic": project in auto["projects"], "automatic_status": auto["projects"].get(project),
+                "coordination_required":coordination_enabled(db,project),
                 "automatic_leases": leases,
                 "conflicts": [x for x in entries if x["state"] == "conflict"], "last_sync": data["last_sync"],
                 "mirror_count": len(rows), "records": rows[-100:]}

@@ -950,6 +950,8 @@ def call(action, data):
         if action == "cloud_queue_session":
             return cloud.queue_session(data["project"], data["label"], data["status"], data.get("summary",""),
                                        data.get("next_steps",""), data.get("blockers",""), data.get("session_id"), data.get("approved"))
+        if action == "cloud_coordination":
+            return cloud.set_coordination(data["project"],data["enabled"],data.get("approved"))
         if action == "cloud_feature_candidates":
             return cloud.feature_candidates(data["project"])
         if action == "cloud_merge_feature":
@@ -1009,7 +1011,7 @@ def call(action, data):
                 return files.read(project, data["path"])
             if action == "workspace_diff":
                 return files.diff(project, data["path"], data.get("context", 3))
-            return files.write(project, data["path"], data["content"], data.get("expected_sha256"), data.get("approved"))
+            return files.write(project, data["path"], data["content"], data.get("expected_sha256"), data.get("approved"),data.get("lease_id"),data.get("fence"))
         except OSError:
             raise ValueError("The development path is missing, linked, or inaccessible.") from None
     if action == "terminal_inventory":

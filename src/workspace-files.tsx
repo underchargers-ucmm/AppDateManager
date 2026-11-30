@@ -16,6 +16,8 @@ export function WorkspaceFiles({project, prepare, edit}: {project: Project; prep
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [leaseId,setLeaseId] = useState('');
+  const [fence,setFence] = useState('');
   const {id, revision} = project;
   const run = async (operation: () => Promise<void>) => {
     setBusy(true); setError(''); setNotice('');
@@ -47,7 +49,8 @@ export function WorkspaceFiles({project, prepare, edit}: {project: Project; prep
   };
   const save = async () => {
     const receipt = await adm<{sha256: string}>('workspace_write', {project: id, path, content,
-      expected_sha256: file?.path === path ? file.sha256 : null, approved: true});
+      expected_sha256: file?.path === path ? file.sha256 : null, approved: true,
+      lease_id:leaseId.trim()||null,fence:fence.trim()?Number(fence):null});
     setFile({path, content, sha256: receipt.sha256});
     setPatch(undefined);
     setNotice('Saved ' + path);
@@ -84,6 +87,10 @@ export function WorkspaceFiles({project, prepare, edit}: {project: Project; prep
         <label className="wide">File path<input required value={path} onChange={event => setPath(event.target.value)}/></label>
         <label className="wide">Text content<textarea rows={12} spellCheck={false} value={content}
           onChange={event => setContent(event.target.value)}/></label>
+        <details className="wide"><summary>Coordinated workspace lease (when required)</summary>
+          <label>Lease UUID<input value={leaseId} onChange={e=>setLeaseId(e.target.value)}/></label>
+          <label>Fence<input type="number" min={1} step={1} value={fence} onChange={e=>setFence(e.target.value)}/></label>
+        </details>
         <div className="actions">
           <button type="button" disabled={busy} onClick={() => {
             setFile(undefined); setPath(folder ? folder + '/' : ''); setContent(''); setPatch(undefined);

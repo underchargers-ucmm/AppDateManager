@@ -323,11 +323,11 @@ def diff_project_file(project: str, path: str, context: int = 3) -> dict:
 
 @mcp.tool()
 def write_project_file(project: str, path: str, content: str, expected_sha256: str | None = None,
-                       approved: bool = False) -> dict:
-    """Create or replace an approved text file. Replacements require its current SHA-256."""
+                       approved: bool = False, lease_id: str | None = None, fence: int | None = None) -> dict:
+    """Create or replace an approved text file with its current SHA-256; coordinated workspaces require the exact active lease UUID and fence."""
     grant("write_project_file", project)
     return call("workspace_write", {"project": project, "path": path, "content": content,
-                                    "expected_sha256": expected_sha256, "approved": approved})
+                                    "expected_sha256": expected_sha256, "approved": approved,"lease_id":lease_id,"fence":fence})
 
 
 @mcp.tool()

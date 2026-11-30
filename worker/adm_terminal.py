@@ -218,6 +218,8 @@ def run(runner, project, job, options, git):
     with files.workspace_lock(root, project["id"]):
         from adm_regression import require_terminal_unlocked
         require_terminal_unlocked(project["id"])
+        from adm_cloud import require_terminal_coordination_disabled
+        require_terminal_coordination_disabled(project["id"])
         sha = git(runner, root, ["rev-parse", "HEAD"], "Identify development checkout")
         with database() as db:
             db.execute("UPDATE jobs SET sha=? WHERE id=?", (sha, job["id"]))
