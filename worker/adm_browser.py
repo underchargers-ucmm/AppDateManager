@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import sys
+import time
 import urllib.parse
 
 from adm_store import ROOT, database, project_row, setting, put_setting, digest_file
@@ -177,6 +178,92 @@ def isolated_env():
             "PIP_CONFIG_FILE": os.devnull, "PIP_DISABLE_PIP_VERSION_CHECK": "1"}
 
 
+PROVIDER_ORIGINS = {"google":"https://accounts.google.com", "apple":"https://appleid.apple.com"}
+
+
+def provider_request(db, project, data):
+    if data.get("approved") is not True:
+        raise ValueError("Locally approve the actual-provider test using a dedicated test account")
+    cfg=config(db,project["id"])
+    if not cfg.get("enabled"):
+        raise ValueError("Authorize the test application origin first")
+    provider=data.get("provider")
+    if not isinstance(provider,str) or provider not in PROVIDER_ORIGINS:
+        raise ValueError("Select Google or Apple")
+    for key in ("start_path","return_path"):
+        value=data.get(key)
+        if (not isinstance(value,str) or not value.startswith("/") or value.startswith("//")
+                or len(value)>500 or "\\" in value or any(ord(c)<32 for c in value)
+                or urllib.parse.urlsplit(value).query or urllib.parse.urlsplit(value).fragment):
+            raise ValueError("Use a plain application-relative path without query or fragment")
+    marker=data.get("marker")
+    if not isinstance(marker,str) or not 1<=len(marker)<=160 or PRIVATE_TEXT.search(marker) or any(ord(c)<32 for c in marker):
+        raise ValueError("Enter a short non-sensitive visible signed-in marker")
+    return {"configuration":cfg,"provider_acceptance":{"provider":provider,"start_path":data["start_path"],
+            "return_path":data["return_path"],"marker":marker}}
+
+
+def provider_acceptance(payload):
+    """Local headed browser; the operator handles authentication, not the agent."""
+    from playwright.sync_api import sync_playwright
+    target=origin(payload["origin"])
+    cfg=payload["provider_acceptance"]
+    provider=cfg["provider"]
+    official=PROVIDER_ORIGINS[provider]
+    report={"passed":False,"steps":[],"mode":"operator_assisted_actual_provider","provider":provider}
+    observed={"provider_seen":False}
+    work=pathlib.Path(payload["output"])
+    try:
+        with sync_playwright() as p:
+            browser=p.chromium.launch(headless=False)
+            try:
+                # Fresh non-persistent context. No tracing, screenshots, storage
+                # state export, interception, recorded inputs or credential entry.
+                context=browser.new_context(accept_downloads=False)
+                def observe(frame):
+                    if frame.parent_frame is None and url_origin(frame.url)==official:
+                        observed["provider_seen"]=True
+                def attach(page):
+                    page.on("framenavigated",observe)
+                context.on("page",attach)
+                page=context.new_page()
+                page.goto(target+cfg["start_path"],wait_until="domcontentloaded",timeout=20000)
+                report["steps"].append({"action":"open_test_application","status":"passed"})
+                deadline=time.monotonic()+180
+                while time.monotonic()<deadline and browser.is_connected():
+                    for tab in context.pages:
+                        if tab.is_closed():
+                            continue
+                        if url_origin(tab.url)==official:
+                            observed["provider_seen"]=True
+                        if not observed["provider_seen"]:
+                            continue
+                        try:
+                            return_assertion(tab.url,target,cfg["return_path"])
+                            marker=tab.get_by_text(cfg["marker"],exact=True)
+                            if marker.count()==1 and marker.is_visible():
+                                report["steps"].extend([{"action":"observe_official_provider","status":"passed"},
+                                    {"action":"verify_clean_return_and_visible_marker","status":"passed"}])
+                                report["passed"]=True
+                                break
+                        except Exception:
+                            pass
+                    if report["passed"] or not context.pages:
+                        break
+                    # Pump Playwright events without extracting provider contents.
+                    context.pages[0].wait_for_timeout(500)
+                if not report["passed"]:
+                    report["steps"].append({"action":"operator_sign_in_and_return","status":"failed",
+                                            "official_provider_seen":observed["provider_seen"]})
+            finally:
+                browser.close()
+    except Exception as exc:
+        report["steps"].append({"action":"provider_acceptance","status":"failed","error":type(exc).__name__})
+    finally:
+        (work/"browser-report.json").write_text(json.dumps(report))
+    return 0
+
+
 def run(runner, project, job, request, work, record):
     with database() as db:
         if config(db, project["id"]) != request["configuration"]:
@@ -193,11 +280,18 @@ def run(runner, project, job, request, work, record):
             return "Browser runtime installed; run a synthetic scenario"
         if not venv_python().is_file():
             raise ValueError("Install the dedicated Browser Lab runtime first")
-        oauth_test = bool(request["configuration"].get("oauth_test"))
-        validate_steps(request["steps"], oauth_test=oauth_test)
-        payload = {"origin": request["configuration"]["origin"], "allowed_origins":request["configuration"].get("allowed_origins",[]), "steps": request["steps"], "output": str(work), "oauth_test":oauth_test}
+        if request.get("provider_acceptance"):
+            payload={"origin":request["configuration"]["origin"],"provider_acceptance":request["provider_acceptance"],"output":str(work)}
+            mode="--provider-acceptance"
+            label="Open local browser for operator-assisted actual-provider sign-in (180s)"
+        else:
+            oauth_test = bool(request["configuration"].get("oauth_test"))
+            validate_steps(request["steps"], oauth_test=oauth_test)
+            payload = {"origin": request["configuration"]["origin"], "allowed_origins":request["configuration"].get("allowed_origins",[]), "steps": request["steps"], "output": str(work), "oauth_test":oauth_test}
+            mode="--scenario"
+            label="Run isolated browser scenario"
         try:
-            runner.run(work, [str(venv_python()), str(pathlib.Path(__file__).resolve()), "--scenario"], "Run isolated browser scenario",
+            runner.run(work, [str(venv_python()), str(pathlib.Path(__file__).resolve()), mode], label,
                        input_data=json.dumps(payload).encode(), quiet=True)
         finally:
             for path in sorted(work.glob("browser-*.png")):
@@ -366,6 +460,8 @@ def evidence(project, job, artifact=None):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["--scenario"]:
-        raise SystemExit(2)
-    raise SystemExit(scenario(json.load(sys.stdin)))
+    if sys.argv[1:] == ["--provider-acceptance"]:
+        raise SystemExit(provider_acceptance(json.load(sys.stdin)))
+    if sys.argv[1:] == ["--scenario"]:
+        raise SystemExit(scenario(json.load(sys.stdin)))
+    raise SystemExit(2)

@@ -51,3 +51,11 @@ class BrowserPolicyTests(unittest.TestCase):
         self.assertEqual(browser.validate_steps(steps,oauth_test=True),steps)
         with self.assertRaises(ValueError):
             browser.validate_steps(steps+[{"action":"screenshot"}],oauth_test=True)
+
+
+class ActualProviderPolicyTests(unittest.TestCase):
+    def test_fixed_official_origins(self):
+        import adm_browser as browser
+        self.assertEqual(browser.PROVIDER_ORIGINS["google"],"https://accounts.google.com")
+        self.assertEqual(browser.PROVIDER_ORIGINS["apple"],"https://appleid.apple.com")
+        self.assertNotEqual(browser.url_origin("https://accounts.google.com.example.test/"),browser.PROVIDER_ORIGINS["google"])

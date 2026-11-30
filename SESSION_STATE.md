@@ -70,3 +70,10 @@ Baseline `9a5e3816f5dfdc08ae40a47433ab96e5d7291fb8`. This document belongs to th
 - Local ADM Cloud account sign-in is required to access the local provider reader. Create a scoped PAT in Supabase Dashboard limited to the dedicated ADM organization, Organization Settings: Read. Enter it only in ADM; never place it in Git, chat, project environment, or cloud metadata. Only documented GET organization and GET entitlements requests are used. Manual refresh; no token exposed via MCP. Disconnect removes the local token, not the upstream token; revoke it in Supabase when appropriate.
 - Actual provider billing-cycle usage is available in the official Supabase dashboard. Copy matching scope, period, units and quota into the reviewed usage record; thresholds reflect those values, not entitlement values or database size. No automatic billing retrieval without a documented supported API.
 - New source tests and bundle resources are present. Execute the consolidated regression/build on macOS before release; actual scrcpy, controlled OAuth provider, scoped PAT and billing workflow remain unverified at runtime.
+
+### Remaining integrations increment
+
+- Remote dedicated emulator preview: new explicit view_device_live_frames MCP permission and locally approved bounded preview jobs. Newest frame is available while running, not an encoded H.264/video transport. Local scrcpy video remains separate.
+- Actual Google/Apple sign-in acceptance: dedicated local headed browser and automated return/marker assertions; manual test-account credential/MFA entry. No credentials or provider pages collected. Synthetic PKCE/state regression remains the unattended path.
+- Billing: official organization plan and entitlements reader and reviewed dashboard usage record remain supported. No documented complete billing-cycle Management API feed verified; automated retrieval remains unsupported. Do not invent a billing endpoint or use internal dashboard credentials.
+- New source changes require consolidated macOS validation; no new installer or runtime acceptance claim.

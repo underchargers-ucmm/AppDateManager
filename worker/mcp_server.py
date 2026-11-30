@@ -230,7 +230,7 @@ def get_adm_capabilities() -> dict:
                              "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
                              "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",
                              "project_toolchain", "android_sdk_packages", "project_environment", "development_files",
-                             "terminal_recipes", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab"]}
+                             "terminal_recipes", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames"]}
 
 
 @mcp.tool()

@@ -8,6 +8,10 @@ export function BrowserLab({project}:{project:Project}) {
   const [origin,setOrigin]=useState('http://localhost:3000');
   const [extra,setExtra]=useState('');
   const [oauthTest,setOauthTest]=useState(false);
+  const [provider,setProvider]=useState('google');
+  const [loginPath,setLoginPath]=useState('/');
+  const [returnPath,setReturnPath]=useState('/dashboard');
+  const [marker,setMarker]=useState('Signed in');
   const [steps,setSteps]=useState(JSON.stringify([{action:'goto',path:'/'},{action:'hierarchy'},{action:'screenshot'}],null,2));
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
@@ -41,6 +45,18 @@ export function BrowserLab({project}:{project:Project}) {
         <button disabled={busy||!status.enabled} onClick={()=>submit('browser_install')}>Install / verify runtime</button>
       </div>
       {status.oauth_test && <button disabled={busy} onClick={()=>setSteps(JSON.stringify([{action:'goto',path:'/'},{action:'click',label:'Sign in with test provider'},{action:'oauth_assert_authorization',origin:status.allowed_origins?.find(x=>x!==status.origin)||'http://localhost:4000',path:'/authorize'},{action:'click',label:'Authorize test account'},{action:'oauth_assert_return',path:'/dashboard',text:'Signed in'}],null,2))}>Load OAuth test template</button>}
+      <details><summary>Actual Google / Apple sign-in acceptance</summary>
+        <p>Opens a fresh local browser. Sign in yourself using a dedicated test account, including any MFA. ADM verifies that the official provider was visited and the application returns to the exact path with its visible signed-in marker. No provider credentials or screenshots are collected. The provider may reject browser automation; that is reported as a failed test, not bypassed.</p>
+        <label>Provider<select value={provider} onChange={e=>setProvider(e.target.value)}><option value="google">Google</option><option value="apple">Apple</option></select></label>
+        <label>Application start path<input value={loginPath} onChange={e=>setLoginPath(e.target.value)}/></label>
+        <label>Expected post-login path<input value={returnPath} onChange={e=>setReturnPath(e.target.value)}/></label>
+        <label>Expected signed-in marker<input value={marker} onChange={e=>setMarker(e.target.value)}/></label>
+        <button disabled={busy||!status.enabled||!status.runtime_present||!marker.trim()} onClick={()=>void run(async()=>{
+          if(!window.confirm('Open an isolated local browser for actual-provider acceptance? Use a test account only.'))return;
+          const number=await adm<number>('browser_provider_acceptance',{project:project.id,provider,start_path:loginPath,return_path:returnPath,marker,approved:true});
+          setNotice('Queued actual-provider acceptance #'+number);setResult(undefined);setScreen('');
+        })}>Run actual-provider acceptance</button>
+      </details>
       <label>Scenario JSON<textarea rows={8} value={steps} onChange={e=>setSteps(e.target.value)} spellCheck={false}/></label>
       <button className="primary" disabled={busy||!status.enabled||!status.runtime_present} onClick={()=>submit('browser_lab')}>Queue scenario</button>
       {status.runs.map(r=><div className="setting-row" key={r.id}><div><b>#{r.id} · {r.kind} · {r.state}</b><small>{r.detail}</small></div>
