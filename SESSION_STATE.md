@@ -2,6 +2,16 @@
 
 ## v0.4.1 development on main
 
+### Consolidated release candidate integration
+
+- Unified local permission review now exposes missing grants and new operation diagnostics, preserves supported existing scopes, and keeps sensitive grants individually authorized.
+- Regression Guard has project-local nested feature contracts and managed file write enforcement for protected paths. External editors, arbitrary terminal commands and GitHub writes are not intercepted.
+- ADM Cloud uses separate Supabase project noxnlmaiozclakrvfjyg. Optional local authentication stores sessions in Keychain. Per-owner SQLite outbox and cursor, project opt-in, conflict review, project/feature snapshots, handoff notes, recent redacted job/test summaries, MCP development sessions and cooperative resource lease operations are connected to hosted RPCs. No cloud record controls local permission grants, execution or signing. Manual bounded sync, owner usage estimates, and explicit retention controls are available. Automated background synchronization, automatic lease renewal, real provider quota alerts, and remote feature merge remain unimplemented.
+- Browser Lab creates an isolated Playwright Chromium runtime with locally approved test origins and typed scenarios; reports and screenshots are recorded. Third-party requests, redirects, WebSockets and password/file input are intentionally unsupported. Synthetic test data only. Browser runtime and actual native acceptance remain unverified.
+- Version 0.4.1 manifests and explicit resource packaging are aligned. The release build script gates on npm typecheck, worker tests, version/resource consistency, native Tauri build, and bundled-worker smoke. The hosted foundation migration filename now matches the existing hosted version without a database mutation.
+- Source commits and hosted SQL acceptance are distinct from executable validation. Do not claim a release until the Mac build and runtime checks pass. Existing installed v0.4.0 connection cannot execute the new v0.4.1 tools. Do not use TSKR project recipes to test ADM itself.
+
+
 Started at verified remote `bbce8cf42918a78ee33f39d47f059c47ab10a446`. Find the latest implementation milestone with `git log -1 --format=%H -- SESSION_STATE.md`.
 
 - Managed Node installs approved checksum-pinned releases into ADM's private data directory, verifies Node, npm and npx, then updates one project's selection if its configuration revision is current. Jobs use the selected Node on PATH and fail preflight when it is missing or invalid. Existing projects without a selection use their previous PATH.

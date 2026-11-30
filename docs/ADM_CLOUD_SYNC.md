@@ -48,7 +48,7 @@ Hosted migration records (UTC):
 - 20261130021754 adm_cooperative_resource_leases
 - 20261130021904 adm_metadata_retention_and_pagination
 
-The original foundation SQL was committed with filename timestamp 20261130021000 while the hosted MCP migration generated 20261130021047. Its SQL is already applied. Do not rerun it on the hosted project. Reconcile that filename/version before using CLI migration push; do not repair history blindly. The three subsequent filenames match their hosted versions.
+The repository foundation migration filename has been reconciled to the hosted version 20261130021047 without reapplying SQL or modifying migration history. All four filenames now match the hosted migration records. Inspect remote history before any future CLI migration push.
 
 Hosted rollback-only integration test passed 2026-11-30: create, idempotent replay, operation mismatch, revision CAS, direct write denial, feature-cycle rejection, multi-page and single-table pagination, lease acquisition/contention/renewal/release/fencing, expired lease renewal refusal, retention preview/archive, owner byte estimation, cross-owner read/mutation/lease isolation and anonymous Auth denial. Two synthetic auth rows and all fixture metadata were rolled back. Postflight verified zero auth users, projects, leases and receipts, seven public RLS tables and zero anonymous ADM RPC grants.
 Security advisor: three informational RLS-with-no-policy findings on deliberately private, deny-by-default tables. Performance advisor: 14 informational unused indexes on an empty database. No warning/error-level findings at this check.

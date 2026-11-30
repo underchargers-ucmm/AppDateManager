@@ -23,12 +23,28 @@ def smoke_bundle(app):
         env = {**os.environ, "ADM_DATA_DIR": state, "PYTHONDONTWRITEBYTECODE": "1"}
         for name in ("PYTHONPATH", "PYTHONHOME", "TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"):
             env.pop(name, None)
-        result = subprocess.run([sys.executable, str(worker), "call"], env=env, text=True,
-                                input=json.dumps({"action": "overview"}), capture_output=True,
-                                check=True, timeout=30)
-        state = json.loads(result.stdout).get("ok")
-        if not state or state["projects"] or state["jobs"]:
-            raise SystemExit("Isolated bundled-worker smoke failed.")
+        def call(action, data=None):
+            result = subprocess.run([sys.executable, str(worker), "call"], env=env, text=True,
+                                    input=json.dumps({"action": action, "data": data or {}}),
+                                    capture_output=True, check=True, timeout=30)
+            response = json.loads(result.stdout)
+            if "ok" not in response:
+                raise SystemExit("Bundled-worker smoke failed: " + action)
+            return response["ok"]
+        overview = call("overview")
+        if not overview or overview["projects"] or overview["jobs"]:
+            raise SystemExit("Isolated bundled-worker overview failed.")
+        project = call("save", {"project": {"name": "Release smoke fixture", "repo": state}})
+        project_id = project["id"]
+        if call("regression_status", {"project": project_id})["revision"] != 0:
+            raise SystemExit("Bundled regression registry smoke failed.")
+        if call("cloud_status")["signed_in"]:
+            raise SystemExit("Cloud must be signed out in a fresh isolated bundle.")
+        if call("browser_status", {"project": project_id})["enabled"]:
+            raise SystemExit("Browser automation must be disabled by default.")
+        permissions = call("mcp_permissions_status", {"profile": "release-smoke"})
+        if "read_regression_guard" not in permissions["routine"] or "run_browser_lab" not in permissions["approval"]:
+            raise SystemExit("Bundled permission catalog is incomplete.")
 
 
 def main():
@@ -49,6 +65,20 @@ def main():
         raise SystemExit("Missing public key.")
     config = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text())
     version = config["version"]
+    package = json.loads((ROOT / "package.json").read_text())
+    package_lock = json.loads((ROOT / "package-lock.json").read_text())
+    cargo = (ROOT / "src-tauri/Cargo.toml").read_text()
+    lock = (ROOT / "src-tauri/Cargo.lock").read_text()
+    if (package["version"] != version or package_lock["version"] != version
+            or package_lock["packages"][""]["version"] != version
+            or f'name = "appdatemanager"\nversion = "{version}"' not in cargo
+            or f'name = "appdatemanager"\nversion = "{version}"' not in lock):
+        raise SystemExit("Synchronize ADM version across npm, Tauri and Cargo manifests.")
+    resources = config["bundle"]["resources"]
+    missing = [path.name for path in (ROOT / "worker").glob("*.py")
+               if resources.get("../worker/" + path.name) != "worker/" + path.name]
+    if missing:
+        raise SystemExit("Missing bundled worker resources: " + ", ".join(missing))
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise SystemExit("Use a stable version.")
     arch = {"arm64": "aarch64", "x86_64": "x86_64"}.get(platform.machine())
