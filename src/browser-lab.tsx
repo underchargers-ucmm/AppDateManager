@@ -1,11 +1,12 @@
 import {useEffect,useState} from 'react';
 import {adm,type Project} from './adm';
 type Run={id:number;kind:string;state:string;detail:string};
-type Status={enabled:boolean;origin:string|null;runtime_present:boolean;runs:Run[]};
+type Status={enabled:boolean;origin:string|null;allowed_origins?:string[];runtime_present:boolean;runs:Run[]};
 type Result={report:unknown;screenshots:{id:number;name:string}[]};
 export function BrowserLab({project}:{project:Project}) {
   const [status,setStatus]=useState<Status>();
   const [origin,setOrigin]=useState('http://localhost:3000');
+  const [extra,setExtra]=useState('');
   const [steps,setSteps]=useState(JSON.stringify([{action:'goto',path:'/'},{action:'hierarchy'},{action:'screenshot'}],null,2));
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
@@ -24,13 +25,15 @@ export function BrowserLab({project}:{project:Project}) {
   return <section className="panel">
     <div className="section-heading"><div><h2>Browser Lab</h2><small>Dedicated Chromium, isolated test scenarios</small></div>
       <button disabled={busy} onClick={()=>void run(async()=>{})}>Refresh</button></div>
-    <p>Use synthetic data and a trusted test server. External resources, redirects, downloads and WebSockets are blocked. This is not a hostile-site sandbox.</p>
+    <p>Use synthetic data and trusted test origins. Additional origins require explicit local approval. Redirects, downloads and WebSockets remain blocked; goto_origin supports explicit cross-origin navigation. This is not a hostile-site sandbox.</p>
     {error&&<p role="alert" className="error">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {status&&<>
       <p>{status.enabled?'Authorized origin: '+status.origin:'No test origin authorized'}</p>
       <label>Test origin<input value={origin} onChange={e=>setOrigin(e.target.value)} disabled={busy}/></label>
+      <p>Approved origins: {status.allowed_origins?.join(', ')||'None'}</p>
+      <label>Additional trusted test origins (one per line)<textarea rows={3} value={extra} onChange={e=>setExtra(e.target.value)} disabled={busy}/></label>
       <div className="actions">
-        <button disabled={busy} onClick={()=>void run(async()=>{if(window.confirm('Authorize this exact test origin for synthetic Browser Lab interaction?'))await adm('browser_configure',{project:project.id,origin,enabled:true,approved:true});})}>Authorize origin</button>
+        <button disabled={busy} onClick={()=>void run(async()=>{if(window.confirm('Authorize this exact test origin for synthetic Browser Lab interaction?'))await adm('browser_configure',{project:project.id,origin,extra_origins:extra.split('\n').map(x=>x.trim()).filter(Boolean),enabled:true,approved:true});})}>Authorize origin</button>
         <button disabled={busy||!status.enabled} onClick={()=>void run(async()=>{await adm('browser_configure',{project:project.id,enabled:false,approved:true});setScreen('');setResult(undefined);})}>Disable</button>
         <button disabled={busy||!status.enabled} onClick={()=>submit('browser_install')}>Install / verify runtime</button>
       </div>

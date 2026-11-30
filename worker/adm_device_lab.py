@@ -1,6 +1,7 @@
 """Android preflight, dedicated device assignments and queued local test automation."""
 import base64
 import binascii
+import hashlib
 import json
 import math
 import os
@@ -221,6 +222,7 @@ OPERATIONS = {
     "boot": (), "stop": (), "install": (), "launch": (), "relaunch": (), "screenshot": (),
     "assert_app_foreground": (), "find": ("selector",), "tap_view": ("selector",),
     "wait_view": ("selector", "seconds"), "wait_absent": ("selector", "seconds"), "tap": ("x", "y"),
+    "tap_verified": ("x","y","screen_sha256"),
     "swipe": ("x", "y", "x2", "y2", "duration_ms"), "text": ("text",),
     "back": (), "wait": ("seconds",), "gps": ("latitude", "longitude"),
     "permission": ("permission", "granted"), "offline": (), "online": (),
@@ -269,7 +271,9 @@ def validate_steps(steps):
         if action in {"find", "tap_view", "wait_view", "wait_absent"}:
             if not isinstance(step["selector"], str) or not 1 <= len(step["selector"]) <= 160 or any(ord(c) < 32 for c in step["selector"]):
                 raise ValueError("Use a short exact accessibility label, text or resource ID")
-        if action in {"tap", "swipe"}:
+        if action == "tap_verified" and (not isinstance(step["screen_sha256"],str) or not re.fullmatch(r"[a-f0-9]{64}",step["screen_sha256"])):
+            raise ValueError("Use the captured screen SHA-256")
+        if action in {"tap", "tap_verified", "swipe"}:
             for key in ("x", "y", "x2", "y2") if action == "swipe" else ("x", "y"):
                 integer(step[key], 0, 8192, "Screen coordinate")
             if action == "swipe":
@@ -929,8 +933,11 @@ class LabRun:
                     raise ValueError("View is outside the visible screen")
                 self.runner.run(self.work, base + ["shell", "input", "tap", str(cx), str(cy)], "Tap exact view", quiet=True)
             return view
-        if action in {"tap", "swipe"}:
-            width, height = screen_size(self.png(base))
+        if action in {"tap", "tap_verified", "swipe"}:
+            raw = self.png(base)
+            if action == "tap_verified" and hashlib.sha256(raw).hexdigest() != step["screen_sha256"]:
+                raise ValueError("Captured screen changed; refresh before interacting")
+            width, height = screen_size(raw)
             points = [(step["x"], step["y"])]
             if action == "swipe":
                 points.append((step["x2"], step["y2"]))
@@ -939,7 +946,7 @@ class LabRun:
             args = [str(value) for point in points for value in point]
             if action == "swipe":
                 args.append(str(step["duration_ms"]))
-            self.runner.run(self.work, base + ["shell", "input", action, *args], "Send scoped touch input", quiet=True)
+            self.runner.run(self.work, base + ["shell", "input", "tap" if action == "tap_verified" else action, *args], "Send scoped touch input", quiet=True)
             return {}
         if action == "text":
             # ADB invokes a remote shell: only the prevalidated safe alphabet and

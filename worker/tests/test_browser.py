@@ -19,3 +19,9 @@ class BrowserPolicyTests(unittest.TestCase):
                 browser.validate_steps([{"action":"goto","path":path}])
         with self.assertRaises(ValueError):
             browser.validate_steps([{"action":"goto","path":"/"},{"action":"evaluate","code":"anything"}])
+
+    def test_explicit_cross_origin_navigation_validation(self):
+        steps=[{"action":"goto","path":"/"},{"action":"goto_origin","origin":"https://example.com","path":"/test"}]
+        self.assertEqual(browser.validate_steps(steps),steps)
+        with self.assertRaises(ValueError):
+            browser.validate_steps([steps[0],{"action":"goto_origin","origin":"file:///tmp","path":"/"}])

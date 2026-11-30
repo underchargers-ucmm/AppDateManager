@@ -11,7 +11,7 @@ from adm_store import ROOT, database, project_row, setting, put_setting, digest_
 from adm_files import PRIVATE_TEXT
 
 VERSION = "1.65.2"
-ACTIONS = {"goto": {"path"}, "click": {"label"}, "fill": {"label", "text"},
+ACTIONS = {"goto": {"path"}, "goto_origin": {"origin","path"}, "click": {"label"}, "fill": {"label", "text"},
            "assert_text": {"text"}, "screenshot": set(), "hierarchy": set()}
 JOB_KINDS = {"browser_install", "browser_lab"}
 MAX_SCREEN = 8 * 1024 * 1024
@@ -58,7 +58,9 @@ def validate_steps(steps):
             text = step[field]
             if not isinstance(text, str) or not text or len(text) > 500 or PRIVATE_TEXT.search(text) or any(ord(c) < 32 for c in text):
                 raise ValueError("Use bounded, synthetic browser test inputs")
-        if action == "goto":
+        if action in ("goto","goto_origin"):
+            if action == "goto_origin":
+                origin(step["origin"])
             p = step["path"]
             if not p.startswith("/") or p.startswith("//") or "\\" in p or urllib.parse.urlsplit(p).netloc:
                 raise ValueError("Navigation must use a relative path on the approved test origin")
@@ -77,14 +79,17 @@ def config(db, project):
     return result
 
 
-def configure(project, value, enabled, approved):
+def configure(project, value, enabled, approved, extra_origins=None):
     if approved is not True or type(enabled) is not bool:
         raise ValueError("Approve the dedicated test origin locally")
     target = origin(value) if enabled else None
+    if extra_origins is not None and (not isinstance(extra_origins,list) or len(extra_origins)>12):
+        raise ValueError("Approve at most 12 additional trusted test origins")
+    allowed = sorted({origin(x) for x in (extra_origins or [])} | {target}) if enabled else []
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         current = project_row(db, project)
-        put_setting(db, "browser_lab:" + project, {"repo": current["repo"], "origin": target, "enabled": enabled})
+        put_setting(db, "browser_lab:" + project, {"repo": current["repo"], "origin": target, "enabled": enabled, "allowed_origins": allowed})
     return status(project)
 
 
@@ -96,7 +101,7 @@ def status(project):
     with database() as db:
         cfg = config(db, project)
         jobs = [dict(r) for r in db.execute("SELECT id,state,kind,detail FROM jobs WHERE project=? AND kind IN ('browser_lab','browser_install') ORDER BY id DESC LIMIT 10", (project,))]
-    return {"enabled": bool(cfg.get("enabled")), "origin": cfg.get("origin"),
+    return {"enabled": bool(cfg.get("enabled")), "origin": cfg.get("origin"), "allowed_origins":cfg.get("allowed_origins",[cfg["origin"]] if cfg.get("origin") else []),
             "runtime_present": venv_python().is_file(), "runs": jobs}
 
 
@@ -138,7 +143,7 @@ def run(runner, project, job, request, work, record):
         if not venv_python().is_file():
             raise ValueError("Install the dedicated Browser Lab runtime first")
         validate_steps(request["steps"])
-        payload = {"origin": request["configuration"]["origin"], "steps": request["steps"], "output": str(work)}
+        payload = {"origin": request["configuration"]["origin"], "allowed_origins":request["configuration"].get("allowed_origins",[]), "steps": request["steps"], "output": str(work)}
         try:
             runner.run(work, [str(venv_python()), str(pathlib.Path(__file__).resolve()), "--scenario"], "Run isolated browser scenario",
                        input_data=json.dumps(payload).encode(), quiet=True)
@@ -162,6 +167,7 @@ def run(runner, project, job, request, work, record):
 def scenario(payload):
     from playwright.sync_api import sync_playwright
     target = origin(payload["origin"])
+    allowed = {target} | {origin(x) for x in payload.get("allowed_origins",[])}
     steps = validate_steps(payload["steps"])
     work = pathlib.Path(payload["output"])
     report = {"passed": False, "steps": []}
@@ -171,15 +177,21 @@ def scenario(payload):
             try:
                 context = browser.new_context(viewport={"width":1280,"height":800}, accept_downloads=False, service_workers="block")
                 def route_request(route):
-                    # Fetch without following redirects, then block redirects instead of allowing
-                    # navigation to an unreviewed host. This is not a hostile-code network sandbox.
-                    if url_origin(route.request.url) != target:
+                    # Allow only locally approved test origins; browser redirects
+                    # are intercepted again before their destination is requested.
+                    if url_origin(route.request.url) not in allowed:
                         route.abort()
                         return
                     try:
                         response = route.fetch(max_redirects=0, timeout=5000)
                         if 300 <= response.status < 400 and response.headers.get("location"):
-                            route.fulfill(status=409, body="Redirect blocked by Browser Lab")
+                            destination = urllib.parse.urljoin(route.request.url,response.headers["location"])
+                            if url_origin(destination) not in allowed:
+                                route.fulfill(status=409,body="Unapproved redirect blocked")
+                                return
+                            # Do not use route.fulfill with redirect responses: Playwright
+                            # may skip the route handler on the redirected request.
+                            route.fulfill(status=409,body="Redirect requires explicit navigation")
                         else:
                             route.fulfill(response=response)
                     except Exception:
@@ -195,8 +207,11 @@ def scenario(payload):
                     item = {"number": index, "action": action, "status": "running"}
                     report["steps"].append(item)
                     try:
-                        if action == "goto":
-                            response = page.goto(target + step["path"], wait_until="domcontentloaded")
+                        if action in ("goto","goto_origin"):
+                            destination = target if action == "goto" else origin(step["origin"])
+                            if destination not in allowed:
+                                raise ValueError("Unapproved test origin")
+                            response = page.goto(destination + step["path"], wait_until="domcontentloaded")
                             if response is None or response.status >= 400:
                                 raise ValueError("Navigation failed")
                         elif action == "click":
@@ -218,7 +233,7 @@ def scenario(payload):
                                 path.unlink()
                                 raise ValueError("Screenshot exceeds evidence size limit")
                             item["screenshot"] = path.name
-                        if url_origin(page.url) != target:
+                        if url_origin(page.url) not in allowed:
                             raise ValueError("Browser left the approved test origin")
                         item["status"] = "passed"
                     except Exception as exc:

@@ -88,6 +88,12 @@ class DeviceLabTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Foreground violation"):
             lab.LabRun.wait_for_view(instance,[], "Book",5,absent=True)
 
+    def test_verified_screen_tap_requires_digest(self):
+        step={"role":"client","action":"tap_verified","x":10,"y":20,"screen_sha256":"a"*64}
+        self.assertEqual(lab.validate_steps([step]),[step])
+        with self.assertRaises(ValueError):
+            lab.validate_steps([dict(step,screen_sha256="invalid")])
+
     def test_exact_avd_and_screen_geometry(self):
         self.assertTrue(lab.avd_matches("Client","Client\nOK"))
         self.assertFalse(lab.avd_matches("Client","Wrong\nOK"))

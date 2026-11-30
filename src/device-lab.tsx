@@ -146,7 +146,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
   const [source,setSource] = useState(JSON.stringify(defaultPlan,null,2));
   const [job,setJob] = useState<number | null>(null);
   const [result,setResult] = useState<Result>();
-  const [screens,setScreens] = useState<Partial<Record<Role,{src:string;name:string}>>>({});
+  const [screens,setScreens] = useState<Partial<Record<Role,{src:string;name:string;sha256:string}>>>({});
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const [selector,setSelector] = useState('');
@@ -200,7 +200,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
     if(job===null||!inventory.enabled||running)return;
     const target:Role|undefined=e.name.endsWith('-client.png')?'client':e.name.endsWith('-tasker.png')?'tasker':undefined;
     if(!target){setError('Cannot identify captured device.');return;}
-    try {const data=await adm<string>('device_lab_screen',{project:project.id,job,artifact:e.id});setScreens(old=>({...old,[target]:{src:'data:image/png;base64,'+data,name:e.name}}));}
+    try {const data=await adm<string>('device_lab_screen',{project:project.id,job,artifact:e.id});setScreens(old=>({...old,[target]:{src:'data:image/png;base64,'+data,name:e.name,sha256:e.sha256}}));}
     catch(err){setError(String(err));}
   };
   return <section className="panel lab-automation">
@@ -254,7 +254,13 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
     {result?.report&&<><small>{result.report.simulated?'Contains simulated inputs; not physical acceptance.':'No simulated inputs reported.'}</small>
       <div className="table-scroll"><table><thead><tr><th>Step</th><th>Device</th><th>Action</th><th>Result</th></tr></thead><tbody>{result.report.steps.map(s=><tr key={s.number}><td>{s.number}</td><td>{s.role}</td><td>{s.action}</td><td>{s.status}{s.error?' · '+s.error:''}{s.result != null && <details><summary>Receipt</summary><pre>{JSON.stringify(s.result,null,2)}</pre></details>}</td></tr>)}</tbody></table></div></>}
     {result?.evidence.map(e=><div className="project-row" key={e.id}><small>{e.name}</small>{e.kind==='lab-screen'?<button disabled={!inventory.enabled} onClick={()=>void loadCapture(e)}>View screenshot</button>:<small>{JSON.stringify(e.summary??{})}</small>}</div>)}
-    {inventory.enabled&&<div className="lab-grid">{roles.map(r=><div className="lab-device" key={r}><h3>{r==='client'?'Client · Device 01':'Tasker · Device 02'}</h3>{screens[r]?<><img className="lab-screen" src={screens[r]!.src} alt={r+' captured application screen'}/><small>{screens[r]!.name} · captured evidence, not live video</small></>:<small>Open a screenshot from this run to compare device screens.</small>}</div>)}</div>}
+    {inventory.enabled&&<div className="lab-grid">{roles.map(r=><div className="lab-device" key={r}><h3>{r==='client'?'Client · Device 01':'Tasker · Device 02'}</h3>{screens[r]?<><img className="lab-screen" src={screens[r]!.src} alt={r+' captured application screen'} onClick={e=>{
+      if(disabled||!artifact||!screens[r])return;
+      const rect=e.currentTarget.getBoundingClientRect(), w=e.currentTarget.naturalWidth,h=e.currentTarget.naturalHeight;
+      if(!w||!h||!rect.width||!rect.height)return;
+      const x=Math.min(w-1,Math.max(0,Math.floor((e.clientX-rect.left)*w/rect.width))),y=Math.min(h-1,Math.max(0,Math.floor((e.clientY-rect.top)*h/rect.height)));
+      void submit([{role:r,action:'tap_verified',x,y,screen_sha256:screens[r]!.sha256},{role:r,action:'screenshot'}]);
+    }}/><small>{screens[r]!.name} · click to request a verified tap and a new snapshot. Changed frames are rejected. Not live video.</small></>:<small>Open a screenshot from this run to compare device screens.</small>}</div>)}</div>}
     <small>Device actions never publish releases or build an APK. Use only dedicated test accounts; screenshots are local evidence with explicitly scoped MCP access.</small>
   </section>;
 }

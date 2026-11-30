@@ -522,7 +522,7 @@ def run_device_lab(project: str, steps: list[dict], artifact: int | None = None,
     Emulator management: boot, stop, restart, wait(seconds), online, rotate(orientation),
     gallery_list, gallery_add(fixture: checkerboard/color-bars). These need no APK.
     App operations require the exact recorded APK: install, launch, relaunch, assert_app_foreground, screenshot, hierarchy,
-    find/tap_view(selector), wait_view/wait_absent(selector,seconds), tap(x,y), swipe(x,y,x2,y2,duration_ms), text(text), back, key(key),
+    find/tap_view(selector), wait_view/wait_absent(selector,seconds), tap(x,y), tap_verified(x,y,screen_sha256), swipe(x,y,x2,y2,duration_ms), text(text), back, key(key),
     gps(latitude,longitude), gps_route(points with latitude,longitude,seconds), network(profile:
     edge/3g/lte), offline, permission(permission,granted), logcat(limit,level), crashes, maestro.
     Set approved=true for the selected test run. Use synthetic identities and test data.
