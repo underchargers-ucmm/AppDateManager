@@ -950,6 +950,10 @@ def call(action, data):
         if action == "cloud_queue_session":
             return cloud.queue_session(data["project"], data["label"], data["status"], data.get("summary",""),
                                        data.get("next_steps",""), data.get("blockers",""), data.get("session_id"), data.get("approved"))
+        if action == "cloud_feature_candidates":
+            return cloud.feature_candidates(data["project"])
+        if action == "cloud_merge_feature":
+            return cloud.merge_feature(data["project"],data["id"],data["remote_revision"],data["local_revision"],data.get("approved"))
         if action == "cloud_usage":
             return cloud.usage(data["project"])
         if action == "cloud_maintenance":

@@ -189,3 +189,29 @@ def allow_write(project, path):
         if blocked:
             raise ValueError("Regression Guard: protected feature " + blocked[0]["protected_by"] + "; review locally")
         yield
+
+def merge_cloud_feature(db, project, row, expected):
+    """Explicit local merge of an unlocked metadata contract, never a protection grant."""
+    data = snapshot(db, project)
+    if type(expected) is not int or data["revision"] != expected:
+        raise ValueError("Local feature registry changed; review the merge again")
+    if row.get("archived_at"):
+        raise ValueError("Archived cloud features cannot be imported")
+    records = {item["id"]: item for item in data["features"]}
+    ident = uuid.UUID(row["id"]).hex
+    parent = uuid.UUID(row["parent_id"]).hex if row.get("parent_id") else None
+    old = records.get(ident)
+    if old and any(x["protection"] != "unlocked" for x in chain(records, old)):
+        raise ValueError("Protected local feature cannot be overwritten by cloud metadata")
+    if parent and (parent not in records or any(x["protection"] != "unlocked" for x in chain(records, records[parent]))):
+        raise ValueError("Import the unlocked parent locally before its child")
+    if not old and len(records) >= MAX_FEATURES:
+        raise ValueError("Feature registry limit reached")
+    item = {"id":ident,"parent_id":parent,"name":text_field(row["name"],"feature name",160),
+            "contract":text_field(row["contract"],"feature contract",16000),
+            "protection":"unlocked","paths":old["paths"] if old else [],"updated":time.time()}
+    records[ident] = item
+    list(chain(records,item))
+    result = {**data,"revision":expected+1,"features":list(records.values())}
+    put_setting(db,key(project),result)
+    return result

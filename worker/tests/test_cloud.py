@@ -72,3 +72,18 @@ class CloudClientTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pending edit"):
             cloud.enqueue(data, "one", "adm_projects", record, {"name":"Changed"})
         self.assertNotEqual(cloud.state_key(owner), cloud.state_key(str(uuid.uuid4())))
+
+    def test_cloud_merge_does_not_import_protection(self):
+        import adm_regression as guard
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(store,"ROOT",pathlib.Path(tmp)):
+            with store.database() as db:
+                project=store.save_project(db,{"name":"One","repo":"https://github.com/example/one"})["id"]
+                row={"id":str(uuid.uuid4()),"parent_id":None,"name":"Login","contract":"Keep sign in","protection":"locked"}
+                result=guard.merge_cloud_feature(db,project,row,0)
+                self.assertEqual(result["features"][0]["protection"],"unlocked")
+                self.assertEqual(result["features"][0]["paths"],[])
+            saved=guard.status(project)
+            guard.save(project,saved["revision"],dict(saved["features"][0],protection="locked",paths=["src/"]),True,local=True)
+            with store.database() as db:
+                with self.assertRaisesRegex(ValueError,"Protected"):
+                    guard.merge_cloud_feature(db,project,row,2)

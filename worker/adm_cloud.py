@@ -673,6 +673,47 @@ def discard_conflict(project, operation, approved):
         return True
 
 
+def feature_candidates(project):
+    with store.database() as db:
+        owner = active(db)
+        local, data = require_enabled(db, owner, project)
+        pid, _ = project_identity(local)
+        registry = regression_snapshot(db, project)
+        local_rows = {x["id"]:x for x in registry["features"]}
+        result = []
+        for key, row in data["mirror"].items():
+            if not key.startswith("adm_features:") or row.get("project_id") != pid or row.get("archived_at"):
+                continue
+            old = local_rows.get(uuid.UUID(row["id"]).hex)
+            parent = uuid.UUID(row["parent_id"]).hex if row.get("parent_id") else None
+            if old and all(old.get(k) == row.get(k) for k in ("name","contract")) and old.get("parent_id") == parent:
+                continue
+            result.append({"cloud":{k:row.get(k) for k in ("id","revision","name","contract","parent_id","protection")},
+                           "local":old})
+        return {"registry_revision":registry["revision"],"candidates":result[:100],"has_more":len(result)>100}
+
+
+def merge_feature(project, ident, remote_revision, local_revision, approved):
+    if approved is not True:
+        raise ValueError("Review and approve this local feature merge")
+    from adm_regression import merge_cloud_feature
+    with serialized(), store.database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        owner = active(db)
+        local, data = require_enabled(db, owner, project)
+        pid, _ = project_identity(local)
+        row = known_record(data,"adm_features",owner_id(ident))
+        if not row or row.get("project_id") != pid or row.get("revision") != remote_revision:
+            raise ValueError("Cloud feature changed; refresh and review again")
+        if any(x["table"] == "adm_features" and x["id"] == row["id"] for x in data["outbox"]):
+            raise ValueError("Resolve the pending local cloud edit before merging")
+        if db.execute("SELECT 1 FROM jobs WHERE project=? AND kind='terminal' AND state='running'",(project,)).fetchone():
+            raise ValueError("Wait for the running terminal recipe")
+        checked_text(row["name"],160,"feature name")
+        checked_text(row["contract"],16000,"feature contract")
+        return merge_cloud_feature(db,project,row,local_revision)
+
+
 def status(project=None):
     with store.database() as db:
         owner = store.setting(db, "cloud_owner", None)

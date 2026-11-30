@@ -2,6 +2,7 @@ import {useEffect,useState} from 'react';
 import {adm,type Project} from './adm';
 
 type Status = {signed_in:boolean; enabled?:boolean; enabled_projects?:string[]; pending?:number; conflicts?:{operation:string;table:string;id:string;patch:unknown;current:unknown}[]; mirror_count?:number; last_sync?:number; automatic?:boolean; automatic_status?:{status:string;next_at:number}; automatic_leases?:{lease_id:string;resource:string;status:string;until:number;expires_at:number}[]};
+type FeatureReview={registry_revision:number;has_more:boolean;candidates:{cloud:{id:string;revision:number;name:string;contract:string;parent_id:string|null;protection:string};local:unknown}[]};
 export function CloudSync({projects}:{projects:Project[]}) {
   const [account,setAccount] = useState<Status>();
   const [project,setProject] = useState('');
@@ -13,6 +14,7 @@ export function CloudSync({projects}:{projects:Project[]}) {
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const [notice,setNotice] = useState('');
+  const [featureReview,setFeatureReview] = useState<FeatureReview>();
   const refresh = async () => {
     setAccount(await adm<Status>('cloud_status'));
     setStatus(project ? await adm<Status>('cloud_status',{project}) : undefined);
@@ -43,7 +45,7 @@ export function CloudSync({projects}:{projects:Project[]}) {
     </form>}
     {account?.signed_in && <>
       <div className="actions"><button disabled={busy} onClick={()=>void run('cloud_account',{operation:'signout'})}>Sign out</button></div>
-      <label>Cloud project<select disabled={busy} value={project} onChange={e=>{setProject(e.target.value);setStatus(undefined);}}>
+      <label>Cloud project<select disabled={busy} value={project} onChange={e=>{setProject(e.target.value);setStatus(undefined);setFeatureReview(undefined);}}>
         <option value="">Select a project</option>{projects.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select></label>
       {project && status && <div className="setting-row"><div>
         <b>{status.enabled?'Metadata sync enabled':'Metadata sync disabled'}</b>
@@ -71,6 +73,15 @@ export function CloudSync({projects}:{projects:Project[]}) {
           <button disabled={busy} onClick={()=>{if(window.confirm('Apply default retention for your ADM cloud account? Old receipts are removed and completed jobs archived, not deleted.'))void run('cloud_maintenance',{project,apply:true,approved:true});}}>Apply default retention</button>
         </div>
         <small>Storage estimates exclude indexes and shared database overhead. Check the Supabase dashboard for actual plan usage.</small>
+        <button disabled={busy} onClick={async()=>{setBusy(true);setError('');try{setFeatureReview(await adm<FeatureReview>('cloud_feature_candidates',{project}));}catch(e){setError(String(e));}finally{setBusy(false);}}}>Review remote feature contracts</button>
+        {featureReview && <div>
+          <p>Only explicit local review can import a feature. Remote protection settings are never applied; protected local contracts cannot be overwritten.</p>
+          {featureReview.candidates.map(c=><div key={c.cloud.id} className="setting-row"><div><b>{c.cloud.name}</b>
+            <details><summary>Compare local and remote</summary><pre>{JSON.stringify(c,null,2)}</pre></details>
+            <button disabled={busy} onClick={()=>{if(window.confirm('Merge this reviewed contract into the local registry as unlocked?')){void run('cloud_merge_feature',{project,id:c.cloud.id,remote_revision:c.cloud.revision,local_revision:featureReview.registry_revision,approved:true});setFeatureReview(undefined);}}}>Merge contract locally</button></div></div>)}
+          {!featureReview.candidates.length && <p>No differing feature contracts.</p>}
+          {featureReview.has_more && <p>Review the first 100 differences, then refresh.</p>}
+        </div>}
         {status.conflicts?.map(c=><div key={c.operation} className="setting-row"><div>
           <b>Conflicting {c.table} record</b><p>Review both versions. Discarding the queued edit does not overwrite the cloud or change local source.</p>
           <details><summary>Compare versions</summary><pre>{JSON.stringify({local:c.patch,cloud:c.current},null,2)}</pre></details>
