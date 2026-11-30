@@ -20,6 +20,7 @@ import zipfile
 import adm_adapters as adapters
 import adm_android as android
 import adm_expo as expo
+import adm_files as files
 import adm_keychain as keychain
 import adm_preflight as preflight
 import adm_project_env
@@ -444,6 +445,12 @@ def execute(job, runner, project, request):
         return toolchain.run(runner, work, job, request)
     if kind in sdk.SDK_JOB_KINDS:
         return sdk.run(runner, work, project, job, request)
+    if kind == "prepare_workspace":
+        existing = files.status(project["id"])
+        if existing["ready"]:
+            return "Existing development checkout preserved at base " + existing["base_sha"]
+        checkout, sha = workspace(runner, project, {**job, "kind": "fetch"})
+        return files.initialize(runner, project, checkout, sha, git)
     if kind == "provision_emulators":
         import adm_avd
         return adm_avd.provision(runner, work, project, job, request)
@@ -901,6 +908,18 @@ def call(action, data):
     if action == "update_project_environment":
         return adm_project_env.update(data["project"], data["expected_revision"], data.get("changes"),
                                       data.get("restore"), data.get("approved"))
+    if action in ("workspace_status", "workspace_list", "workspace_read", "workspace_write"):
+        project = data["project"]
+        try:
+            if action == "workspace_status":
+                return files.status(project)
+            if action == "workspace_list":
+                return files.browse(project, data.get("path", ""), data.get("after", ""), data.get("limit", 60))
+            if action == "workspace_read":
+                return files.read(project, data["path"])
+            return files.write(project, data["path"], data["content"], data.get("expected_sha256"), data.get("approved"))
+        except OSError:
+            raise ValueError("The development path is missing, linked, or inaccessible.") from None
     if action in ("device_lab_inventory", "device_lab_save_pair", "device_lab_enable", "device_lab_result", "device_lab_screen", "device_lab_identity", "device_lab_signing"):
         import adm_device_lab as lab
         with database() as db:
@@ -1125,7 +1144,8 @@ def call(action, data):
             db.commit()
             ensure_worker()
             return number
-        if kind not in ("fetch", "build", "tests", "preflight", "baseline", "publish", "reconcile", "rollback", "rollout", "distribute"):
+        if kind not in ("fetch", "build", "tests", "preflight", "baseline", "publish", "reconcile", "rollback", "rollout",
+                        "distribute", "prepare_workspace"):
             raise ValueError("Unknown job type")
         if kind in ("publish", "rollback", "rollout", "distribute") and data.get("approved") is not True:
             raise ValueError("Explicit release approval is required")

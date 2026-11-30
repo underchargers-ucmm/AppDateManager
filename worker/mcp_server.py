@@ -169,7 +169,7 @@ def get_adm_capabilities() -> dict:
             "capabilities": ["release_config", "credential_status", "signing_preflight", "system_diagnostics",
                              "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
                              "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",
-                             "project_toolchain", "android_sdk_packages", "project_environment"]}
+                             "project_toolchain", "android_sdk_packages", "project_environment", "development_files"]}
 
 
 @mcp.tool()
@@ -223,6 +223,43 @@ def update_project_environment(project: str, expected_revision: str, changes: di
     grant("update_project_environment", project)
     return call("update_project_environment", {"project": project, "expected_revision": expected_revision,
                                                 "changes": changes, "restore": restore, "approved": approved})
+
+
+@mcp.tool()
+def prepare_project_workspace(project: str, sha: str | None = None) -> int:
+    """Queue creation of an independent development checkout from a pinned project commit."""
+    grant("prepare_project_workspace", project)
+    return call("queue", {"project": project, "kind": "prepare_workspace", "sha": sha})
+
+
+@mcp.tool()
+def get_project_workspace(project: str) -> dict:
+    """Report whether an independent checkout is ready and its allowed relative paths."""
+    grant("read_project_files", project)
+    return call("workspace_status", {"project": project})
+
+
+@mcp.tool()
+def list_project_files(project: str, path: str = "", after: str = "", limit: int = 60) -> dict:
+    """List the approved paths in a development directory with a continuation cursor."""
+    grant("read_project_files", project)
+    return call("workspace_list", {"project": project, "path": path, "after": after, "limit": limit})
+
+
+@mcp.tool()
+def read_project_file(project: str, path: str) -> dict:
+    """Read an approved UTF-8 file along with the SHA-256 used to check edits."""
+    grant("read_project_files", project)
+    return call("workspace_read", {"project": project, "path": path})
+
+
+@mcp.tool()
+def write_project_file(project: str, path: str, content: str, expected_sha256: str | None = None,
+                       approved: bool = False) -> dict:
+    """Create or replace an approved text file. Replacements require its current SHA-256."""
+    grant("write_project_file", project)
+    return call("workspace_write", {"project": project, "path": path, "content": content,
+                                    "expected_sha256": expected_sha256, "approved": approved})
 
 
 

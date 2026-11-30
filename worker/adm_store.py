@@ -22,6 +22,7 @@ INPUT_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,99}")
 INPUT_CHOICE = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9_./-]{0,199}|https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?[A-Za-z0-9_./-]*)")
 RUNTIME_PREFIXES = ("ADM_", "ANDROID_", "BASH_", "DYLD_", "GIT_", "JAVA_", "LD_", "NODE_", "NPM_", "PATH",
                     "PIP_", "PYTHON", "SSH_", "SSL_", "XDG_", "RUST", "CARGO_", "GRADLE_", "HOMEBREW_")
+PRIVATE_FILE = re.compile(r"dotenv|credential|secret|keystore|service[-_.]?account|google-services\.json|google-serviceinfo\.plist|\.(?:pem|key|p12|pfx|jks|mobileprovision)$", re.I)
 ACTIVE = ("queued", "running", "publishing")
 COMMANDS = ("prepare", "unit", "integration", "ui", "build")
 ADAPTERS = ("expo", "react-native", "android", "ios", "flutter", "web", "rust", "electron", "custom")
@@ -171,6 +172,23 @@ def public_input_choices(choices):
             raise ValueError("Approved choices must be distinct")
     return choices
 
+def workspace_path(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 350 or re.search(r"[\\\x00-\x1f\x7f]", value):
+        raise ValueError("Use a valid relative development file path")
+    parts = value.split("/")
+    if any(not part or part.startswith(".") or len(part.encode()) > 255 or PRIVATE_FILE.search(part) for part in parts):
+        raise ValueError("Hidden and credential-related paths are outside the file scope")
+    return tuple(parts)
+
+def workspace_paths(values):
+    if not isinstance(values, list) or len(values) > 100:
+        raise ValueError("List up to 100 approved workspace files or folders")
+    for path in values:
+        if not isinstance(path, str):
+            raise ValueError("Use relative workspace paths")
+        workspace_path(path.removesuffix("/"))
+    return sorted(set(values))
+
 def normalize(data, project_id=None):
     repo = data["repo"].strip()
     if not (re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+(?:\.git)?", repo)
@@ -267,6 +285,7 @@ def normalize(data, project_id=None):
         "timeout": integer(data.get("timeout", 3600), 5, 21600, "Job timeout"),
         "required_env": sorted(set(required_env)), "build_env_file": build_env_file,
         "public_inputs": public_input_choices(data.get("public_inputs", {})),
+        "workspace_paths": workspace_paths(data.get("workspace_paths", [])),
         "min_free_gib": integer(data.get("min_free_gib", 4 if adapter in ("expo", "react-native", "android", "flutter") else 1), 1, 500, "Minimum free GiB"),
         "retries": integer(data.get("retries", 1), 0, 5, "Automatic retry count"),
         "commands": commands, "env": env, "artifacts": artifacts, "android": android, "ota": ota, "node_version": node_version,

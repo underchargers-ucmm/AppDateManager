@@ -26,6 +26,7 @@ export function ProjectEditor({initial, save, cancel, busy}: {
   const [commands, setCommands] = useState(Object.fromEntries(commandNames.map(key => [key, project.commands[key].join('\n')])));
   const [required, setRequired] = useState((project.required_env ?? []).join('\n'));
   const [paths, setPaths] = useState(project.artifacts.join('\n'));
+  const [workspacePaths, setWorkspacePaths] = useState((project.workspace_paths ?? []).join('\n'));
   const [problem, setProblem] = useState('');
   const [tab, setTab] = useState('General');
   const tabs = ['General', 'Pipeline', ...(androidAdapters.has(project.adapter) ? ['Android'] : []),
@@ -38,6 +39,7 @@ export function ProjectEditor({initial, save, cancel, busy}: {
       const values = Object.fromEntries(commandNames.map(key => [key, commands[key].split('\n').map(x => x.trim()).filter(Boolean)]));
       await save({...project, env: JSON.parse(env), public_inputs: JSON.parse(inputs),
         required_env: required.split('\n').map(x => x.trim()).filter(Boolean), artifacts: paths.split('\n').map(x => x.trim()).filter(Boolean),
+        workspace_paths: workspacePaths.split('\n').map(x => x.trim()).filter(Boolean),
         commands: values as Project['commands']});
     } catch (error) { setProblem(String(error)); }
   }}>
@@ -52,6 +54,10 @@ export function ProjectEditor({initial, save, cancel, busy}: {
       <Field label="GitHub HTTPS URL or local Git path" wide><input required value={project.repo} placeholder="https://github.com/owner/repository" onChange={e => set('repo', e.target.value)}/></Field>
       <Field label="Tracked branch"><input required value={project.branch} onChange={e => set('branch', e.target.value)}/></Field>
       <Field label="Application directory"><input value={project.directory} onChange={e => set('directory', e.target.value)}/></Field>
+      <Field label="Approved development file paths (one per line)" wide>
+        <textarea rows={3} spellCheck={false} value={workspacePaths} placeholder={'src/\nREADME.md'}
+          onChange={e => setWorkspacePaths(e.target.value)}/>
+      </Field>
       <Field label="Poll interval (seconds)"><input type="number" min={15} max={86400} value={project.poll_seconds} onChange={e => set('poll_seconds', e.target.valueAsNumber)}/></Field>
       <Field label="Distribution"><select value={project.distribution} onChange={e => set('distribution', e.target.value)}>
         <option value="local">Local artifacts</option><option value="github-release">Existing GitHub draft release</option>
