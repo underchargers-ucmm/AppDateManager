@@ -27,6 +27,7 @@ export function ProjectEditor({initial, save, cancel, busy}: {
   const [required, setRequired] = useState((project.required_env ?? []).join('\n'));
   const [paths, setPaths] = useState(project.artifacts.join('\n'));
   const [workspacePaths, setWorkspacePaths] = useState((project.workspace_paths ?? []).join('\n'));
+  const [recipes, setRecipes] = useState(JSON.stringify(project.terminal_recipes ?? {}, null, 2));
   const [problem, setProblem] = useState('');
   const [tab, setTab] = useState('General');
   const tabs = ['General', 'Pipeline', ...(androidAdapters.has(project.adapter) ? ['Android'] : []),
@@ -39,7 +40,7 @@ export function ProjectEditor({initial, save, cancel, busy}: {
       const values = Object.fromEntries(commandNames.map(key => [key, commands[key].split('\n').map(x => x.trim()).filter(Boolean)]));
       await save({...project, env: JSON.parse(env), public_inputs: JSON.parse(inputs),
         required_env: required.split('\n').map(x => x.trim()).filter(Boolean), artifacts: paths.split('\n').map(x => x.trim()).filter(Boolean),
-        workspace_paths: workspacePaths.split('\n').map(x => x.trim()).filter(Boolean),
+        workspace_paths: workspacePaths.split('\n').map(x => x.trim()).filter(Boolean), terminal_recipes: JSON.parse(recipes),
         commands: values as Project['commands']});
     } catch (error) { setProblem(String(error)); }
   }}>
@@ -86,6 +87,10 @@ export function ProjectEditor({initial, save, cancel, busy}: {
       <Field label="Public inputs and approved options for MCP (JSON)" wide>
         <textarea rows={4} spellCheck={false} value={inputs} onChange={e => setInputs(e.target.value)}
           placeholder='{"BACKEND_URL":["https://staging.example.com"]}'/>
+      </Field>
+      <Field label="Approved terminal recipes (JSON)" wide>
+        <textarea rows={5} spellCheck={false} value={recipes} onChange={e => setRecipes(e.target.value)}
+          placeholder='{"typecheck":{"argv":["npm","run","typecheck"],"timeout":180}}'/>
       </Field>
       <label className="toggle wide"><input type="checkbox" checked={project.cache_prepare} onChange={e => set('cache_prepare', e.target.checked)}/> Reuse npm ci output when lockfiles and toolchain match</label>
     </div>}

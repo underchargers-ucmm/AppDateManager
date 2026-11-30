@@ -146,6 +146,17 @@ def file_bytes(fd, name):
     return content, info
 
 
+@contextlib.contextmanager
+def workspace_lock(root, project):
+    lock = os.open(root.parent / ("." + project + ".file-lock"), os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
+    with os.fdopen(lock, "r+b") as guard:
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Another ADM operation is modifying this development checkout.") from None
+        yield
+
+
 def read(project, path):
     root, rules = verified_workspace(project)
     parts = workspace_path(path)
@@ -169,12 +180,7 @@ def write(project, path, content, expected, approved):
     parts = workspace_path(path)
     if not allow(rules, path):
         raise ValueError("The file is outside the approved file scope")
-    lock = os.open(root.parent / ("." + project + ".file-lock"), os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
-    with os.fdopen(lock, "r+b") as guard, open_directory(root, parts[:-1]) as fd:
-        try:
-            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError("Another workspace save is in progress. Retry after it completes.") from None
+    with workspace_lock(root, project), open_directory(root, parts[:-1]) as fd:
         name = parts[-1]
         try:
             previous, info = file_bytes(fd, name)

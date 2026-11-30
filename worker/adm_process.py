@@ -1,6 +1,7 @@
 """Run one supervised process group with bounded capture and redacted live output."""
 import base64
 import contextlib
+import fcntl
 import json
 import os
 import pathlib
@@ -10,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import urllib.parse
 
@@ -23,12 +25,14 @@ class Failed(RuntimeError):
         super().__init__(message)
         self.diagnostics = diagnostics
 
-def guard(fd, argv):
+def guard(fd, argv, tty=False):
     # This process inherits the worker lock. On parent death it kills its entire
     # process group, then the next worker can acquire the lock and recover SQLite.
     with selectors.DefaultSelector() as selector:
         selector.register(fd, selectors.EVENT_READ)
         try:
+            if tty:
+                fcntl.ioctl(0, termios.TIOCSCTTY, 0)
             child = subprocess.Popen(argv)
         except OSError:
             print(f"Cannot start {pathlib.Path(argv[0]).name}", file=sys.stderr, flush=True)
@@ -191,4 +195,5 @@ class Runner:
         return self.run(cwd, argv, label, capture=True, **options).decode(errors="replace").strip()
 
 if __name__ == "__main__":
-    sys.exit(guard(int(sys.argv[1]), sys.argv[2:]))
+    tty = sys.argv[2] == "--adm-pty"
+    sys.exit(guard(int(sys.argv[1]), sys.argv[3 if tty else 2:], tty=tty))

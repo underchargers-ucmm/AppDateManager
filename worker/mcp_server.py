@@ -169,7 +169,8 @@ def get_adm_capabilities() -> dict:
             "capabilities": ["release_config", "credential_status", "signing_preflight", "system_diagnostics",
                              "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
                              "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",
-                             "project_toolchain", "android_sdk_packages", "project_environment", "development_files"]}
+                             "project_toolchain", "android_sdk_packages", "project_environment", "development_files",
+                             "terminal_recipes"]}
 
 
 @mcp.tool()
@@ -260,6 +261,34 @@ def write_project_file(project: str, path: str, content: str, expected_sha256: s
     grant("write_project_file", project)
     return call("workspace_write", {"project": project, "path": path, "content": content,
                                     "expected_sha256": expected_sha256, "approved": approved})
+
+
+@mcp.tool()
+def get_project_terminals(project: str) -> dict:
+    """List the project's approved recipe names and recent terminal sessions."""
+    scoped(project)
+    return call("terminal_inventory", {"project": project})
+
+
+@mcp.tool()
+def start_project_terminal(project: str, recipe: str, approved: bool = False) -> int:
+    """Run the named, locally configured recipe in a supervised project PTY."""
+    grant("start_project_terminal", project)
+    return call("queue", {"project": project, "kind": "terminal", "recipe": recipe, "approved": approved})
+
+
+@mcp.tool()
+def read_project_terminal(project: str, job: int, after: int = 0, limit: int = 100) -> dict:
+    """Retrieve redacted terminal output after a cursor, prompt controls and the exit code."""
+    scoped(project)
+    return call("terminal_read", {"project": project, "job": job, "after": after, "limit": limit})
+
+
+@mcp.tool()
+def send_project_terminal_input(project: str, job: int, answer: str) -> bool:
+    """Send a locally permitted Enter, Yes or No answer to the project's active session."""
+    grant("start_project_terminal", project)
+    return call("terminal_input", {"project": project, "job": job, "answer": answer})
 
 
 

@@ -25,6 +25,7 @@ import adm_keychain as keychain
 import adm_preflight as preflight
 import adm_project_env
 import adm_sdk as sdk
+import adm_terminal as terminal
 import adm_toolchain as toolchain
 from adm_preflight import Blocked as ConfigurationBlocked
 from adm_process import Cancelled, Failed, Runner
@@ -35,7 +36,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 LABEL = APP_ID + ".worker"
 STOP = False
 NON_REPLAYABLE = ("distribute", "rollout", "device_lab", "provision_emulators", "export_artifacts",
-                  "install_project_node", "install_android_sdk")
+                  "install_project_node", "install_android_sdk", "terminal")
 
 
 def bundle_version():
@@ -451,6 +452,8 @@ def execute(job, runner, project, request):
             return "Existing development checkout preserved at base " + existing["base_sha"]
         checkout, sha = workspace(runner, project, {**job, "kind": "fetch"})
         return files.initialize(runner, project, checkout, sha, git)
+    if kind == "terminal":
+        return terminal.run(runner, project, job, request, git)
     if kind == "provision_emulators":
         import adm_avd
         return adm_avd.provision(runner, work, project, job, request)
@@ -585,6 +588,8 @@ def process(job, lock_fd):
             return
         if state == "failed" and job["kind"] in ("auto", "fetch") and not current["sha"]:
             db.execute("UPDATE projects SET poll_error=? WHERE id=?", (detail, project["id"]))
+        if job["kind"] == "terminal":
+            db.execute("DELETE FROM settings WHERE key=?", ("terminal_input:" + str(job["id"]),))
         put_setting(db, "job_diagnostic:" + str(job["id"]), diagnostic if state == "failed" else None)
         db.execute("UPDATE jobs SET state=?,detail=?,finished=? WHERE id=?", (state, detail, now, job["id"]))
 
@@ -920,6 +925,12 @@ def call(action, data):
             return files.write(project, data["path"], data["content"], data.get("expected_sha256"), data.get("approved"))
         except OSError:
             raise ValueError("The development path is missing, linked, or inaccessible.") from None
+    if action == "terminal_inventory":
+        return terminal.inventory(data["project"])
+    if action == "terminal_read":
+        return terminal.read(data["project"], data["job"], data.get("after", 0), data.get("limit", 100))
+    if action == "terminal_input":
+        return terminal.send(data["project"], data["job"], data["answer"])
     if action in ("device_lab_inventory", "device_lab_save_pair", "device_lab_enable", "device_lab_result", "device_lab_screen", "device_lab_identity", "device_lab_signing"):
         import adm_device_lab as lab
         with database() as db:
@@ -1098,6 +1109,13 @@ def call(action, data):
             raise ValueError("Unknown ADM operation")
         project = project_row(db, data["project"])
         kind = data["kind"]
+        if kind == "terminal":
+            if not files.status(project["id"])["ready"]:
+                raise ValueError("Prepare the project's development checkout first")
+            number = queue(db, project, kind, terminal.request(project, data))
+            db.commit()
+            ensure_worker()
+            return number
         if kind in sdk.SDK_JOB_KINDS:
             if project["adapter"] not in adapters.ANDROID:
                 raise ValueError("Select an Android project")

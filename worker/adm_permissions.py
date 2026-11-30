@@ -20,7 +20,7 @@ ROUTINE = frozenset({
 APPROVAL = frozenset({
     "publish_ota", "rollback_release", "update_project_release_config", "rollout_release", "distribute_artifact",
     "reconcile_release", "capture_ota_baseline", "remove_test_media", "install_project_node", "install_android_sdk",
-    "update_project_environment", "read_project_files", "write_project_file",
+    "update_project_environment", "read_project_files", "write_project_file", "start_project_terminal",
 })
 OPERATIONS = ROUTINE | APPROVAL
 PREFIXES = {"homebrew-arm": pathlib.Path("/opt/homebrew"), "homebrew-intel": pathlib.Path("/usr/local")}

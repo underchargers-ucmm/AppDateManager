@@ -10,9 +10,10 @@ import {inspectUi, interact, remotePages, targetName, visualPages, type UiComman
 import {McpPermissions} from './mcp-permissions';
 import {AndroidSdk, NodeToolchain, ProjectEnvironment} from './toolchain';
 import {WorkspaceFiles} from './workspace-files';
+import {Terminal} from './terminal';
 
 const navigation = [
-  ['Workspace', [['Dashboard', '◫'], ['Projects', '▱'], ['Development Files', '▤'], ['Build Queue', '≋'], ['Live Logs', '⌁'], ['Build History', '◷']]],
+  ['Workspace', [['Dashboard', '◫'], ['Projects', '▱'], ['Development Files', '▤'], ['Terminal', '›_'], ['Build Queue', '≋'], ['Live Logs', '⌁'], ['Build History', '◷']]],
   ['Release', [['Artifacts', '◇'], ['OTA Updates', '↗'], ['Credentials', '⚿']]],
   ['System', [['Device Lab', '▣'], ['Environment', '⊞'], ['Settings', '⚙']]],
 ] as const;
@@ -512,6 +513,12 @@ function App() {
           prepare={() => work(selected, 'prepare_workspace', {sha: selected.remote_sha ?? undefined})}
           edit={() => {go('Projects'); setEditing(selected);}}/>
         : <section className="panel"><Empty>Add a project to prepare a development checkout.</Empty></section>)}
+
+      {page === 'Terminal' && (selected
+        ? <Terminal key={selected.id} project={selected}
+          prepare={() => work(selected, 'prepare_workspace', {sha: selected.remote_sha ?? undefined})}
+          edit={() => {go('Projects'); setEditing(selected);}}/>
+        : <section className="panel"><Empty>Add a project to run terminal recipes.</Empty></section>)}
 
       {page === 'Environment' && <>
       {selected && <ProjectEnvironment key={selected.id} project={selected} busy={busy}

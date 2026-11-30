@@ -23,6 +23,7 @@ INPUT_CHOICE = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9_./-]{0,199}|https://[A-Za-z
 RUNTIME_PREFIXES = ("ADM_", "ANDROID_", "BASH_", "DYLD_", "GIT_", "JAVA_", "LD_", "NODE_", "NPM_", "PATH",
                     "PIP_", "PYTHON", "SSH_", "SSL_", "XDG_", "RUST", "CARGO_", "GRADLE_", "HOMEBREW_")
 PRIVATE_FILE = re.compile(r"dotenv|credential|secret|keystore|service[-_.]?account|google-services\.json|google-serviceinfo\.plist|\.(?:pem|key|p12|pfx|jks|mobileprovision)$", re.I)
+TERMINAL_SHELLS = {"ash", "bash", "csh", "dash", "fish", "ksh", "sh", "tcsh", "zsh", "env", "sudo", "su", "doas"}
 ACTIVE = ("queued", "running", "publishing")
 COMMANDS = ("prepare", "unit", "integration", "ui", "build")
 ADAPTERS = ("expo", "react-native", "android", "ios", "flutter", "web", "rust", "electron", "custom")
@@ -189,6 +190,29 @@ def workspace_paths(values):
         workspace_path(path.removesuffix("/"))
     return sorted(set(values))
 
+def terminal_recipes(recipes):
+    if not isinstance(recipes, dict) or len(recipes) > 24:
+        raise ValueError("Configure up to 24 named terminal recipes")
+    result = {}
+    for name, recipe in recipes.items():
+        if (not isinstance(name, str) or not NAME.fullmatch(name) or not isinstance(recipe, dict)
+                or set(recipe) - {"argv", "timeout", "prompts"}):
+            raise ValueError("Use a name, command arguments, timeout and optional prompt controls")
+        args = recipe.get("argv")
+        if not isinstance(args, list) or not 1 <= len(args) <= 32 or any(
+                not isinstance(arg, str) or not 1 <= len(arg) <= 1024 or re.search(r"[\x00-\x1f\x7f]", arg)
+                or re.search(r"(?i)(gh[pousr]_|github_pat_|sb_secret_|://[^/\s]+:[^/\s]+@|(?:password|token|secret)=)", arg)
+                for arg in args):
+            raise ValueError("Set fixed command arguments and keep credentials outside terminal recipes")
+        if not NAME.fullmatch(args[0]) or args[0].lower() in TERMINAL_SHELLS:
+            raise ValueError("Select a named development executable for this terminal recipe")
+        prompts = recipe.get("prompts", [])
+        if not isinstance(prompts, list) or len(prompts) > 3 or any(item not in ("enter", "yes", "no") for item in prompts):
+            raise ValueError("Choose Enter, Yes, or No as permitted prompt answers")
+        result[name] = {"argv": args, "timeout": integer(recipe.get("timeout", 600), 5, 7200, "Terminal timeout"),
+                        "prompts": sorted(set(prompts))}
+    return result
+
 def normalize(data, project_id=None):
     repo = data["repo"].strip()
     if not (re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+(?:\.git)?", repo)
@@ -286,6 +310,7 @@ def normalize(data, project_id=None):
         "required_env": sorted(set(required_env)), "build_env_file": build_env_file,
         "public_inputs": public_input_choices(data.get("public_inputs", {})),
         "workspace_paths": workspace_paths(data.get("workspace_paths", [])),
+        "terminal_recipes": terminal_recipes(data.get("terminal_recipes", {})),
         "min_free_gib": integer(data.get("min_free_gib", 4 if adapter in ("expo", "react-native", "android", "flutter") else 1), 1, 500, "Minimum free GiB"),
         "retries": integer(data.get("retries", 1), 0, 5, "Automatic retry count"),
         "commands": commands, "env": env, "artifacts": artifacts, "android": android, "ota": ota, "node_version": node_version,

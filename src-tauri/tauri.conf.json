@@ -61,6 +61,7 @@
       "../worker/adm_sdk.py": "worker/adm_sdk.py",
       "../worker/adm_project_env.py": "worker/adm_project_env.py",
       "../worker/adm_files.py": "worker/adm_files.py",
+      "../worker/adm_terminal.py": "worker/adm_terminal.py",
       "../worker/adm_permissions.py": "worker/adm_permissions.py",
       "../worker/adm_avd.py": "worker/adm_avd.py",
       "../worker/adm_screen.py": "worker/adm_screen.py",
