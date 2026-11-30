@@ -12,7 +12,8 @@ from adm_files import PRIVATE_TEXT
 
 VERSION = "1.65.2"
 ACTIONS = {"goto": {"path"}, "goto_origin": {"origin","path"}, "click": {"label"}, "fill": {"label", "text"},
-           "assert_text": {"text"}, "screenshot": set(), "hierarchy": set()}
+           "assert_text": {"text"}, "screenshot": set(), "hierarchy": set(),
+           "oauth_assert_authorization": {"origin","path"}, "oauth_assert_return": {"path","text"}}
 JOB_KINDS = {"browser_install", "browser_lab"}
 MAX_SCREEN = 8 * 1024 * 1024
 
@@ -42,7 +43,7 @@ def url_origin(url):
         return None
 
 
-def validate_steps(steps):
+def validate_steps(steps, oauth_test=False):
     if not isinstance(steps, list) or not 1 <= len(steps) <= 30:
         raise ValueError("Provide 1–30 Browser Lab steps")
     if not isinstance(steps[0], dict) or steps[0].get("action") != "goto":
@@ -52,14 +53,18 @@ def validate_steps(steps):
         if not isinstance(step, dict) or not isinstance(step.get("action"), str) or step["action"] not in ACTIONS:
             raise ValueError("Unsupported Browser Lab action")
         action = step["action"]
+        if action.startswith("oauth_") and not oauth_test:
+            raise ValueError("Locally authorize synthetic OAuth testing first")
+        if oauth_test and action in {"screenshot","hierarchy"}:
+            raise ValueError("OAuth test reports contain assertions only, not screenshots or page hierarchy")
         if set(step) != {"action"} | ACTIONS[action]:
             raise ValueError("Unexpected or missing Browser Lab fields")
         for field in ACTIONS[action]:
             text = step[field]
             if not isinstance(text, str) or not text or len(text) > 500 or PRIVATE_TEXT.search(text) or any(ord(c) < 32 for c in text):
                 raise ValueError("Use bounded, synthetic browser test inputs")
-        if action in ("goto","goto_origin"):
-            if action == "goto_origin":
+        if action in ("goto","goto_origin","oauth_assert_authorization","oauth_assert_return"):
+            if "origin" in step:
                 origin(step["origin"])
             p = step["path"]
             if not p.startswith("/") or p.startswith("//") or "\\" in p or urllib.parse.urlsplit(p).netloc:
@@ -68,7 +73,49 @@ def validate_steps(steps):
             screens += 1
     if screens > 8:
         raise ValueError("Capture at most eight screenshots per run")
+    if oauth_test:
+        actions = [s["action"] for s in steps]
+        if ("oauth_assert_authorization" not in actions or "oauth_assert_return" not in actions
+                or actions.index("oauth_assert_authorization") >= actions.index("oauth_assert_return")):
+            raise ValueError("Include ordered OAuth authorization and return assertions")
     return steps
+
+
+def approved_redirect(request_url, location, status, method, allowed):
+    if status not in (301,302,303,307,308) or not isinstance(location,str) or len(location)>8192:
+        raise ValueError("Unsupported synthetic OAuth redirect")
+    destination = urllib.parse.urljoin(request_url,location)
+    if url_origin(destination) not in allowed or any(ord(c)<32 for c in destination):
+        raise ValueError("OAuth redirect outside approved test origins")
+    # Only GET-style navigations are replayed. A 307/308 with a POST must
+    # preserve its body and is deliberately unsupported.
+    if method!="GET" and not (method=="POST" and status in (302,303)):
+        raise ValueError("OAuth redirect method cannot be safely replayed")
+    return destination
+
+
+def authorization_assertion(url, provider, path, app):
+    parsed=urllib.parse.urlsplit(url)
+    params=urllib.parse.parse_qs(parsed.query,keep_blank_values=True)
+    def one(name):
+        values=params.get(name,[])
+        return values[0] if len(values)==1 else ""
+    if (url_origin(url)!=provider or parsed.path!=path or one("response_type")!="code"
+            or not 16<=len(one("state"))<=2048 or one("code_challenge_method")!="S256"
+            or not re.fullmatch(r"[A-Za-z0-9_-]{43}",one("code_challenge"))
+            or url_origin(one("redirect_uri"))!=app or parsed.fragment
+            or not one("client_id")):
+        raise ValueError("Expected authorization-code request with state, S256 PKCE and approved application callback")
+    return True
+
+
+def return_assertion(url, app, path):
+    parsed=urllib.parse.urlsplit(url)
+    params=urllib.parse.parse_qs(parsed.query,keep_blank_values=True)
+    if (url_origin(url)!=app or parsed.path!=path or parsed.fragment
+            or set(params)&{"code","state","error","error_description","access_token","refresh_token","id_token","token"}):
+        raise ValueError("Expected a clean application return URL without authorization secrets or error")
+    return True
 
 
 def config(db, project):
@@ -79,17 +126,21 @@ def config(db, project):
     return result
 
 
-def configure(project, value, enabled, approved, extra_origins=None):
+def configure(project, value, enabled, approved, extra_origins=None, oauth_test=False):
     if approved is not True or type(enabled) is not bool:
         raise ValueError("Approve the dedicated test origin locally")
+    if type(oauth_test) is not bool:
+        raise ValueError("Explicit synthetic OAuth testing preference required")
     target = origin(value) if enabled else None
     if extra_origins is not None and (not isinstance(extra_origins,list) or len(extra_origins)>12):
         raise ValueError("Approve at most 12 additional trusted test origins")
     allowed = sorted({origin(x) for x in (extra_origins or [])} | {target}) if enabled else []
+    if enabled and oauth_test and len(allowed)<2:
+        raise ValueError("Authorize the test application and a separate synthetic identity provider origin")
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         current = project_row(db, project)
-        put_setting(db, "browser_lab:" + project, {"repo": current["repo"], "origin": target, "enabled": enabled, "allowed_origins": allowed})
+        put_setting(db, "browser_lab:" + project, {"repo": current["repo"], "origin": target, "enabled": enabled, "allowed_origins": allowed, "oauth_test":enabled and oauth_test})
     return status(project)
 
 
@@ -102,7 +153,7 @@ def status(project):
         cfg = config(db, project)
         jobs = [dict(r) for r in db.execute("SELECT id,state,kind,detail FROM jobs WHERE project=? AND kind IN ('browser_lab','browser_install') ORDER BY id DESC LIMIT 10", (project,))]
     return {"enabled": bool(cfg.get("enabled")), "origin": cfg.get("origin"), "allowed_origins":cfg.get("allowed_origins",[cfg["origin"]] if cfg.get("origin") else []),
-            "runtime_present": venv_python().is_file(), "runs": jobs}
+            "runtime_present": venv_python().is_file(), "oauth_test":bool(cfg.get("oauth_test")), "runs": jobs}
 
 
 def prepare(db, project, data):
@@ -113,7 +164,7 @@ def prepare(db, project, data):
         raise ValueError("Configure and authorize a test origin locally")
     result = {"configuration": cfg}
     if data["kind"] == "browser_lab":
-        result["steps"] = validate_steps(data.get("steps"))
+        result["steps"] = validate_steps(data.get("steps"), oauth_test=bool(cfg.get("oauth_test")))
     return result
 
 
@@ -142,8 +193,9 @@ def run(runner, project, job, request, work, record):
             return "Browser runtime installed; run a synthetic scenario"
         if not venv_python().is_file():
             raise ValueError("Install the dedicated Browser Lab runtime first")
-        validate_steps(request["steps"])
-        payload = {"origin": request["configuration"]["origin"], "allowed_origins":request["configuration"].get("allowed_origins",[]), "steps": request["steps"], "output": str(work)}
+        oauth_test = bool(request["configuration"].get("oauth_test"))
+        validate_steps(request["steps"], oauth_test=oauth_test)
+        payload = {"origin": request["configuration"]["origin"], "allowed_origins":request["configuration"].get("allowed_origins",[]), "steps": request["steps"], "output": str(work), "oauth_test":oauth_test}
         try:
             runner.run(work, [str(venv_python()), str(pathlib.Path(__file__).resolve()), "--scenario"], "Run isolated browser scenario",
                        input_data=json.dumps(payload).encode(), quiet=True)
@@ -168,7 +220,8 @@ def scenario(payload):
     from playwright.sync_api import sync_playwright
     target = origin(payload["origin"])
     allowed = {target} | {origin(x) for x in payload.get("allowed_origins",[])}
-    steps = validate_steps(payload["steps"])
+    oauth_test = payload.get("oauth_test") is True
+    steps = validate_steps(payload["steps"], oauth_test=oauth_test)
     work = pathlib.Path(payload["output"])
     report = {"passed": False, "steps": []}
     try:
@@ -176,22 +229,33 @@ def scenario(payload):
             browser = p.chromium.launch(headless=True)
             try:
                 context = browser.new_context(viewport={"width":1280,"height":800}, accept_downloads=False, service_workers="block")
+                redirects = []
+                redirect_failure = []
+                page = None
                 def route_request(route):
-                    # Allow only locally approved test origins; browser redirects
-                    # are intercepted again before their destination is requested.
+                    # Never let Chromium automatically follow a redirect.
+                    # Synthetic OAuth tests replay bounded main-frame GET redirects
+                    # explicitly, through the same allowlisted route handler.
                     if url_origin(route.request.url) not in allowed:
                         route.abort()
                         return
                     try:
                         response = route.fetch(max_redirects=0, timeout=5000)
                         if 300 <= response.status < 400 and response.headers.get("location"):
-                            destination = urllib.parse.urljoin(route.request.url,response.headers["location"])
-                            if url_origin(destination) not in allowed:
-                                route.fulfill(status=409,body="Unapproved redirect blocked")
-                                return
-                            # Do not use route.fulfill with redirect responses: Playwright
-                            # may skip the route handler on the redirected request.
-                            route.fulfill(status=409,body="Redirect requires explicit navigation")
+                            if oauth_test and route.request.is_navigation_request() and page is not None and route.request.frame==page.main_frame:
+                                try:
+                                    destination=approved_redirect(route.request.url,response.headers["location"],response.status,route.request.method,allowed)
+                                    if len(redirects)>=8:
+                                        raise ValueError("Too many redirects")
+                                    redirects.append(destination)
+                                    # Preserve cookies already applied by route.fetch's context;
+                                    # never emit redirect URLs or tokens to the evidence report.
+                                    route.fulfill(status=200,content_type="text/html",body="<html><body>ADM test redirect</body></html>")
+                                except ValueError:
+                                    redirect_failure.append(True)
+                                    route.fulfill(status=409,body="Synthetic OAuth redirect blocked")
+                            else:
+                                route.fulfill(status=409,body="Redirect requires explicit navigation")
                         else:
                             route.fulfill(response=response)
                     except Exception:
@@ -202,6 +266,19 @@ def scenario(payload):
                 context.on("page", lambda popup: popup.close() if popup != page else None)
                 page.set_default_timeout(5000)
                 page.set_default_navigation_timeout(10000)
+                def follow_redirects():
+                    hops=0
+                    while redirects:
+                        if redirect_failure or hops>=8 or len(redirects)!=1:
+                            raise ValueError("OAuth redirect chain blocked or ambiguous")
+                        next_url=redirects.pop(0)
+                        response=page.goto(next_url,wait_until="domcontentloaded")
+                        if response is None or response.status>=400:
+                            raise ValueError("OAuth redirect navigation failed")
+                        hops+=1
+                    if redirect_failure:
+                        raise ValueError("OAuth redirect blocked")
+                    return hops
                 for index, step in enumerate(steps, 1):
                     action = step["action"]
                     item = {"number": index, "action": action, "status": "running"}
@@ -221,6 +298,18 @@ def scenario(payload):
                             if (field.get_attribute("type") or "").lower() in {"password","file","hidden"}:
                                 raise ValueError("Sensitive or file input is not supported")
                             field.fill(step["text"])
+                        elif action == "oauth_assert_authorization":
+                            provider=origin(step["origin"])
+                            if provider not in allowed or provider==target:
+                                raise ValueError("Use the approved synthetic provider")
+                            follow_redirects()
+                            authorization_assertion(page.url,provider,step["path"],target)
+                            item["authorization_code_pkce_state"] = True
+                        elif action == "oauth_assert_return":
+                            follow_redirects()
+                            return_assertion(page.url,target,step["path"])
+                            page.get_by_text(step["text"],exact=True).wait_for(state="visible")
+                            item["clean_return_and_visible_marker"] = True
                         elif action == "assert_text":
                             page.get_by_text(step["text"], exact=True).wait_for(state="visible")
                         elif action == "hierarchy":
@@ -233,6 +322,8 @@ def scenario(payload):
                                 path.unlink()
                                 raise ValueError("Screenshot exceeds evidence size limit")
                             item["screenshot"] = path.name
+                        if oauth_test:
+                            item["redirect_hops"] = follow_redirects()
                         if url_origin(page.url) not in allowed:
                             raise ValueError("Browser left the approved test origin")
                         item["status"] = "passed"

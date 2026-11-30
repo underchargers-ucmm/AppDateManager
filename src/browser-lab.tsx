@@ -1,12 +1,13 @@
 import {useEffect,useState} from 'react';
 import {adm,type Project} from './adm';
 type Run={id:number;kind:string;state:string;detail:string};
-type Status={enabled:boolean;origin:string|null;allowed_origins?:string[];runtime_present:boolean;runs:Run[]};
+type Status={enabled:boolean;origin:string|null;allowed_origins?:string[];oauth_test?:boolean;runtime_present:boolean;runs:Run[]};
 type Result={report:unknown;screenshots:{id:number;name:string}[]};
 export function BrowserLab({project}:{project:Project}) {
   const [status,setStatus]=useState<Status>();
   const [origin,setOrigin]=useState('http://localhost:3000');
   const [extra,setExtra]=useState('');
+  const [oauthTest,setOauthTest]=useState(false);
   const [steps,setSteps]=useState(JSON.stringify([{action:'goto',path:'/'},{action:'hierarchy'},{action:'screenshot'}],null,2));
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
@@ -32,11 +33,14 @@ export function BrowserLab({project}:{project:Project}) {
       <label>Test origin<input value={origin} onChange={e=>setOrigin(e.target.value)} disabled={busy}/></label>
       <p>Approved origins: {status.allowed_origins?.join(', ')||'None'}</p>
       <label>Additional trusted test origins (one per line)<textarea rows={3} value={extra} onChange={e=>setExtra(e.target.value)} disabled={busy}/></label>
+      <label className="toggle"><input type="checkbox" checked={oauthTest} disabled={busy} onChange={e=>setOauthTest(e.target.checked)}/>Allow synthetic OAuth authorization-code + PKCE tests</label>
+      <p>OAuth mode: {status.oauth_test?'authorized':'off'}. Use a dedicated test identity provider, not real user credentials. Redirects are bounded to approved origins; screenshots and page hierarchy are disabled for OAuth runs.</p>
       <div className="actions">
-        <button disabled={busy} onClick={()=>void run(async()=>{if(window.confirm('Authorize this exact test origin for synthetic Browser Lab interaction?'))await adm('browser_configure',{project:project.id,origin,extra_origins:extra.split('\n').map(x=>x.trim()).filter(Boolean),enabled:true,approved:true});})}>Authorize origin</button>
+        <button disabled={busy} onClick={()=>void run(async()=>{if(window.confirm('Authorize these exact trusted origins and the selected synthetic OAuth test mode?'))await adm('browser_configure',{project:project.id,origin,extra_origins:extra.split('\n').map(x=>x.trim()).filter(Boolean),oauth_test:oauthTest,enabled:true,approved:true});})}>Authorize origin</button>
         <button disabled={busy||!status.enabled} onClick={()=>void run(async()=>{await adm('browser_configure',{project:project.id,enabled:false,approved:true});setScreen('');setResult(undefined);})}>Disable</button>
         <button disabled={busy||!status.enabled} onClick={()=>submit('browser_install')}>Install / verify runtime</button>
       </div>
+      {status.oauth_test && <button disabled={busy} onClick={()=>setSteps(JSON.stringify([{action:'goto',path:'/'},{action:'click',label:'Sign in with test provider'},{action:'oauth_assert_authorization',origin:status.allowed_origins?.find(x=>x!==status.origin)||'http://localhost:4000',path:'/authorize'},{action:'click',label:'Authorize test account'},{action:'oauth_assert_return',path:'/dashboard',text:'Signed in'}],null,2))}>Load OAuth test template</button>}
       <label>Scenario JSON<textarea rows={8} value={steps} onChange={e=>setSteps(e.target.value)} spellCheck={false}/></label>
       <button className="primary" disabled={busy||!status.enabled||!status.runtime_present} onClick={()=>submit('browser_lab')}>Queue scenario</button>
       {status.runs.map(r=><div className="setting-row" key={r.id}><div><b>#{r.id} · {r.kind} · {r.state}</b><small>{r.detail}</small></div>

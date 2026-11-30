@@ -25,3 +25,29 @@ class BrowserPolicyTests(unittest.TestCase):
         self.assertEqual(browser.validate_steps(steps),steps)
         with self.assertRaises(ValueError):
             browser.validate_steps([steps[0],{"action":"goto_origin","origin":"file:///tmp","path":"/"}])
+
+    def test_oauth_redirects_and_assertions(self):
+        from urllib.parse import urlencode
+        app="http://localhost:3000"
+        provider="http://localhost:4000"
+        allowed={app,provider}
+        self.assertEqual(browser.approved_redirect(app+"/login",provider+"/authorize",302,"GET",allowed),provider+"/authorize")
+        with self.assertRaises(ValueError):
+            browser.approved_redirect(app+"/login","https://outside.example/",302,"GET",allowed)
+        with self.assertRaises(ValueError):
+            browser.approved_redirect(provider+"/consent",app+"/callback",307,"POST",allowed)
+        params={"response_type":"code","state":"s"*32,"code_challenge_method":"S256","code_challenge":"a"*43,
+                "redirect_uri":app+"/callback","client_id":"test-client"}
+        self.assertTrue(browser.authorization_assertion(provider+"/authorize?"+urlencode(params),provider,"/authorize",app))
+        with self.assertRaises(ValueError):
+            browser.authorization_assertion(provider+"/authorize?"+urlencode(dict(params,code_challenge_method="plain")),provider,"/authorize",app)
+        self.assertTrue(browser.return_assertion(app+"/dashboard",app,"/dashboard"))
+        with self.assertRaises(ValueError):
+            browser.return_assertion(app+"/dashboard?code=secret",app,"/dashboard")
+        steps=[{"action":"goto","path":"/"},{"action":"oauth_assert_authorization","origin":provider,"path":"/authorize"},
+               {"action":"oauth_assert_return","path":"/dashboard","text":"Signed in"}]
+        with self.assertRaises(ValueError):
+            browser.validate_steps(steps)
+        self.assertEqual(browser.validate_steps(steps,oauth_test=True),steps)
+        with self.assertRaises(ValueError):
+            browser.validate_steps(steps+[{"action":"screenshot"}],oauth_test=True)

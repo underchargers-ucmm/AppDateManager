@@ -926,7 +926,7 @@ def call(action, data):
         if action == "browser_status":
             return browser.status(data["project"])
         if action == "browser_configure":
-            return browser.configure(data["project"], data.get("origin"), data["enabled"], data.get("approved"),data.get("extra_origins"))
+            return browser.configure(data["project"], data.get("origin"), data["enabled"], data.get("approved"),data.get("extra_origins"),data.get("oauth_test",False))
         return browser.evidence(data["project"], data["job"], data.get("artifact") if action == "browser_screen" else None)
     if action.startswith("cloud_"):
         import adm_cloud as cloud
