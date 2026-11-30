@@ -22,6 +22,9 @@ TABLES = {"adm_projects", "adm_installations", "adm_features", "adm_notes", "adm
           "adm_job_summaries", "adm_test_results"}
 MAX_PENDING = 1000
 MAX_MIRROR = 20000
+AUTO_INTERVAL = 120
+AUTO_MAX_BACKOFF = 900
+MAX_LEASE_WINDOW = 900
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -79,6 +82,32 @@ def state(db, owner):
     return store.setting(db, state_key(owner), {"enabled": [], "cursor": 0, "mirror": {}, "outbox": [], "last_sync": None})
 
 
+def automation(db, owner):
+    return store.setting(db, "cloud_automation:" + owner, {"projects": {}, "leases": {}})
+
+
+def save_automation(db, owner, value):
+    store.put_setting(db, "cloud_automation:" + owner, value)
+
+
+def set_automatic(project, enabled, approved):
+    if approved is not True or type(enabled) is not bool:
+        raise ValueError("Approve automatic synchronization locally")
+    with serialized(), store.database() as db:
+        owner = active(db)
+        require_enabled(db, owner, project)
+        value = automation(db, owner)
+        if enabled:
+            value["projects"][project] = {"next_at": 0, "failures": 0, "status": "scheduled"}
+        else:
+            value["projects"].pop(project, None)
+            for entry in value["leases"].values():
+                if entry["project"] == project and entry["status"] == "active":
+                    entry["status"] = "stopped"
+        save_automation(db, owner, value)
+    return {"automatic": enabled}
+
+
 def persist(db, owner, data):
     store.put_setting(db, state_key(owner), data)
 
@@ -132,6 +161,9 @@ def account(action, email=None, password=None):
             keychain.change(KEYCHAIN_PROJECT, KEYCHAIN_NAME)
             with store.database() as db:
                 store.put_setting(db, "cloud_owner", None)
+                if owner:
+                    # Never resume old automatic transfers or renewals after sign-out.
+                    save_automation(db, owner, {"projects": {}, "leases": {}})
             return {"signed_in": False, "server_revoked": revoked}
         if action not in {"signin", "signup"} or not isinstance(email, str) or len(email) > 320 or "@" not in email or not isinstance(password, str) or not 8 <= len(password) <= 1024:
             raise ValueError("Enter your ADM account email and password (at least eight characters)")
@@ -185,8 +217,15 @@ def set_enabled(project, enabled, approved):
         data = state(db, owner)
         if enabled and project not in data["enabled"]:
             data["enabled"].append(project)
-        elif not enabled and project in data["enabled"]:
-            data["enabled"].remove(project)
+        elif not enabled:
+            if project in data["enabled"]:
+                data["enabled"].remove(project)
+            value = automation(db, owner)
+            value["projects"].pop(project, None)
+            for entry in value["leases"].values():
+                if entry["project"] == project and entry["status"] == "active":
+                    entry["status"] = "stopped"
+            save_automation(db, owner, value)
         persist(db, owner, data)
         return {"enabled": enabled}
 
@@ -360,23 +399,165 @@ def maintenance(project, receipt_days, archive_days, apply, approved):
                        {"p_receipt_days":receipt_days,"p_archive_days":archive_days,"p_limit":100,"p_apply":apply},token(owner))
 
 
-def lease(project, action, resource, session_id, lease_id, fence, ttl, approved):
+def lease(project, action, resource, session_id, lease_id, fence, ttl, approved, auto_renew_seconds=0):
     if action not in {"inspect","acquire","renew","release"} or (action != "inspect" and approved is not True):
         raise ValueError("Approve a supported cooperative lease operation")
     if not isinstance(resource,str) or not re.fullmatch(r"[a-z][a-z0-9_.:/-]{0,159}",resource):
         raise ValueError("Use a canonical project-scoped resource name")
+    if type(auto_renew_seconds) is not int or not 0 <= auto_renew_seconds <= MAX_LEASE_WINDOW:
+        raise ValueError("Choose an automatic renewal window of at most 900 seconds")
+    if auto_renew_seconds and (action != "acquire" or type(ttl) is not int or not 120 <= ttl <= 300):
+        raise ValueError("Automatic renewal requires acquisition with TTL 120–300 seconds")
     with serialized():
         with store.database() as db:
             owner = active(db)
             local, data = require_enabled(db, owner, project)
             pid, _ = project_identity(local)
+            if auto_renew_seconds and project not in automation(db, owner)["projects"]:
+                raise ValueError("Enable automatic cloud synchronization locally first")
             if action != "inspect":
                 row = known_record(data,"adm_sessions",owner_id(session_id))
                 if not row or row.get("project_id") != pid or row.get("installation_id") != installation(db):
                     raise ValueError("Use a synchronized session belonging to this installation and project")
-        return request("/rest/v1/rpc/adm_resource_lease",
-                       {"p_action":action,"p_project":pid,"p_resource":resource,"p_session":session_id,
-                        "p_lease":lease_id,"p_fence":fence,"p_ttl":ttl},token(owner))
+        result = request("/rest/v1/rpc/adm_resource_lease",
+                         {"p_action":action,"p_project":pid,"p_resource":resource,"p_session":session_id,
+                          "p_lease":lease_id,"p_fence":fence,"p_ttl":ttl},token(owner))
+        with store.database() as db:
+            value = automation(db, owner)
+            leases = value["leases"]
+            if action == "acquire" and auto_renew_seconds and result.get("status") == "acquired":
+                # Same lease UUID never extends the originally authorized window.
+                if lease_id not in leases:
+                    now = time.time()
+                    leases[lease_id] = {"project":project,"cloud_project":pid,"resource":resource,
+                        "session_id":session_id,"lease_id":lease_id,"fence":result["fence"],"ttl":ttl,
+                        "until":now + auto_renew_seconds,"expires_at":lease_expiry(result),
+                        "next_at":now + ttl / 3,"status":"active"}
+                result["automatic_until"] = leases[lease_id]["until"]
+            elif action == "release" and lease_id in leases and leases[lease_id]["fence"] == fence:
+                leases[lease_id]["status"] = "stopped"
+            elif action == "renew" and lease_id in leases and leases[lease_id]["fence"] == fence:
+                entry = leases[lease_id]
+                if result.get("status") == "renewed" and entry["status"] == "active":
+                    entry["expires_at"] = lease_expiry(result)
+                    entry["next_at"] = time.time() + entry["ttl"] / 3
+                elif result.get("status") in ("expired","lost"):
+                    entry["status"] = "lost"
+            save_automation(db, owner, value)
+        return result
+
+
+def lease_expiry(result):
+    try:
+        return datetime.datetime.fromisoformat(result["expires_at"].replace("Z","+00:00")).timestamp()
+    except (KeyError, ValueError, TypeError, AttributeError):
+        raise ValueError("Cloud lease response is missing a valid expiration") from None
+
+
+def auto_lease_tick(owner):
+    # Do at most one renewal per cycle. Never reacquire a lost or expired lease.
+    with serialized():
+        with store.database() as db:
+            if active(db) != owner:
+                return False
+            value = automation(db, owner)
+            now = time.time()
+            for item in value["leases"].values():
+                if item["status"] != "active":
+                    continue
+                if now >= item["expires_at"]:
+                    item["status"] = "lost"
+                elif now >= item["until"] or item["project"] not in value["projects"]:
+                    item["status"] = "stopped"
+            due = sorted((x for x in value["leases"].values()
+                          if x["status"] == "active" and x["next_at"] <= now),
+                         key=lambda x: x["expires_at"])
+            save_automation(db, owner, value)
+            if not due:
+                return False
+            item = due[0]
+            _, data = require_enabled(db, owner, item["project"])
+            row = known_record(data, "adm_sessions", item["session_id"])
+            if not row or row.get("status") != "active" or row.get("archived_at"):
+                item["status"] = "stopped"
+                save_automation(db, owner, value)
+                return True
+        # Renew no longer than the remaining authorized window, and only if
+        # still live. The server may reject an already expired fence.
+        ttl = min(item["ttl"], int(item["until"] - time.time()))
+        if ttl < 15:
+            item["status"] = "stopped"
+        else:
+            try:
+                result = request("/rest/v1/rpc/adm_resource_lease",
+                    {"p_action":"renew","p_project":item["cloud_project"],"p_resource":item["resource"],
+                     "p_session":item["session_id"],"p_lease":item["lease_id"],
+                     "p_fence":item["fence"],"p_ttl":ttl}, token(owner))
+                if result.get("status") != "renewed" or result.get("fence") != item["fence"]:
+                    item["status"] = "lost"
+                else:
+                    item["expires_at"] = lease_expiry(result)
+                    item["next_at"] = time.time() + max(5, ttl / 3)
+            except ValueError:
+                # A failed renewal is uncertain; fail closed, don't retry or reacquire.
+                item["status"] = "uncertain"
+        with store.database() as db:
+            save_automation(db, owner, value)
+        return True
+
+
+def automatic_tick():
+    """One small, best-effort unit; separate from build/device worker execution."""
+    with store.database() as db:
+        owner = store.setting(db, "cloud_owner", None)
+        if not owner or store.setting(db, "self_update_pending", None):
+            return
+        value = automation(db, owner)
+    if not value["projects"]:
+        return
+    try:
+        if auto_lease_tick(owner):
+            return
+    except ValueError:
+        return
+    now = time.time()
+    due = sorted((p for p, info in value["projects"].items() if info["next_at"] <= now),
+                 key=lambda p: value["projects"][p]["next_at"])
+    if not due:
+        return
+    project = due[0]
+    try:
+        result = sync(project, True, automatic=True, expected_owner=owner)
+        failure = False
+        status_value = "conflict" if result.get("conflicts") else "synced"
+        delay = 10 if result.get("has_more") or (result.get("remaining") and not result.get("conflicts")) else AUTO_INTERVAL
+    except ValueError:
+        failure = True
+        status_value = "retrying"
+        delay = AUTO_INTERVAL
+    with serialized(), store.database() as db:
+        if store.setting(db, "cloud_owner", None) != owner:
+            return
+        value = automation(db, owner)
+        entry = value["projects"].get(project)
+        if not entry:
+            return
+        entry["failures"] = min(6, entry["failures"] + 1) if failure else 0
+        if failure:
+            delay = min(AUTO_MAX_BACKOFF, AUTO_INTERVAL * 2 ** (entry["failures"] - 1))
+        entry.update(status=status_value, next_at=time.time()+delay)
+        save_automation(db, owner, value)
+
+
+def automation_loop(stop):
+    while not stop.wait(5):
+        try:
+            automatic_tick()
+        except Exception:
+            # No remote diagnostics or credentials are logged. A cloud failure
+            # must never stop or delay the local build queue.
+            if stop.wait(15):
+                return
 
 
 def pull(owner, access):
@@ -406,17 +587,20 @@ def pull(owner, access):
     return bool(result.get("has_more"))
 
 
-def sync(project, approved):
+def sync(project, approved, automatic=False, expected_owner=None):
     if approved is not True:
         raise ValueError("Approve sending pending sanitized project metadata")
     with serialized():
         with store.database() as db:
             owner = active(db)
             _, data = require_enabled(db, owner, project)
+            if automatic and (owner != expected_owner or project not in automation(db, owner)["projects"]):
+                raise ValueError("Automatic synchronization is no longer authorized")
         access = token(owner)
         more = False
-        # Pull at most two pages before and after each bounded send batch.
-        for _ in range(2):
+        # Automatic cycles deliberately bound network work so leases get a turn.
+        pages = 1 if automatic else 2
+        for _ in range(pages):
             more = pull(owner, access)
             if not more:
                 break
@@ -424,11 +608,14 @@ def sync(project, approved):
             return {"applied": 0, "has_more": True, "message": "Pull backlog remains; synchronize again before sending"}
         applied = 0
         conflicts = 0
-        for _ in range(10):
+        for _ in range(1 if automatic else 10):
             with store.database() as db:
                 data = state(db, owner)
                 pending = next((x for x in data["outbox"] if x["project"] == project), None)
-            if not pending or pending["state"] == "conflict":
+            if not pending:
+                break
+            if pending["state"] == "conflict":
+                conflicts += 1
                 break
             result = request("/rest/v1/rpc/adm_sync_push",
                              {"p_table": pending["table"], "p_id": pending["id"], "p_expected": pending["expected"],
@@ -460,7 +647,7 @@ def sync(project, approved):
                 persist(db, owner, data)
             if conflicts:
                 break
-        for _ in range(2):
+        for _ in range(pages):
             more = pull(owner, access)
             if not more:
                 break
@@ -505,6 +692,13 @@ def status(project=None):
                 if table != "adm_installations":
                     rows.append({"table": table, "row": row})
         entries = [x for x in data["outbox"] if x["project"] == project]
+        auto = automation(db, owner)
+        now = time.time()
+        leases = [{**x, "status": "lost" if x["status"] == "active" and now >= x["expires_at"]
+                   else "stopped" if x["status"] == "active" and now >= x["until"] else x["status"]}
+                  for x in auto["leases"].values() if x["project"] == project]
         return {"signed_in": True, "enabled": True, "pending": len(entries),
+                "automatic": project in auto["projects"], "automatic_status": auto["projects"].get(project),
+                "automatic_leases": leases,
                 "conflicts": [x for x in entries if x["state"] == "conflict"], "last_sync": data["last_sync"],
                 "mirror_count": len(rows), "records": rows[-100:]}

@@ -407,11 +407,11 @@ def queue_cloud_session(project: str, label: str, status: str, summary: str = ""
 @mcp.tool()
 def coordinate_cloud_resource(project: str, operation: str, resource: str, session_id: str | None = None,
                               lease_id: str | None = None, fence: int | None = None, ttl: int = 60,
-                              approved: bool = False) -> dict:
-    """Use cooperative cloud leases; never authorizes or replaces local worker locks."""
+                              approved: bool = False, auto_renew_seconds: int = 0) -> dict:
+    """Use cooperative cloud leases; optional bounded renewal requires local automatic sync opt-in. Never replaces local worker locks."""
     grant("coordinate_cloud_lease", project)
     return call("cloud_lease", {"project":project,"operation":operation,"resource":resource,"session_id":session_id,
-                                "lease_id":lease_id,"fence":fence,"ttl":ttl,"approved":approved})
+                                "lease_id":lease_id,"fence":fence,"ttl":ttl,"approved":approved,"auto_renew_seconds":auto_renew_seconds})
 
 
 @mcp.tool()

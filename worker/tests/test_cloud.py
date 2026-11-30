@@ -43,6 +43,26 @@ class CloudClientTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Synchronize"):
                 cloud.queue_job_history(project, True)
 
+    def test_automatic_sync_opt_in_and_backoff(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(store,"ROOT",pathlib.Path(tmp)):
+            owner = str(uuid.uuid4())
+            with store.database() as db:
+                project = store.save_project(db, {"name":"One","repo":"https://github.com/example/one"})["id"]
+                store.put_setting(db,"cloud_owner",owner)
+            cloud.set_enabled(project, True, True)
+            with mock.patch.object(cloud,"sync",side_effect=ValueError("offline")) as send:
+                cloud.automatic_tick()
+                send.assert_not_called()
+                cloud.set_automatic(project,True,True)
+                cloud.automatic_tick()
+                send.assert_called_once_with(project,True,automatic=True,expected_owner=owner)
+                cloud.automatic_tick()
+                self.assertEqual(send.call_count,1)
+                self.assertEqual(cloud.status(project)["automatic_status"]["status"],"retrying")
+                cloud.set_enabled(project,False,True)
+                cloud.automatic_tick()
+                self.assertEqual(send.call_count,1)
+
     def test_account_isolation_and_stable_operations(self):
         owner = str(uuid.uuid4())
         record = str(uuid.uuid4())

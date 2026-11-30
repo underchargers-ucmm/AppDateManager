@@ -14,6 +14,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 
@@ -664,6 +665,8 @@ def recover_device_network():
 def run_worker(once=False, wait_lock=False):
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(ROOT / "worker.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    cloud_stop = threading.Event()
+    cloud_thread = None
     try:
         while True:
             try:
@@ -675,9 +678,17 @@ def run_worker(once=False, wait_lock=False):
                 time.sleep(2)
         recover()
         recover_device_network()
+        if not once:
+            import adm_cloud
+            cloud_thread = threading.Thread(target=adm_cloud.automation_loop, args=(cloud_stop,), daemon=True,
+                                            name="adm-cloud")
+            cloud_thread.start()
         while not STOP:
             job = claim(once)
             if job == "restart":
+                cloud_stop.set()
+                if cloud_thread:
+                    cloud_thread.join(timeout=2)
                 os.execv(sys.executable, [sys.executable, *sys.argv])
             if job:
                 process(job, fd)
@@ -686,6 +697,9 @@ def run_worker(once=False, wait_lock=False):
             if not job:
                 time.sleep(1)
     finally:
+        cloud_stop.set()
+        if cloud_thread:
+            cloud_thread.join(timeout=2)
         os.close(fd)
 
 def ensure_worker():
@@ -913,6 +927,11 @@ def call(action, data):
             return cloud.account(data["operation"], data.get("email"), data.get("password"))
         if action == "cloud_enable":
             return cloud.set_enabled(data["project"], data["enabled"], data.get("approved"))
+        if action == "cloud_automatic":
+            result = cloud.set_automatic(data["project"], data["enabled"], data.get("approved"))
+            if data["enabled"]:
+                ensure_worker()
+            return result
         if action == "cloud_queue_project":
             return cloud.queue_project(data["project"], data.get("approved"))
         if action == "cloud_queue_note":
@@ -929,7 +948,7 @@ def call(action, data):
                                      data.get("apply",False), data.get("approved"))
         if action == "cloud_lease":
             return cloud.lease(data["project"],data["operation"],data["resource"],data.get("session_id"),
-                               data.get("lease_id"),data.get("fence"),data.get("ttl",60),data.get("approved"))
+                               data.get("lease_id"),data.get("fence"),data.get("ttl",60),data.get("approved"),data.get("auto_renew_seconds",0))
         if action == "cloud_sync":
             return cloud.sync(data["project"], data.get("approved"))
         if action == "cloud_discard_conflict":
