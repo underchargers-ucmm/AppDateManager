@@ -27,6 +27,7 @@ import adm_project_env
 import adm_sdk as sdk
 import adm_terminal as terminal
 import adm_toolchain as toolchain
+import adm_workflow as workflow
 from adm_preflight import Blocked as ConfigurationBlocked
 from adm_process import Cancelled, Failed, Runner
 from adm_store import (ACTIVE, APP_ID, ENV, ROOT, SHA, contained, database, digest_file, encode,
@@ -618,7 +619,11 @@ def claim(once=False):
                 queue(db, project, "auto")
             except sqlite3.IntegrityError:
                 continue
-        job = db.execute("""SELECT * FROM jobs WHERE state='queued' AND cancel=0 AND available<=?
+        workflow.skip_blocked(db, now)
+        job = db.execute("""SELECT * FROM jobs AS candidate WHERE state='queued' AND cancel=0 AND available<=?
+                            AND (json_extract(candidate.request,'$.after_job') IS NULL OR EXISTS (
+                              SELECT 1 FROM jobs AS parent WHERE parent.id=json_extract(candidate.request,'$.after_job')
+                              AND parent.state='success'))
                             ORDER BY (kind='auto'),id LIMIT 1""", (time.time(),)).fetchone()
         if job:
             db.execute("UPDATE jobs SET state='running',attempt=attempt+1,started=? WHERE id=?", (now, job["id"]))
@@ -1105,6 +1110,12 @@ def call(action, data):
             db.commit()
             ensure_worker()
             return old["id"]
+        if action == "queue_project_checks":
+            project = project_row(db, data["project"])
+            receipt = workflow.enqueue(db, project, data["sha"], data["steps"], data.get("format", "apk"))
+            db.commit()
+            ensure_worker()
+            return receipt
         if action != "queue":
             raise ValueError("Unknown ADM operation")
         project = project_row(db, data["project"])

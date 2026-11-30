@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """ADM's local stdio MCP bridge. Writes require a granted tool and project ID."""
 import argparse
+import asyncio
 import base64
 import os
+import time
 
 from mcp.server.fastmcp import FastMCP, Image
 
-from adm_store import database, project_row, setting
+from adm_store import ACTIVE, database, integer, project_row, setting
 from adm_worker import bundle_version, call, configured_env, project_environment, worker_active
 import adm_android
 import adm_remote
 import adm_permissions as permissions
+import adm_workflow as workflow
 
 mcp = FastMCP("AppDateManager")
 WRITES = permissions.OPERATIONS
@@ -112,6 +115,58 @@ def job_status(job):
         raise ValueError("Job not found")
     return dict(row)
 
+
+@mcp.tool()
+async def wait_for_project_job(project: str, job: int, timeout_seconds: int = 15,
+                               after: int = 0, log_contains: str | None = None, log_limit: int = 0) -> dict:
+    """Wait up to 20 seconds for a project job to finish or emit a literal log match."""
+    scoped(project)
+    timeout_seconds = integer(timeout_seconds, 0, 20, "Wait seconds")
+    after = integer(after, 0, 2**53 - 1, "Log cursor")
+    log_limit = integer(log_limit, 0, 50, "Log page size")
+    if log_contains is not None and not 1 <= len(log_contains) <= 120:
+        raise ValueError("Use a literal log term of one to 120 characters")
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        row = job_status(job)
+        if row["project"] != project:
+            raise ValueError("Job not found in this project")
+        match = None
+        if log_contains is not None:
+            with database() as db:
+                match = db.execute("""SELECT id,substr(message,1,800) AS message FROM logs
+                    WHERE job=? AND id>? AND instr(lower(message),lower(?))>0 ORDER BY id LIMIT 1""",
+                    (job, after, log_contains)).fetchone()
+        if match or row["state"] not in ACTIVE or time.monotonic() >= deadline:
+            scoped(project)
+            logs = []
+            if log_limit:
+                with database() as db:
+                    logs = [dict(log) for log in db.execute(
+                        "SELECT id,substr(message,1,800) AS message FROM logs WHERE job=? AND id>? ORDER BY id LIMIT ?",
+                        (job, after, log_limit))]
+            condition = "log_match" if match else "finished" if row["state"] not in ACTIVE else "timeout"
+            return {"job": job, "state": row["state"], "sha": row["sha"], "detail": row["detail"],
+                    "condition": condition, "match": dict(match) if match else None, "logs": logs,
+                    "cursor": logs[-1]["id"] if logs else after}
+        await asyncio.sleep(min(.3, max(0, deadline - time.monotonic())))
+
+
+@mcp.tool()
+def queue_project_checks(project: str, sha: str, steps: list[str], format: str = "apk") -> dict:
+    """Start an ordered, stop-on-failure preflight, test, or local build chain at one Git SHA."""
+    for step in workflow.stages(steps):
+        grant(workflow.STAGE_GRANTS[step], project)
+    return call("queue_project_checks", {"project": project, "sha": sha, "steps": steps, "format": format})
+
+
+@mcp.tool()
+def get_project_check_batch(project: str, batch: int) -> dict:
+    """Read the ordered stage receipts of a project validation chain."""
+    scoped(project)
+    return workflow.status(project, batch)
+
+
 @mcp.tool()
 def get_build_logs(job: int, after: int = 0) -> list[dict]:
     """Read the next page of redacted log entries after the supplied cursor."""
@@ -170,7 +225,7 @@ def get_adm_capabilities() -> dict:
                              "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
                              "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",
                              "project_toolchain", "android_sdk_packages", "project_environment", "development_files",
-                             "terminal_recipes"]}
+                             "terminal_recipes", "job_wait", "pinned_check_batches"]}
 
 
 @mcp.tool()
