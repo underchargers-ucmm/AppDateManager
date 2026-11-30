@@ -8,7 +8,7 @@ import {DeviceLab} from './device-lab';
 import {NavIcon} from './nav-icon';
 import {inspectUi, interact, remotePages, targetName, visualPages, type UiCommand} from './remote-ui';
 import {McpPermissions} from './mcp-permissions';
-import {NodeToolchain} from './toolchain';
+import {AndroidSdk, NodeToolchain} from './toolchain';
 
 const navigation = [
   ['Workspace', [['Dashboard', '◫'], ['Projects', '▱'], ['Build Queue', '≋'], ['Live Logs', '⌁'], ['Build History', '◷']]],
@@ -512,6 +512,13 @@ function App() {
           text: `Verify and select Node ${version} for ${selected.name}? ADM will download it into its managed toolchain directory if needed.`,
           label: 'Continue',
           run: () => jobAction(selected, 'install_project_node', {version, expected_revision: revision, approved: true}),
+        })}/>}
+      {selected && androidAdapters.has(selected.adapter) && <AndroidSdk key={selected.id} project={selected} busy={busy}
+        refreshCatalog={() => work(selected, 'refresh_android_sdk')}
+        install={(packages, revision) => setConfirm({
+          text: `Install ${packages.join(', ')} in the Android SDK configured for ${selected.name}?`,
+          label: 'Install packages',
+          run: () => jobAction(selected, 'install_android_sdk', {packages, expected_revision: revision, approved: true}),
         })}/>}
       <section className="panel">
         <div className="section-heading"><div><h2>Toolchain diagnostics</h2><small>{projectId ? selected?.name : 'Default local environment'}</small></div>

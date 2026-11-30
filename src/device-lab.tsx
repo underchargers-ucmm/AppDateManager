@@ -99,7 +99,7 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
       <div className="setting-row"><div><b>Production signing preflight</b><small>Compare the existing local keystore alias to the independently verified release certificate pins; passwords stay in Keychain.</small>{signing&&<small role="status">{signing.status}: {signing.detail}</small>}</div><button disabled={busy} onClick={()=>void checkSigning()}>Check local keystore</button></div>
     </section>
     <section className="panel"><h2>Two-device test identities</h2>
-      <p>Assign two dedicated Android test devices. Create Google Play AVDs in Android Studio or connect test phones with authorized ADB. Sign in manually with dedicated accounts. Never use real user accounts or credentials in automation.</p>
+      <p>Assign two dedicated Android test devices. Install a compatible image in Environment, then create the Client and Tasker AVDs below, or connect authorized test phones. Sign in with dedicated test accounts.</p>
       {message && <p role="status">{message}</p>}
       {inventory && !inventory.pair && <div className="actions">
         <label>Installed Android image<select value={image} onChange={e => setImage(e.target.value)}>

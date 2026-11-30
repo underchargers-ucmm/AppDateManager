@@ -169,7 +169,7 @@ def get_adm_capabilities() -> dict:
             "capabilities": ["release_config", "credential_status", "signing_preflight", "system_diagnostics",
                              "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
                              "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",
-                             "project_toolchain"]}
+                             "project_toolchain", "android_sdk_packages"]}
 
 
 @mcp.tool()
@@ -184,6 +184,28 @@ def install_project_node(project: str, version: str, expected_revision: str, app
     """Install and select an exact catalogued Node release for a single project."""
     grant("install_project_node", project)
     return call("queue", {"project": project, "kind": "install_project_node", "version": version,
+                          "expected_revision": expected_revision, "approved": approved})
+
+
+@mcp.tool()
+def get_android_sdk(project: str) -> dict:
+    """Read installed and catalogued SDK packages and host-compatible images."""
+    scoped(project)
+    return call("android_sdk", {"project": project})
+
+
+@mcp.tool()
+def refresh_android_sdk(project: str) -> int:
+    """Queue discovery of stable SDK packages for the project's configured SDK and host."""
+    grant("refresh_android_sdk", project)
+    return call("queue", {"project": project, "kind": "refresh_android_sdk"})
+
+
+@mcp.tool()
+def install_android_sdk(project: str, packages: list[str], expected_revision: str, approved: bool = False) -> int:
+    """Install one to eight catalogued SDK packages after separate local grant and approval."""
+    grant("install_android_sdk", project)
+    return call("queue", {"project": project, "kind": "install_android_sdk", "packages": packages,
                           "expected_revision": expected_revision, "approved": approved})
 
 

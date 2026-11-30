@@ -1,5 +1,6 @@
 """Run one supervised process group with bounded capture and redacted live output."""
 import base64
+import contextlib
 import json
 import os
 import pathlib
@@ -8,6 +9,7 @@ import selectors
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 
@@ -27,7 +29,7 @@ def guard(fd, argv):
     with selectors.DefaultSelector() as selector:
         selector.register(fd, selectors.EVENT_READ)
         try:
-            child = subprocess.Popen(argv, stdin=subprocess.DEVNULL)
+            child = subprocess.Popen(argv)
         except OSError:
             print(f"Cannot start {pathlib.Path(argv[0]).name}", file=sys.stderr, flush=True)
             return 127
@@ -103,7 +105,8 @@ class Runner:
         if time.monotonic() >= self.deadline:
             raise Failed("Job timed out")
 
-    def run(self, cwd, argv, label, *, env=None, capture=False, capture_stderr=False, quiet=False, limit=8_388_608):
+    def run(self, cwd, argv, label, *, env=None, capture=False, capture_stderr=False, quiet=False, limit=8_388_608,
+            input_data=None):
         self.check()
         self.log(label)
         read, write = os.pipe()
@@ -112,12 +115,18 @@ class Runner:
         output, lines = bytearray(), {"out": bytearray(), "err": bytearray()}
         suppress_line = {"out": False, "err": False}
         try:
-            process = subprocess.Popen(
-                [sys.executable, str(pathlib.Path(__file__).resolve()), str(read), *argv],
-                cwd=cwd, env={**self.env, **(env or {})}, start_new_session=True,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                pass_fds=(read, self.lock_fd),
-            )
+            with contextlib.ExitStack() as stack:
+                stdin = subprocess.DEVNULL
+                if input_data is not None:
+                    stdin = stack.enter_context(tempfile.TemporaryFile())
+                    stdin.write(input_data)
+                    stdin.seek(0)
+                process = subprocess.Popen(
+                    [sys.executable, str(pathlib.Path(__file__).resolve()), str(read), *argv],
+                    cwd=cwd, env={**self.env, **(env or {})}, start_new_session=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=stdin,
+                    pass_fds=(read, self.lock_fd),
+                )
             os.close(read)
             read = None
             with selectors.DefaultSelector() as selector:

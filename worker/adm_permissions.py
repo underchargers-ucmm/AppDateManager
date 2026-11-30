@@ -14,9 +14,9 @@ from adm_store import ROOT, database, project_row, put_setting, setting
 PROTOCOL = 5
 ROUTINE = frozenset({
     "fetch_repository", "run_tests", "start_build", "cancel_build", "retry_build", "run_preflight",
-    "verify_project_signing", "run_device_lab", "provision_emulators", "control_adm_ui", "export_artifacts",
+    "verify_project_signing", "run_device_lab", "provision_emulators", "control_adm_ui", "export_artifacts", "refresh_android_sdk",
 })
-APPROVAL = frozenset({"publish_ota", "rollback_release", "update_project_release_config", "rollout_release", "distribute_artifact", "reconcile_release", "capture_ota_baseline", "remove_test_media", "install_project_node"})
+APPROVAL = frozenset({"publish_ota", "rollback_release", "update_project_release_config", "rollout_release", "distribute_artifact", "reconcile_release", "capture_ota_baseline", "remove_test_media", "install_project_node", "install_android_sdk"})
 OPERATIONS = ROUTINE | APPROVAL
 PREFIXES = {"homebrew-arm": pathlib.Path("/opt/homebrew"), "homebrew-intel": pathlib.Path("/usr/local")}
 PROFILE = re.compile(r"[a-z][a-z0-9-]{0,47}")

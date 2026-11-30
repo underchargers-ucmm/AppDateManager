@@ -12,16 +12,20 @@ IMAGE = re.compile(r"system-images;android-\d{2,3};(?:google_apis(?:_playstore)?
 CAMERAS = ("emulated", "virtualscene", "none")
 
 
+def compatible(image):
+    abi = {"arm64": "arm64-v8a", "aarch64": "arm64-v8a", "x86_64": "x86_64"}.get(platform.machine())
+    return bool(abi and IMAGE.fullmatch(image) and image.endswith(";" + abi))
+
+
 def images(env):
     sdk = env.get("ANDROID_HOME")
     if not sdk:
         return []
     root = pathlib.Path(sdk)
-    abi = {"arm64": "arm64-v8a", "aarch64": "arm64-v8a", "x86_64": "x86_64"}.get(platform.machine())
     result = []
     for prop in root.glob("system-images/android-*/*/*/source.properties"):
         identifier = ";".join(prop.parent.relative_to(root).parts)
-        if abi and IMAGE.fullmatch(identifier) and prop.parent.name == abi:
+        if compatible(identifier):
             result.append(identifier)
     return sorted(result)
 
@@ -70,7 +74,8 @@ def provision(runner, cwd, project, job, options):
         installed = runner.text(cwd, [emulator, "-list-avds"], "Check existing local AVDs", quiet=True).splitlines()
         if row["avd"] not in installed:
             runner.run(cwd, [manager, "create", "avd", "--name", row["avd"], "--package",
-                             options["image"], "--device", "pixel"], "Create dedicated test AVD", quiet=True)
+                             options["image"], "--device", "pixel"], "Create dedicated test AVD", quiet=True,
+                       input_data=b"no\n")
     lab.save_pair(project["id"], pair, runner.env, provision_job=job["id"])
     return "Dedicated Client and Tasker AVDs are paired. Authorize the pair locally before running tests."
 

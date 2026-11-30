@@ -22,6 +22,7 @@ import adm_android as android
 import adm_expo as expo
 import adm_keychain as keychain
 import adm_preflight as preflight
+import adm_sdk as sdk
 import adm_toolchain as toolchain
 from adm_preflight import Blocked as ConfigurationBlocked
 from adm_process import Cancelled, Failed, Runner
@@ -31,6 +32,8 @@ from adm_store import (ACTIVE, APP_ID, ENV, ROOT, SHA, contained, database, dige
 HERE = pathlib.Path(__file__).resolve().parent
 LABEL = APP_ID + ".worker"
 STOP = False
+NON_REPLAYABLE = ("distribute", "rollout", "device_lab", "provision_emulators", "export_artifacts",
+                  "install_project_node", "install_android_sdk")
 
 
 def bundle_version():
@@ -438,6 +441,8 @@ def execute(job, runner, project, request):
         return adm_artifacts.export(runner, project["id"], job["id"], request, work, recorder(job))
     if kind == "install_project_node":
         return toolchain.run(runner, work, job, request)
+    if kind in sdk.SDK_JOB_KINDS:
+        return sdk.run(runner, work, project, job, request)
     if kind == "provision_emulators":
         import adm_avd
         return adm_avd.provision(runner, work, project, job, request)
@@ -611,11 +616,13 @@ def recover():
         db.execute("UPDATE releases SET state='uncertain' WHERE state='submitting'")
         db.execute("UPDATE jobs SET state='uncertain',detail='Worker interrupted during Expo publication. Reconcile the receipt.',finished=? WHERE state='publishing'",
                    (time.time(),))
-        db.execute("""UPDATE jobs SET state=CASE WHEN cancel=1 THEN 'cancelled' WHEN kind IN ('distribute','rollout','device_lab','provision_emulators','export_artifacts','install_project_node') THEN 'failed'
+        placeholders = ",".join("?" for _ in NON_REPLAYABLE)
+        db.execute(f"""UPDATE jobs SET state=CASE WHEN cancel=1 THEN 'cancelled' WHEN kind IN ({placeholders}) THEN 'failed'
                     WHEN attempt>json_extract(snapshot,'$.retries') THEN 'failed' ELSE 'queued' END,
                     detail='Worker interrupted. Check the job before retrying any external action.',available=?,
-                    finished=CASE WHEN cancel=1 OR kind IN ('distribute','rollout','device_lab','provision_emulators','export_artifacts','install_project_node')
-                                  OR attempt>json_extract(snapshot,'$.retries') THEN ? END WHERE state='running'""", (time.time(), time.time()))
+                    finished=CASE WHEN cancel=1 OR kind IN ({placeholders})
+                                  OR attempt>json_extract(snapshot,'$.retries') THEN ? END WHERE state='running'""",
+                   (*NON_REPLAYABLE, time.time(), *NON_REPLAYABLE, time.time()))
 
 
 def recover_device_network():
@@ -880,6 +887,12 @@ def call(action, data):
         with database() as db:
             project = project_row(db, data["project"])
         return toolchain.status(project["id"], project_environment(project))
+    if action == "android_sdk":
+        with database() as db:
+            project = project_row(db, data["project"])
+        if project["adapter"] not in adapters.ANDROID:
+            raise ValueError("Select an Android project")
+        return sdk.status(project, project_environment(project))
     if action in ("device_lab_inventory", "device_lab_save_pair", "device_lab_enable", "device_lab_result", "device_lab_screen", "device_lab_identity", "device_lab_signing"):
         import adm_device_lab as lab
         with database() as db:
@@ -1058,6 +1071,16 @@ def call(action, data):
             raise ValueError("Unknown ADM operation")
         project = project_row(db, data["project"])
         kind = data["kind"]
+        if kind in sdk.SDK_JOB_KINDS:
+            if project["adapter"] not in adapters.ANDROID:
+                raise ValueError("Select an Android project")
+            if db.execute(f"SELECT 1 FROM jobs WHERE project=? AND kind=? AND state IN {ACTIVE}",
+                          (project["id"], kind)).fetchone():
+                raise ValueError("An Android SDK job is already queued or running")
+            number = queue(db, project, kind, sdk.request(db, project, project_environment(project), data))
+            db.commit()
+            ensure_worker()
+            return number
         if kind == "install_project_node":
             if data.get("approved") is not True:
                 raise ValueError("Approve the selected Node installation")

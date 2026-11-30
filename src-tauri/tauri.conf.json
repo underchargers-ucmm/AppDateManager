@@ -58,6 +58,7 @@
       "../worker/adm_remote.py": "worker/adm_remote.py",
       "../worker/adm_preflight.py": "worker/adm_preflight.py",
       "../worker/adm_toolchain.py": "worker/adm_toolchain.py",
+      "../worker/adm_sdk.py": "worker/adm_sdk.py",
       "../worker/adm_permissions.py": "worker/adm_permissions.py",
       "../worker/adm_avd.py": "worker/adm_avd.py",
       "../worker/adm_screen.py": "worker/adm_screen.py",
