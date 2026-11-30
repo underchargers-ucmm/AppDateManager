@@ -1,5 +1,16 @@
 # ADM session state
 
+## v0.4.1 development on main
+
+Started at verified remote `bbce8cf42918a78ee33f39d47f059c47ab10a446`. Find the latest implementation milestone with `git log -1 --format=%H -- SESSION_STATE.md`.
+
+- Managed Node installs approved checksum-pinned releases into ADM's private data directory, verifies Node, npm and npx, then updates one project's selection if its configuration revision is current. Jobs use the selected Node on PATH and fail preflight when it is missing or invalid. Existing projects without a selection use their previous PATH.
+- Desktop access is in **Environment → Project Node.js**. For MCP, enable the separate `install_project_node` grant in local ADM settings, read `get_project_toolchain`, then queue the exact version and current revision with approval. Start a new preflight after success so it snapshots the new selection.
+- Current validation covers the Linux x64 Node 22.23.5 official archive, npm/npx version verification, project isolation, archive containment, and managed PATH through the MCP job path. The live v0.4.0 MCP connector listed both TSKR projects. Its Mac requires the consolidated update to expose the new tools.
+- Continue with Android SDK image catalog and installation, then safe project environment editing, file management, and terminal workflows. TSKR signing/backend preflight and paired devices still require actual Mac acceptance. Build or installation of a desktop release remains pending.
+
+## Prior implementation
+
 Baseline `9a5e3816f5dfdc08ae40a47433ab96e5d7291fb8`. This document belongs to the implementation commit on `main`.
 
 ## Implemented

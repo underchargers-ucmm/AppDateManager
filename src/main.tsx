@@ -8,6 +8,7 @@ import {DeviceLab} from './device-lab';
 import {NavIcon} from './nav-icon';
 import {inspectUi, interact, remotePages, targetName, visualPages, type UiCommand} from './remote-ui';
 import {McpPermissions} from './mcp-permissions';
+import {NodeToolchain} from './toolchain';
 
 const navigation = [
   ['Workspace', [['Dashboard', '◫'], ['Projects', '▱'], ['Build Queue', '≋'], ['Live Logs', '⌁'], ['Build History', '◷']]],
@@ -505,7 +506,14 @@ function App() {
         </>}
       </section>}
 
-      {page === 'Environment' && <section className="panel">
+      {page === 'Environment' && <>
+      {selected && <NodeToolchain key={selected.id} project={selected} busy={busy}
+        choose={(version, revision) => setConfirm({
+          text: `Verify and select Node ${version} for ${selected.name}? ADM will download it into its managed toolchain directory if needed.`,
+          label: 'Continue',
+          run: () => jobAction(selected, 'install_project_node', {version, expected_revision: revision, approved: true}),
+        })}/>}
+      <section className="panel">
         <div className="section-heading"><div><h2>Toolchain diagnostics</h2><small>{projectId ? selected?.name : 'Default local environment'}</small></div>
           <button className="primary" disabled={busy} onClick={() => void perform(async () => {
             setDiagnostics(await adm<Record<string, string | null>>('diagnostics', {project: projectId || null}));
@@ -514,7 +522,7 @@ function App() {
           <div key={tool}><dt>{tool}</dt><dd className={value ? 'mono' : 'muted'}>{value ?? 'Missing or not configured'}</dd></div>)}</dl>
           : <Empty>Check Git, Node, Java, Android SDK, connected devices, and available emulators.</Empty>}
         <p className="muted">Gradle wrapper validation runs in each project. Emulator results and physical-device acceptance are tracked separately.</p>
-      </section>}
+      </section></>}
 
       {snapshot && page === 'Settings' && <>
         <AppUpdates blocked={allJobs.some(job => active.has(job.state))}/>

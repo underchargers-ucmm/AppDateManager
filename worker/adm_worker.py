@@ -22,6 +22,7 @@ import adm_android as android
 import adm_expo as expo
 import adm_keychain as keychain
 import adm_preflight as preflight
+import adm_toolchain as toolchain
 from adm_preflight import Blocked as ConfigurationBlocked
 from adm_process import Cancelled, Failed, Runner
 from adm_store import (ACTIVE, APP_ID, ENV, ROOT, SHA, contained, database, digest_file, encode,
@@ -51,6 +52,10 @@ def configured_env(extra=None):
     env["PATH"] = os.pathsep.join([env.get("PATH", os.defpath), *prefixes])
     env.update(CI="1", GIT_TERMINAL_PROMPT="0", PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1")
     return android.environment({**env, **(extra or {})})
+
+
+def project_environment(project):
+    return toolchain.environment(configured_env(project["env"]), project)
 
 def secrets_for(runner, project, wanted=None):
     with database() as db:
@@ -431,6 +436,8 @@ def execute(job, runner, project, request):
     if kind == "export_artifacts":
         import adm_artifacts
         return adm_artifacts.export(runner, project["id"], job["id"], request, work, recorder(job))
+    if kind == "install_project_node":
+        return toolchain.run(runner, work, job, request)
     if kind == "provision_emulators":
         import adm_avd
         return adm_avd.provision(runner, work, project, job, request)
@@ -457,6 +464,7 @@ def execute(job, runner, project, request):
             if not project_row(db, project["id"])["auto"]:
                 return "Commit already processed"
     cwd = command_dir(checkout, project)
+    toolchain.require_selected(runner, cwd, project)
     runner.env.update(secrets_for(runner, project))
     runner.env.update(preflight.file_environment(runner, project))
     if project["adapter"] == "expo" and project["ota"]["profile"]:
@@ -521,7 +529,7 @@ def execute(job, runner, project, request):
 def process(job, lock_fd):
     project = json.loads(job["snapshot"])
     request = json.loads(job["request"])
-    runner = Runner(job, lock_fd, configured_env(project["env"]))
+    runner = Runner(job, lock_fd, project_environment(project))
     runner.stop = lambda: STOP
     sleeper = None
     diagnostic = None
@@ -603,10 +611,10 @@ def recover():
         db.execute("UPDATE releases SET state='uncertain' WHERE state='submitting'")
         db.execute("UPDATE jobs SET state='uncertain',detail='Worker interrupted during Expo publication. Reconcile the receipt.',finished=? WHERE state='publishing'",
                    (time.time(),))
-        db.execute("""UPDATE jobs SET state=CASE WHEN cancel=1 THEN 'cancelled' WHEN kind IN ('distribute','rollout','device_lab','provision_emulators','export_artifacts') THEN 'failed'
+        db.execute("""UPDATE jobs SET state=CASE WHEN cancel=1 THEN 'cancelled' WHEN kind IN ('distribute','rollout','device_lab','provision_emulators','export_artifacts','install_project_node') THEN 'failed'
                     WHEN attempt>json_extract(snapshot,'$.retries') THEN 'failed' ELSE 'queued' END,
                     detail='Worker interrupted. Check the job before retrying any external action.',available=?,
-                    finished=CASE WHEN cancel=1 OR kind IN ('distribute','rollout','device_lab','provision_emulators','export_artifacts')
+                    finished=CASE WHEN cancel=1 OR kind IN ('distribute','rollout','device_lab','provision_emulators','export_artifacts','install_project_node')
                                   OR attempt>json_extract(snapshot,'$.retries') THEN ? END WHERE state='running'""", (time.time(), time.time()))
 
 
@@ -701,7 +709,7 @@ def launch_agent(enable):
         raise ValueError("launchd could not load the login agent in this macOS user session")
 
 def diagnostics(project):
-    env = configured_env(project["env"] if project else None)
+    env = project_environment(project) if project else configured_env()
     names = ("git", "node", "npm", "java", "javac", "gradle", "adb", "apksigner", "apkanalyzer",
              "emulator", "maestro", "gh", "eas", "xcodebuild", "flutter", "cargo")
     result = {name: android.tool(env, name, required=False) for name in names}
@@ -868,6 +876,10 @@ def call(action, data):
     if action == "test_accounts":
         import adm_test_accounts
         return adm_test_accounts.run(data["project"], data["operation"], data)
+    if action == "project_toolchain":
+        with database() as db:
+            project = project_row(db, data["project"])
+        return toolchain.status(project["id"], project_environment(project))
     if action in ("device_lab_inventory", "device_lab_save_pair", "device_lab_enable", "device_lab_result", "device_lab_screen", "device_lab_identity", "device_lab_signing"):
         import adm_device_lab as lab
         with database() as db:
@@ -1046,6 +1058,16 @@ def call(action, data):
             raise ValueError("Unknown ADM operation")
         project = project_row(db, data["project"])
         kind = data["kind"]
+        if kind == "install_project_node":
+            if data.get("approved") is not True:
+                raise ValueError("Approve the selected Node installation")
+            if db.execute("SELECT 1 FROM jobs WHERE project=? AND kind=? AND state IN " + str(ACTIVE),
+                          (project["id"], kind)).fetchone():
+                raise ValueError("A Node installation is already queued or running")
+            number = queue(db, project, kind, toolchain.request(db, project["id"], data))
+            db.commit()
+            ensure_worker()
+            return number
         if kind == "export_artifacts":
             import adm_artifacts
             number = queue(db, project, kind, adm_artifacts.request(db, project["id"], data.get("ids")))

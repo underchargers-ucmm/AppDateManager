@@ -230,6 +230,9 @@ def normalize(data, project_id=None):
     distribution = data.get("distribution", "local")
     if distribution not in ("local", "github-release"):
         raise ValueError("Invalid artifact distribution target")
+    node_version = data.get("node_version", "")
+    if not isinstance(node_version, str) or (node_version and not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,5}){2}", node_version)):
+        raise ValueError("Use a numeric managed Node version or the system default")
     return {
         "id": project_id or uuid.uuid4().hex, "name": name, "repo": repo, "branch": branch,
         "adapter": adapter, "directory": relative_path(data.get("directory", ".")),
@@ -238,7 +241,7 @@ def normalize(data, project_id=None):
         "required_env": sorted(set(required_env)), "build_env_file": build_env_file,
         "min_free_gib": integer(data.get("min_free_gib", 4 if adapter in ("expo", "react-native", "android", "flutter") else 1), 1, 500, "Minimum free GiB"),
         "retries": integer(data.get("retries", 1), 0, 5, "Automatic retry count"),
-        "commands": commands, "env": env, "artifacts": artifacts, "android": android, "ota": ota,
+        "commands": commands, "env": env, "artifacts": artifacts, "android": android, "ota": ota, "node_version": node_version,
         "distribution": distribution, "cache_prepare": data.get("cache_prepare", False) is True,
     }
 

@@ -7,7 +7,7 @@ import os
 from mcp.server.fastmcp import FastMCP, Image
 
 from adm_store import database, project_row, setting
-from adm_worker import bundle_version, call, configured_env, worker_active
+from adm_worker import bundle_version, call, configured_env, project_environment, worker_active
 import adm_android
 import adm_remote
 import adm_permissions as permissions
@@ -168,7 +168,23 @@ def get_adm_capabilities() -> dict:
             "project_grants": {project: sorted(ops) for project, ops in current_access.items()},
             "capabilities": ["release_config", "credential_status", "signing_preflight", "system_diagnostics",
                              "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
-                             "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles"]}
+                             "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",
+                             "project_toolchain"]}
+
+
+@mcp.tool()
+def get_project_toolchain(project: str) -> dict:
+    """Show active Node, checksum-pinned installable releases and the configuration revision."""
+    scoped(project)
+    return call("project_toolchain", {"project": project})
+
+
+@mcp.tool()
+def install_project_node(project: str, version: str, expected_revision: str, approved: bool = False) -> int:
+    """Install and select an exact catalogued Node release for a single project."""
+    grant("install_project_node", project)
+    return call("queue", {"project": project, "kind": "install_project_node", "version": version,
+                          "expected_revision": expected_revision, "approved": approved})
 
 
 
@@ -205,7 +221,7 @@ def verify_project_signing(project: str) -> dict:
 def get_system_diagnostics(project: str) -> dict:
     """Read scoped queue state and local tool availability; no raw environment, logs, device serials or secrets."""
     scoped(project)
-    env = configured_env(current(project)["env"])
+    env = project_environment(current(project))
     names = ("git", "node", "npm", "java", "javac", "keytool", "adb", "apksigner", "apkanalyzer", "emulator", "avdmanager", "sdkmanager", "maestro", "eas")
     return {**adm_remote.queue_status(project), "worker_running": worker_active(),
             "tools": {name: bool(adm_android.tool(env, name, required=False)) for name in names},

@@ -67,6 +67,8 @@ export function ProjectEditor({initial, save, cancel, busy}: {
       <Field label="Minimum free storage (GiB)"><input type="number" min={1} max={500}
         value={project.min_free_gib ?? (androidAdapters.has(project.adapter) ? 4 : 1)}
         onChange={e => set('min_free_gib', e.target.valueAsNumber)}/></Field>
+      <Field label="Managed Node version"><input value={project.node_version ?? ''} placeholder="Use the system default"
+        onChange={e => set('node_version', e.target.value)}/></Field>
       <Field label="Local environment file path"><input spellCheck={false} value={project.build_env_file ?? ''}
         onChange={e => set('build_env_file', e.target.value)}/></Field>
       <Field label="Required environment variable names (one per line)" wide>
