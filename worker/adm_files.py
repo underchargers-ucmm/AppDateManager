@@ -233,7 +233,8 @@ def write(project, path, content, expected, approved):
     parts = workspace_path(path)
     if not allow(rules, path):
         raise ValueError("The file is outside the approved file scope")
-    with workspace_lock(root, project), open_directory(root, parts[:-1]) as fd:
+    from adm_regression import allow_write
+    with workspace_lock(root, project), allow_write(project, path), open_directory(root, parts[:-1]) as fd:
         name = parts[-1]
         try:
             previous, info = file_bytes(fd, name)

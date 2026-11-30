@@ -10,6 +10,7 @@ import {inspectUi, interact, remotePages, targetName, visualPages, type UiComman
 import {McpPermissions} from './mcp-permissions';
 import {AndroidSdk, NodeToolchain, ProjectEnvironment} from './toolchain';
 import {WorkspaceFiles} from './workspace-files';
+import {RegressionGuard} from './regression-guard';
 import {Terminal} from './terminal';
 
 const navigation = [
@@ -509,9 +510,9 @@ function App() {
       </section>}
 
       {page === 'Development Files' && (selected
-        ? <WorkspaceFiles key={selected.id} project={selected}
+        ? <><WorkspaceFiles key={selected.id} project={selected}
           prepare={() => work(selected, 'prepare_workspace', {sha: selected.remote_sha ?? undefined})}
-          edit={() => {go('Projects'); setEditing(selected);}}/>
+          edit={() => {go('Projects'); setEditing(selected);}}/><RegressionGuard key={selected.id} project={selected}/></>
         : <section className="panel"><Empty>Add a project to prepare a development checkout.</Empty></section>)}
 
       {page === 'Terminal' && (selected

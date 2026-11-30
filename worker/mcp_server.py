@@ -230,7 +230,7 @@ def get_adm_capabilities() -> dict:
                              "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
                              "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",
                              "project_toolchain", "android_sdk_packages", "project_environment", "development_files",
-                             "terminal_recipes", "job_wait", "pinned_check_batches"]}
+                             "terminal_recipes", "job_wait", "pinned_check_batches", "regression_guard"]}
 
 
 @mcp.tool()
@@ -328,6 +328,21 @@ def write_project_file(project: str, path: str, content: str, expected_sha256: s
     grant("write_project_file", project)
     return call("workspace_write", {"project": project, "path": path, "content": content,
                                     "expected_sha256": expected_sha256, "approved": approved})
+
+
+@mcp.tool()
+def get_regression_guard(project: str) -> dict:
+    """Read scoped feature contracts and protected paths before editing the project."""
+    grant("read_regression_guard", project)
+    return call("regression_status", {"project": project})
+
+
+@mcp.tool()
+def update_regression_feature(project: str, expected_revision: int, feature: dict, approved: bool = False) -> dict:
+    """Create or edit an unlocked feature contract. Protection changes require local ADM review."""
+    grant("write_regression_guard", project)
+    return call("regression_save", {"project": project, "expected_revision": expected_revision,
+                                    "feature": feature, "approved": approved})
 
 
 @mcp.tool()

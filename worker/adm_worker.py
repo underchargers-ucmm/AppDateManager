@@ -895,6 +895,12 @@ def ui_screenshot_path(project, ticket):
 
 
 def call(action, data):
+    if action in ("regression_status", "regression_save", "regression_save_local"):
+        import adm_regression as regression
+        if action == "regression_status":
+            return regression.status(data["project"])
+        return regression.save(data["project"], data["expected_revision"], data["feature"],
+                               data.get("approved"), local=action == "regression_save_local")
     if action in ("ui_control_enable", "ui_control_poll", "ui_control_ack", "ui_control_submit", "ui_control_status",
                   "ui_control_capture", "ui_control_screen"):
         return ui_control(action, data)

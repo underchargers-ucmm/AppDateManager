@@ -44,6 +44,15 @@ class WorkspaceFileTests(unittest.TestCase):
                     with self.subTest(path=path), self.assertRaises(ValueError):
                         worker.call("workspace_read", {"project": project, "path": path})
                 old = files.read(project, "src/app.txt")
+                import adm_regression as guard
+                state = guard.save(project, 0, {"name": "Login", "contract": "Keep working login",
+                    "paths": ["src/app.txt"], "protection": "locked"}, True, local=True)
+                with self.assertRaisesRegex(ValueError, "Regression Guard"):
+                    files.write(project, "src/app.txt", "blocked", old["sha256"], True)
+                feature = dict(state["features"][0], protection="unlocked")
+                with self.assertRaisesRegex(ValueError, "locally"):
+                    guard.save(project, state["revision"], feature, True)
+                guard.save(project, state["revision"], feature, True, local=True)
                 change = files.write(project, "src/app.txt", "revised", old["sha256"], True)
                 self.assertEqual(change["sha256"], files.read(project, "src/app.txt")["sha256"])
                 patch = files.diff(project, "src/app.txt")
