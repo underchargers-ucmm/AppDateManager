@@ -74,3 +74,5 @@ Use the exact returned revision for an explicitly approved patch, for example `{
 - `assert_app_foreground`: confirms the exact verified package is foreground rather than a permission dialog.
 - `wait_view` / `wait_absent`: bounded smart assertions for exact labels/resource IDs, with selector and seconds (1–30). A disabled view is not ready. Ambiguous views, foreign foreground apps and ADB failures do not count as absence. Worker timeout and cancellation remain authoritative.
 - Desktop and MCP share the typed actions and paired scenario receipts. Existing APK and dedicated-device authorization requirements remain unchanged.
+
+Verified snapshot interaction: select the recorded APK, open an evidence screenshot and click it to queue tap_verified plus screenshot. The current PNG must match the original digest; otherwise the tap is rejected and a fresh capture is needed. This is asynchronous snapshot-based control, not a continuous video stream.

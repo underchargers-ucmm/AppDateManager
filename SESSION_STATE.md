@@ -55,3 +55,12 @@ Baseline `9a5e3816f5dfdc08ae40a47433ab96e5d7291fb8`. This document belongs to th
 - Build, launch, and package on macOS to validate the Tauri app, Keychain, launchd, tray, and installer. No `.app` or `.dmg` was generated on the Linux host.
 - Enter TSKR's verified production package, version code and existing signing identity. Configure private repository access and existing release inputs locally. Run a signed APK/AAB build, Maestro, and physical-device acceptance with the approved binary.
 - Live EAS publication, rollout, rollback, reconciliation, and GitHub draft distribution require separately authorized compatible credentials and targets. Those external mutations were left untouched in development. Android OTA currently requires Expo fingerprint policy, an ADB-read APK with an embedded fingerprint, EAS CLI `27.11.0`, a simple live channel mapping, and a standard unsigned Expo update manifest.
+
+### Final enforcement and capacity increment
+
+- Protected paths are compared against a locally pinned Git baseline for build/test/preflight/OTA; terminal recipes are refused with protected paths. External GitHub writes cannot be prevented by local ADM.
+- Explicit local merge of remote feature metadata is revision-checked, never imports locks, and rejects overwriting protected local contracts.
+- Optional workspace:main lease policy verifies the exact active lease UUID/fence and server holder before managed file writes. Other GitHub clients are not covered; terminal recipes are blocked under coordination policy. Local settings retain control even when signed out.
+- Browser Lab supports explicitly approved additional test origins and goto_origin navigation; automatic redirects and OAuth login remain unsupported. Device Lab supports verified snapshot tap plus recapture, not continuous video.
+- Authenticated aggregate database-capacity telemetry, configurable MB threshold and 70/85/95 percent local warnings; daily best-effort check when automatic sync is enabled. Not provider billing quota data.
+- Source verification only. No native build, executed full regression suite, signed installer or 71-tool runtime acceptance yet. Existing local MCP is v0.4.0 with only TSKR projects; do not use those projects to build ADM. The repository's local release script is the consolidated test/build entrypoint.

@@ -956,6 +956,10 @@ def call(action, data):
             return cloud.feature_candidates(data["project"])
         if action == "cloud_merge_feature":
             return cloud.merge_feature(data["project"],data["id"],data["remote_revision"],data["local_revision"],data.get("approved"))
+        if action == "cloud_capacity":
+            return cloud.capacity(data["project"])
+        if action == "cloud_capacity_limit":
+            return cloud.set_capacity_limit(data["limit_mb"],data.get("approved"))
         if action == "cloud_usage":
             return cloud.usage(data["project"])
         if action == "cloud_maintenance":

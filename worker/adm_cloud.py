@@ -380,6 +380,38 @@ def queue_session(project, label, status_value, summary, next_steps, blockers, s
         return {"session_id": ident, "operation": op}
 
 
+def capacity_level(used,limit):
+    ratio=used/limit
+    return "critical" if ratio>=0.95 else "high" if ratio>=0.85 else "warning" if ratio>=0.70 else "normal"
+
+
+def capacity(project):
+    with serialized():
+        with store.database() as db:
+            owner=active(db)
+            require_enabled(db,owner,project)
+            limit=store.setting(db,"cloud_capacity_limit_bytes",500000000)
+        result=request("/rest/v1/rpc/adm_database_capacity",{},token(owner))
+        used=result.get("database_bytes")
+        if type(used) is not int or used<0:
+            raise ValueError("Cloud capacity measurement is invalid")
+        value={"database_bytes":used,"limit_bytes":limit,"level":capacity_level(used,limit),
+               "percent":round(100*used/limit,2),"checked_at":time.time(),"measurement":result.get("measurement","")}
+        with store.database() as db:
+            store.put_setting(db,"cloud_capacity:"+owner,value)
+        return value
+
+
+def set_capacity_limit(limit_mb,approved):
+    if approved is not True or type(limit_mb) is not int or not 1<=limit_mb<=1000000:
+        raise ValueError("Approve the database capacity limit in decimal MB")
+    with serialized(),store.database() as db:
+        owner=active(db)
+        store.put_setting(db,"cloud_capacity_limit_bytes",limit_mb*1000000)
+        store.put_setting(db,"cloud_capacity:"+owner,None)
+    return {"limit_bytes":limit_mb*1000000}
+
+
 def usage(project):
     with serialized():
         with store.database() as db:
@@ -579,6 +611,16 @@ def automatic_tick():
     except ValueError:
         return
     now = time.time()
+    with store.database() as db:
+        checked=store.setting(db,"cloud_capacity_attempt:"+owner,0)
+    if now-checked>=86400:
+        with store.database() as db:
+            store.put_setting(db,"cloud_capacity_attempt:"+owner,now)
+        try:
+            capacity(next(iter(value["projects"])))
+        except ValueError:
+            pass
+        return
     due = sorted((p for p, info in value["projects"].items() if info["next_at"] <= now),
                  key=lambda p: value["projects"][p]["next_at"])
     if not due:
@@ -800,6 +842,7 @@ def status(project=None):
         return {"signed_in": True, "enabled": True, "pending": len(entries),
                 "automatic": project in auto["projects"], "automatic_status": auto["projects"].get(project),
                 "coordination_required":coordination_enabled(db,project),
+                "capacity":store.setting(db,"cloud_capacity:"+owner,None),
                 "automatic_leases": leases,
                 "conflicts": [x for x in entries if x["state"] == "conflict"], "last_sync": data["last_sync"],
                 "mirror_count": len(rows), "records": rows[-100:]}

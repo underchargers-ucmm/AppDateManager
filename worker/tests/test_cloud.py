@@ -87,3 +87,7 @@ class CloudClientTests(unittest.TestCase):
             with store.database() as db:
                 with self.assertRaisesRegex(ValueError,"Protected"):
                     guard.merge_cloud_feature(db,project,row,2)
+
+    def test_capacity_alert_thresholds(self):
+        for used,level in ((69,"normal"),(70,"warning"),(85,"high"),(95,"critical")):
+            self.assertEqual(cloud.capacity_level(used,100),level)

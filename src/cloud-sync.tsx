@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react';
 import {adm,type Project} from './adm';
 
-type Status = {signed_in:boolean; enabled?:boolean; enabled_projects?:string[]; pending?:number; conflicts?:{operation:string;table:string;id:string;patch:unknown;current:unknown}[]; mirror_count?:number; last_sync?:number; automatic?:boolean; coordination_required?:boolean; automatic_status?:{status:string;next_at:number}; automatic_leases?:{lease_id:string;resource:string;status:string;until:number;expires_at:number}[]};
+type Status = {signed_in:boolean; enabled?:boolean; enabled_projects?:string[]; pending?:number; conflicts?:{operation:string;table:string;id:string;patch:unknown;current:unknown}[]; mirror_count?:number; last_sync?:number; automatic?:boolean; coordination_required?:boolean; capacity?:{database_bytes:number;limit_bytes:number;level:string;percent:number;checked_at:number}|null; automatic_status?:{status:string;next_at:number}; automatic_leases?:{lease_id:string;resource:string;status:string;until:number;expires_at:number}[]};
 type FeatureReview={registry_revision:number;has_more:boolean;candidates:{cloud:{id:string;revision:number;name:string;contract:string;parent_id:string|null;protection:string};local:unknown}[]};
 export function CloudSync({projects}:{projects:Project[]}) {
   const [account,setAccount] = useState<Status>();
@@ -15,6 +15,7 @@ export function CloudSync({projects}:{projects:Project[]}) {
   const [error,setError] = useState('');
   const [notice,setNotice] = useState('');
   const [featureReview,setFeatureReview] = useState<FeatureReview>();
+  const [quota,setQuota]=useState('500');
   const refresh = async () => {
     setAccount(await adm<Status>('cloud_status'));
     setStatus(project ? await adm<Status>('cloud_status',{project}) : undefined);
@@ -71,11 +72,15 @@ export function CloudSync({projects}:{projects:Project[]}) {
           <button disabled={busy || !title.trim() || !body.trim()}>Queue handoff note</button>
         </form>
         <div className="actions">
+          <button disabled={busy} onClick={()=>void run('cloud_capacity',{project})}>Measure ADM database size</button>
           <button disabled={busy} onClick={()=>void run('cloud_usage',{project})}>Estimate account metadata storage</button>
           <button disabled={busy} onClick={()=>void run('cloud_maintenance',{project,apply:false})}>Preview retention</button>
           <button disabled={busy} onClick={()=>{if(window.confirm('Apply default retention for your ADM cloud account? Old receipts are removed and completed jobs archived, not deleted.'))void run('cloud_maintenance',{project,apply:true,approved:true});}}>Apply default retention</button>
         </div>
-        <small>Storage estimates exclude indexes and shared database overhead. Check the Supabase dashboard for actual plan usage.</small>
+        <label>Database capacity threshold (MB)<input type="number" min={1} step={1} value={quota} onChange={e=>setQuota(e.target.value)}/></label>
+        <button disabled={busy||!Number.isInteger(Number(quota))||Number(quota)<1} onClick={()=>void run('cloud_capacity_limit',{limit_mb:Number(quota),approved:true})}>Save capacity threshold</button>
+        {status.capacity && <p role="status" className={status.capacity.level==='normal'?'':'error'}>{status.capacity.level.toUpperCase()} · {(status.capacity.database_bytes/1000000).toFixed(2)} / {status.capacity.limit_bytes/1000000} MB ({status.capacity.percent}%) · measured {new Date(status.capacity.checked_at*1000).toLocaleString()}</p>}
+        <small>Aggregate PostgreSQL database size, not provider billing or disk usage. Alerts at 70%, 85% and 95% of the configured threshold. Auto-sync checks once daily while the worker runs.</small>
         <button disabled={busy} onClick={async()=>{setBusy(true);setError('');try{setFeatureReview(await adm<FeatureReview>('cloud_feature_candidates',{project}));}catch(e){setError(String(e));}finally{setBusy(false);}}}>Review remote feature contracts</button>
         {featureReview && <div>
           <p>Only explicit local review can import a feature. Remote protection settings are never applied; protected local contracts cannot be overwritten.</p>
