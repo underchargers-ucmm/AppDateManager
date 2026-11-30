@@ -218,8 +218,9 @@ def signing_preflight(project, env):
 # This is a bounded, typed action vocabulary, not a shell or an arbitrary
 # device command proxy. Device state mutations share the existing worker queue.
 OPERATIONS = {
-    "boot": (), "stop": (), "install": (), "launch": (), "screenshot": (),
-    "find": ("selector",), "tap_view": ("selector",), "tap": ("x", "y"),
+    "boot": (), "stop": (), "install": (), "launch": (), "relaunch": (), "screenshot": (),
+    "assert_app_foreground": (), "find": ("selector",), "tap_view": ("selector",),
+    "wait_view": ("selector", "seconds"), "wait_absent": ("selector", "seconds"), "tap": ("x", "y"),
     "swipe": ("x", "y", "x2", "y2", "duration_ms"), "text": ("text",),
     "back": (), "wait": ("seconds",), "gps": ("latitude", "longitude"),
     "permission": ("permission", "granted"), "offline": (), "online": (),
@@ -265,7 +266,7 @@ def validate_steps(steps):
         action = step["action"]
         if set(step) != {"role", "action", *OPERATIONS[action]}:
             raise ValueError("Unexpected or missing fields in Device Lab step")
-        if action in {"find", "tap_view"}:
+        if action in {"find", "tap_view", "wait_view", "wait_absent"}:
             if not isinstance(step["selector"], str) or not 1 <= len(step["selector"]) <= 160 or any(ord(c) < 32 for c in step["selector"]):
                 raise ValueError("Use a short exact accessibility label, text or resource ID")
         if action in {"tap", "swipe"}:
@@ -273,7 +274,7 @@ def validate_steps(steps):
                 integer(step[key], 0, 8192, "Screen coordinate")
             if action == "swipe":
                 integer(step["duration_ms"], 100, 3000, "Swipe duration")
-        if action == "wait":
+        if action in {"wait", "wait_view", "wait_absent"}:
             integer(step["seconds"], 1, 30, "Wait seconds")
         if action == "gps":
             coordinates(step)
@@ -394,6 +395,10 @@ def screen_size(png):
         raise ValueError("Unsupported screenshot dimensions")
     return width, height
 
+class ViewMissing(ValueError):
+    """Exact view is absent in the authorized hierarchy."""
+
+
 def matched_view(xml, selector, packages):
     root = ET.fromstring(xml)
     matches = []
@@ -405,8 +410,10 @@ def matched_view(xml, selector, packages):
             x, y, x2, y2 = map(int, bounds.groups())
             if 0 <= x < x2 <= 8192 and 0 <= y < y2 <= 8192:
                 matches.append({"bounds": [x, y, x2, y2], "enabled": node.get("enabled") == "true", "clickable": node.get("clickable") == "true"})
+    if not matches:
+        raise ViewMissing("Exact view is missing")
     if len(matches) != 1:
-        raise ValueError("Exact view is missing or ambiguous")
+        raise ValueError("Exact view is ambiguous")
     return matches[0]
 
 def crash_summary(log, package):
@@ -667,6 +674,22 @@ class LabRun:
         raw, packages = self.hierarchy(base)
         return matched_view(raw, selector, packages)
 
+    def wait_for_view(self, base, selector, seconds, absent=False):
+        deadline = time.monotonic() + seconds
+        while True:
+            self.runner.check()
+            try:
+                view = self.locate(base, selector)
+                if not absent and view["enabled"]:
+                    return {"present": True, "view": view}
+            except ViewMissing:
+                if absent:
+                    return {"present": False}
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("Timed out waiting for the expected view state")
+            self.wait(min(0.5, remaining))
+
     def network_key(self, role):
         return "device_lab_network:" + self.project["id"] + ":" + role
 
@@ -793,7 +816,10 @@ class LabRun:
             self.require_installed(role, base)
             return {"verified": True}
         self.require_installed(role, base)
-        if action == "launch":
+        if action in {"launch", "relaunch"}:
+            if action == "relaunch":
+                self.runner.run(self.work, base + ["shell", "am", "force-stop", self.package],
+                                "Stop only the verified test application; preserve its data", quiet=True)
             result = self.text(base + ["shell", "cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", self.package], "Resolve configured launcher")
             component = result.splitlines()[-1] if result else ""
             if not re.fullmatch(re.escape(self.package) + r"/[A-Za-z0-9_.]+", component):
@@ -874,7 +900,13 @@ class LabRun:
             finally:
                 report.unlink(missing_ok=True)
                 shutil.rmtree(output, ignore_errors=True)
-        self.foreground(base)
+        foreground = self.foreground(base)
+        if action == "assert_app_foreground":
+            if foreground != {self.package}:
+                raise ValueError("Expected the application itself, not its permission dialog")
+            return {"foreground": True}
+        if action in {"wait_view", "wait_absent"}:
+            return self.wait_for_view(base, step["selector"], step["seconds"], absent=action == "wait_absent")
         if action == "screenshot":
             raw = self.png(base)
             path = self.work / f"{number:03}-{role}.png"

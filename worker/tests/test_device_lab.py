@@ -57,6 +57,37 @@ class DeviceLabTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.validate_steps([{"role":"client","action":"screenshot"}]*61)
 
+    def test_recovery_and_smart_wait_step_validation(self):
+        for step in ({"role":"client","action":"relaunch"},
+                     {"role":"tasker","action":"assert_app_foreground"},
+                     {"role":"client","action":"wait_view","selector":"Book","seconds":15},
+                     {"role":"tasker","action":"wait_absent","selector":"Loading","seconds":20}):
+            self.assertEqual(lab.validate_steps([step]), [step])
+        for step in ({"role":"client","action":"wait_view","selector":"Book","seconds":31},
+                     {"role":"client","action":"wait_absent","selector":"","seconds":5},
+                     {"role":"client","action":"relaunch","package":"other.app"}):
+            with self.assertRaises(ValueError):
+                lab.validate_steps([step])
+
+    def test_missing_view_is_distinct_from_ambiguous_view(self):
+        with self.assertRaises(lab.ViewMissing):
+            lab.matched_view(b'<hierarchy/>',"Book",{"com.example.app"})
+        node = b'<node package="com.example.app" text="Book" bounds="[0,1][20,21]" enabled="true"/>'
+        with self.assertRaises(ValueError) as error:
+            lab.matched_view(b'<hierarchy>'+node+node+b'</hierarchy>',"Book",{"com.example.app"})
+        self.assertNotIsInstance(error.exception,lab.ViewMissing)
+
+    def test_smart_wait_checks_only_the_authorized_hierarchy(self):
+        instance = mock.Mock()
+        view = {"enabled":True,"bounds":[0,1,2,3]}
+        instance.locate.side_effect = [lab.ViewMissing("Missing"),view]
+        self.assertEqual(lab.LabRun.wait_for_view(instance,[], "Book",5),{"present":True,"view":view})
+        instance.locate.side_effect = lab.ViewMissing("Missing")
+        self.assertEqual(lab.LabRun.wait_for_view(instance,[], "Book",5,absent=True),{"present":False})
+        instance.locate.side_effect = ValueError("Foreground violation")
+        with self.assertRaisesRegex(ValueError,"Foreground violation"):
+            lab.LabRun.wait_for_view(instance,[], "Book",5,absent=True)
+
     def test_exact_avd_and_screen_geometry(self):
         self.assertTrue(lab.avd_matches("Client","Client\nOK"))
         self.assertFalse(lab.avd_matches("Client","Wrong\nOK"))

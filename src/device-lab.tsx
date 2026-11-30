@@ -218,7 +218,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
     </div>
     <label>Control target<select value={role} onChange={e=>setRole(e.target.value as Role)} disabled={running}><option value="client">Client · Device 01</option><option value="tasker">Tasker · Device 02</option></select></label>
     <div className="actions">
-      {['boot','stop','restart','install','launch','back','screenshot','hierarchy','crashes','maestro'].map(action=><button key={action} disabled={disabled||(['boot','stop','restart'].includes(action)&&!inventory.pair?.[role].avd)} onClick={()=>one(action)}>{action}</button>)}
+      {['boot','stop','restart','install','launch','relaunch','assert_app_foreground','back','screenshot','hierarchy','crashes','maestro'].map(action=><button key={action} disabled={disabled||(['boot','stop','restart'].includes(action)&&!inventory.pair?.[role].avd)} onClick={()=>one(action)}>{action}</button>)}
       <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>void submit([{role,action:'offline'},{role,action:'wait',seconds:5},{role,action:'online'}])}>5s offline test</button>
       <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>one('online')}>Restore network</button>
       <button disabled={disabled} onClick={()=>one('logcat',{limit:100,level:'W'})}>Collect app warnings</button>
@@ -229,7 +229,9 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
     </div>
     <div className="lab-grid">
       <div className="lab-device"><label>Exact view label / ID<input value={selector} onChange={e=>setSelector(e.target.value)} maxLength={160}/></label>
-        <div className="actions"><button disabled={disabled||!selector} onClick={()=>one('find',{selector})}>Assert view</button><button disabled={disabled||!selector} onClick={()=>one('tap_view',{selector})}>Tap view</button></div>
+        <div className="actions"><button disabled={disabled||!selector} onClick={()=>one('find',{selector})}>Assert view</button><button disabled={disabled||!selector} onClick={()=>one('tap_view',{selector})}>Tap view</button>
+        <button disabled={disabled||!selector} onClick={()=>one('wait_view',{selector,seconds:15})}>Wait for view (15s)</button>
+        <button disabled={disabled||!selector} onClick={()=>one('wait_absent',{selector,seconds:15})}>Wait until absent (15s)</button></div>
         <label>Synthetic text (never credentials)<input value={text} onChange={e=>setText(e.target.value)} maxLength={120}/></label>
         <button disabled={disabled||!text} onClick={()=>one('text',{text})}>Type test text</button>
       </div>

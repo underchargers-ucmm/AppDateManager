@@ -67,3 +67,10 @@ Restart the installed worker and both existing tunnel services after the signed 
 - `get_system_diagnostics(project)` reports tool presence, scoped active jobs, worker and update status without returning raw environment or subprocess output.
 
 Use the exact returned revision for an explicitly approved patch, for example `{"android":{"version_floor":1},"release_env":{"TSKR_PRODUCTION_VERSION_CODE":"1"}}` for a first release. Never replace an existing signing identity from a remote tool. If credentials are rejected, re-enter the original values in local Keychain; do not regenerate a key to fix a password entry.
+
+## v0.4.1 recovery assertions
+
+- `relaunch`: force-stop and restart only the verified application; preserves its APK and data.
+- `assert_app_foreground`: confirms the exact verified package is foreground rather than a permission dialog.
+- `wait_view` / `wait_absent`: bounded smart assertions for exact labels/resource IDs, with selector and seconds (1–30). A disabled view is not ready. Ambiguous views, foreign foreground apps and ADB failures do not count as absence. Worker timeout and cancellation remain authoritative.
+- Desktop and MCP share the typed actions and paired scenario receipts. Existing APK and dedicated-device authorization requirements remain unchanged.
