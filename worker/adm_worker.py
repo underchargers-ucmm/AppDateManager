@@ -928,6 +928,19 @@ def call(action, data):
         if action == "browser_configure":
             return browser.configure(data["project"], data.get("origin"), data["enabled"], data.get("approved"),data.get("extra_origins"),data.get("oauth_test",False))
         return browser.evidence(data["project"], data["job"], data.get("artifact") if action == "browser_screen" else None)
+    if action.startswith("cloud_billing_"):
+        import adm_billing as billing
+        if action == "cloud_billing_status":
+            return billing.status()
+        if action == "cloud_billing_connect":
+            return billing.connect(data.get("token"),data.get("approved"))
+        if action == "cloud_billing_refresh":
+            return billing.refresh()
+        if action == "cloud_billing_disconnect":
+            return billing.disconnect(data.get("approved"))
+        if action == "cloud_billing_save_usage":
+            return billing.save_usage(data.get("record"),data.get("approved"))
+        raise ValueError("Unsupported local billing operation")
     if action.startswith("cloud_"):
         import adm_cloud as cloud
         if action == "cloud_status":

@@ -125,6 +125,19 @@ async fn adm(app: AppHandle, action: String, mut data: Value) -> Result<Value, S
             let object = data.as_object_mut().ok_or("Missing screenshot ticket")?;
             object.insert("pid".into(), json!(std::process::id()));
         }
+        if action == "cloud_billing_dashboard" {
+            let url = match data.get("page").and_then(Value::as_str) {
+                Some("usage") => "https://supabase.com/dashboard/org/haucqmfevjnzzavdczma/usage",
+                Some("billing") => "https://supabase.com/dashboard/org/haucqmfevjnzzavdczma/billing",
+                Some("tokens") => "https://supabase.com/dashboard/account/tokens",
+                _ => return Err("Unsupported dashboard page.".into()),
+            };
+            #[cfg(target_os = "macos")]
+            if Command::new("/usr/bin/open").arg(url).status().map_err(|e| e.to_string())?.success() {
+                return Ok(json!(true));
+            }
+            return Err(format!("Open this official dashboard locally: {url}"));
+        }
         if action == "reveal" {
             let path = call(&app, "artifact_path", data)?;
             let path = path.as_str().ok_or("Artifact file unavailable")?;

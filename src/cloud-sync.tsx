@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react';
 import {adm,type Project} from './adm';
+import {ProviderBilling} from './provider-billing';
 
 type Status = {signed_in:boolean; enabled?:boolean; enabled_projects?:string[]; pending?:number; conflicts?:{operation:string;table:string;id:string;patch:unknown;current:unknown}[]; mirror_count?:number; last_sync?:number; automatic?:boolean; coordination_required?:boolean; capacity?:{database_bytes:number;limit_bytes:number;level:string;percent:number;checked_at:number}|null; automatic_status?:{status:string;next_at:number}; automatic_leases?:{lease_id:string;resource:string;status:string;until:number;expires_at:number}[]};
 type FeatureReview={registry_revision:number;has_more:boolean;candidates:{cloud:{id:string;revision:number;name:string;contract:string;parent_id:string|null;protection:string};local:unknown}[]};
@@ -47,6 +48,7 @@ export function CloudSync({projects}:{projects:Project[]}) {
     </form>}
     {account?.signed_in && <>
       <div className="actions"><button disabled={busy} onClick={()=>void run('cloud_account',{operation:'signout'})}>Sign out</button></div>
+      <ProviderBilling/>
       <label>Cloud project<select disabled={busy} value={project} onChange={e=>{setProject(e.target.value);setStatus(undefined);setFeatureReview(undefined);}}>
         <option value="">Select a project</option>{projects.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select></label>
       {project && status && <div className="setting-row"><div>

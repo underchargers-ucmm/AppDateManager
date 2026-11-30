@@ -69,6 +69,7 @@
       "../worker/adm_artifacts.py": "worker/adm_artifacts.py",
       "../worker/adm_regression.py": "worker/adm_regression.py",
       "../worker/adm_cloud.py": "worker/adm_cloud.py",
+      "../worker/adm_billing.py": "worker/adm_billing.py",
       "../worker/adm_browser.py": "worker/adm_browser.py"
     }
   },
