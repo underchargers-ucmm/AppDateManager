@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' data:"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' data: http://127.0.0.1:*"
     }
   },
   "bundle": {
@@ -70,7 +70,8 @@
       "../worker/adm_regression.py": "worker/adm_regression.py",
       "../worker/adm_cloud.py": "worker/adm_cloud.py",
       "../worker/adm_billing.py": "worker/adm_billing.py",
-      "../worker/adm_browser.py": "worker/adm_browser.py"
+      "../worker/adm_browser.py": "worker/adm_browser.py",
+      "../worker/adm_video.py": "worker/adm_video.py"
     }
   },
   "plugins": {

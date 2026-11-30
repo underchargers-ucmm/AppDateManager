@@ -77,3 +77,9 @@ Baseline `9a5e3816f5dfdc08ae40a47433ab96e5d7291fb8`. This document belongs to th
 - Actual Google/Apple sign-in acceptance: dedicated local headed browser and automated return/marker assertions; manual test-account credential/MFA entry. No credentials or provider pages collected. Synthetic PKCE/state regression remains the unattended path.
 - Billing: official organization plan and entitlements reader and reviewed dashboard usage record remain supported. No documented complete billing-cycle Management API feed verified; automated retrieval remains unsupported. Do not invent a billing endpoint or use internal dashboard credentials.
 - New source changes require consolidated macOS validation; no new installer or runtime acceptance claim.
+
+### Continuous video and retained OAuth increment
+
+- Dedicated actual-provider browser profiles are locally enrolled and scoped by project/provider, with seven-day authorization, local clearing and headless verification. Provider expiry and security challenges require operator reauthentication. Browser sessions remain local.
+- Continuous Android H.264 capture → FFmpeg MJPEG HTTP stream, independently supervised Client and Tasker channels, embedded desktop views, bounded reconnect and typed input, loopback-only capability URL and separate MCP operation. Source implementation, not native runtime validation. Remote video requires a separately authorized tunnel; no public relay or transport of video bytes through MCP. Install FFmpeg locally. Existing snapshot polling and scrcpy remain available.
+- Billing integration unchanged. Consolidated macOS build and signed installer pending; current connected v0.4.0 cannot exercise new tools. Do not use TSKR jobs to build ADM.

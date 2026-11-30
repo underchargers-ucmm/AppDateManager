@@ -230,7 +230,7 @@ def get_adm_capabilities() -> dict:
                              "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
                              "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",
                              "project_toolchain", "android_sdk_packages", "project_environment", "development_files",
-                             "terminal_recipes", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames"]}
+                             "terminal_recipes", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames", "continuous_device_video", "retained_oauth_sessions"]}
 
 
 @mcp.tool()
@@ -537,6 +537,8 @@ def run_device_lab(project: str, steps: list[dict], artifact: int | None = None,
     grant("run_device_lab", project)
     from adm_device_lab import validate_steps
     steps = validate_steps(steps)
+    if any(step["action"] == "continuous_video" for step in steps):
+        grant("manage_device_video",project)
     if any(step["action"] == "remote_preview" for step in steps):
         grant("view_device_live_frames",project)
     if any(step["action"] == "gallery_remove" for step in steps):
@@ -561,6 +563,21 @@ def get_device_lab_result(project: str, job: int) -> dict:
         if setting(db, "device_lab_enabled:" + project, False) is not True:
             raise ValueError("Local Device Lab evidence sharing is disabled")
     return call("device_lab_result", {"project": project, "job": job})
+
+@mcp.tool()
+def get_device_video_status(project: str, job: int, viewer: bool = False) -> dict:
+    """Manage a continuous_video job. Returns stream status and, if viewer=true, short-lived loopback viewer URLs. Remote viewing requires a separately authorized secure tunnel to that loopback port."""
+    grant("manage_device_video",project)
+    return call("device_video_status",{"project":project,"job":job,"viewer":viewer})
+
+
+@mcp.tool()
+def control_device_video(project: str, job: int, role: str, operation: str, fields: dict | None = None, approved: bool = False) -> dict:
+    """Stop/restart one stream or interact with the verified foreground app (tap, swipe, back). Tap/swipe use normalized 0–10000 integer coordinates. Returns a queued receipt; check stream status."""
+    grant("manage_device_video",project)
+    grant("run_device_lab",project)
+    return call("device_video_control",{"project":project,"job":job,"role":role,"operation":operation,"fields":fields or {},"approved":approved})
+
 
 @mcp.tool()
 def get_device_live_frame(project: str, job: int) -> Image:

@@ -248,6 +248,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
       setBusy(true);setError('');setResult(undefined);setScreens({});
       try{setJob(await adm<number>('device_lab_local_mirror',{project:project.id,role,artifact,seconds:60,approved:true}));}catch(e){setError(String(e));}finally{setBusy(false);}
     }}>Open continuous video</button>
+    <ContinuousVideo project={project} artifact={artifact} disabled={disabled}/>
     <LivePreview project={project} artifact={artifact} role={role} disabled={disabled}/>
     <h3>Runtime permission tests</h3>
     <div className="actions">{['camera','microphone','location','notifications'].map(permission=><div key={permission} className="lab-permission"><small>{permission}</small><button disabled={disabled} onClick={()=>one('permission',{permission,granted:true})}>Grant</button><button disabled={disabled} onClick={()=>one('permission',{permission,granted:false})}>Revoke</button></div>)}</div>
@@ -306,5 +307,62 @@ function LivePreview({project,artifact,role,disabled}:{project:Project;artifact:
     {job!==null&&<button onClick={()=>void adm('cancel',{id:job}).catch(e=>setError(String(e)))}>Stop preview</button>}
     {frame&&enabled&&<img className="lab-screen" alt="Latest authorized live emulator frame" src={frame}/>}
     {error&&<p role="status">{error}</p>}
+  </div>;
+}
+
+
+type StreamRole={state:string;frames?:number;error?:string;frame_age_seconds?:number};
+type VideoStatus={job:number;state:string;roles:Partial<Record<Role,StreamRole>>;urls?:Partial<Record<Role,string>>;last_input?:{id:string;status:string}|null};
+function ContinuousVideo({project,artifact,disabled}:{project:Project;artifact:number|'';disabled:boolean}){
+  const [enabled,setEnabled]=useState(false);const [job,setJob]=useState<number|null>(null);
+  const [status,setStatus]=useState<VideoStatus>();const [error,setError]=useState('');
+  const [selected,setSelected]=useState<Role[]>(['client','tasker']);const [starting,setStarting]=useState(false);
+  const [lastReceipt,setLastReceipt]=useState('');
+  useEffect(()=>{void adm<{enabled:boolean}>('device_lab_preview_status',{project:project.id}).then(v=>setEnabled(v.enabled)).catch(e=>setError(String(e)));},[project.id]);
+  useEffect(()=>{
+    if(job===null)return;let active=true;let timer:ReturnType<typeof setTimeout>;
+    const poll=async()=>{
+      try{
+        const state=await adm<{state:string}>('job_status',{id:job});
+        if(!active)return;
+        if(!['queued','running','publishing'].includes(state.state)){setStatus(undefined);setJob(null);setError('Video session '+state.state+'. Inspect job evidence.');return;}
+        if(state.state==='running'){
+          const value=await adm<VideoStatus>('device_video_status',{project:project.id,job,viewer:true});
+          if(active){setStatus(value);setError('');}
+        }
+      }catch(e){if(active){setStatus(undefined);setError(String(e));}}
+      if(active)timer=setTimeout(poll,700);
+    };void poll();
+    return()=>{active=false;clearTimeout(timer);};
+  },[project.id,job]);
+  const control=async(role:Role,operation:string,fields:Record<string,number>={})=>{
+    if(job===null)return;
+    try{const receipt=await adm<{id:string}>('device_video_control',{project:project.id,job,role,operation,fields,approved:true});setLastReceipt(receipt.id);setError('');}catch(e){setError(String(e));}
+  };
+  return <div><h3>Continuous video · Client / Tasker</h3>
+    <p>Continuous H.264 capture → 12 FPS MJPEG target. Loopback-only, no video recordings. Install FFmpeg locally. A remote viewer needs a separately authorized secure tunnel; MCP manages the session, not the video bytes. Dedicated test accounts only.</p>
+    <button onClick={async()=>{try{if(!enabled&&!window.confirm('Authorize continuous video and scoped remote viewer access for dedicated test emulators only?'))return;await adm('device_lab_preview_consent',{project:project.id,enabled:!enabled,approved:true});setEnabled(!enabled);if(enabled)setStatus(undefined);}catch(e){setError(String(e));}}}>{enabled?'Revoke live sharing':'Authorize live sharing'}</button>
+    {roles.map(r=><label key={r}><input type="checkbox" checked={selected.includes(r)} disabled={job!==null||starting} onChange={e=>setSelected(old=>e.target.checked?[...old,r]:old.filter(x=>x!==r))}/>{r}</label>)}
+    <button disabled={disabled||!enabled||!artifact||!selected.length||job!==null||starting} onClick={async()=>{
+      if(!window.confirm('Start continuous video of the selected verified dedicated app screens for 120 seconds?'))return;
+      setStarting(true);setError('');setStatus(undefined);
+      try{setJob(await adm<number>('queue',{project:project.id,kind:'device_lab',artifact,approved:true,steps:selected.map(role=>({role,action:'continuous_video',seconds:120}))}));}catch(e){setError(String(e));}finally{setStarting(false);}
+    }}>Start video</button>
+    {job!==null&&<button onClick={()=>void adm('cancel',{id:job}).catch(e=>setError(String(e)))}>Stop all</button>}
+    {job!==null&&<p>Job #{job} · {status?.state||'queued / starting'}</p>}
+    {error&&<p role="status">{error}</p>}
+    {status?.last_input&&lastReceipt===status.last_input.id&&<small>Interaction {status.last_input.status}</small>}
+    <div className="lab-grid">{roles.filter(r=>status?.roles[r]).map(r=>{
+      const state=status?.roles[r],url=status?.urls?.[r];return <div className="lab-device" key={r}>
+        <h4>{r} · {state?.state} · {state?.frames??0} frames</h4>
+        {state?.error&&<small>{state.error}</small>}
+        {enabled&&state?.state==='streaming'&&url&&<img className="lab-screen" alt={r+' continuous app video'} src={url} referrerPolicy="no-referrer" onClick={e=>{
+          const rect=e.currentTarget.getBoundingClientRect();if(!rect.width||!rect.height)return;
+          const coord=(v:number)=>Math.max(0,Math.min(10000,Math.round(v*10000)));
+          void control(r,'tap',{x:coord((e.clientX-rect.left)/rect.width),y:coord((e.clientY-rect.top)/rect.height)});
+        }}/>}
+        <div className="actions"><button onClick={()=>void control(r,'stop')}>Stop</button><button onClick={()=>void control(r,'restart')}>Restart</button><button disabled={state?.state!=='streaming'} onClick={()=>void control(r,'back')}>Back</button></div>
+      </div>;
+    })}</div>
   </div>;
 }

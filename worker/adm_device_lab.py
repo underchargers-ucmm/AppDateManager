@@ -232,10 +232,11 @@ OPERATIONS = {
     "logcat": ("limit", "level"),
     "local_mirror": ("seconds",),
     "remote_preview": ("seconds",),
+    "continuous_video": ("seconds",),
 }
 NO_ARTIFACT = {"boot", "stop", "restart", "wait", "online", "gallery_list", "gallery_add", "gallery_remove", "rotate"}
 EMULATOR_ONLY = {"boot", "stop", "restart", "gps", "gps_route", "offline", "online", "network",
-                 "gallery_list", "gallery_add", "gallery_remove", "rotate", "local_mirror", "remote_preview"}
+                 "gallery_list", "gallery_add", "gallery_remove", "rotate", "local_mirror", "remote_preview", "continuous_video"}
 NETWORKS = {"edge": ("edge", "edge"), "3g": ("umts", "umts"), "lte": ("lte", "none")}
 ROTATIONS = {"portrait": "0", "landscape": "1", "reverse_portrait": "2", "reverse_landscape": "3"}
 KEYS = {"back": "4", "home": "3", "enter": "66", "tab": "61"}
@@ -268,6 +269,10 @@ def validate_steps(steps, local_mirror=False):
         if not isinstance(step, dict) or step.get("role") not in ROLES or step.get("action") not in OPERATIONS:
             raise ValueError("Choose a supported action and assigned role")
         action = step["action"]
+        if action == "continuous_video":
+            if len(steps)>2 or any(s.get("action")!="continuous_video" or s.get("seconds")!=step.get("seconds") for s in steps) or len({s["role"] for s in steps})!=len(steps):
+                raise ValueError("Select one or both distinct roles for a single continuous video session")
+            integer(step.get("seconds"),10,120,"Video seconds")
         if action == "remote_preview":
             if len(steps) != 1:
                 raise ValueError("Remote preview requires a separate bounded run")
@@ -344,7 +349,7 @@ def prepare_request(db, project, data, local_mirror=False):
         raise ValueError("Device Lab requires an Android-capable project")
     pair = validate_pair(setting(db, "device_lab:" + project["id"], None))
     steps = validate_steps(data.get("steps"), local_mirror=local_mirror)
-    if any(s["action"] == "remote_preview" for s in steps) and not preview_approved(db, project["id"]):
+    if any(s["action"] in {"remote_preview","continuous_video"} for s in steps) and not preview_approved(db, project["id"]):
         raise ValueError("Enable remote live frames locally first")
     if any(setting(db, "device_lab_network:" + project["id"] + ":" + role, None) for role in ROLES) and any(step["action"] not in {"boot", "online"} for step in steps):
         raise ValueError("Restore networking on the original emulator before starting another test")
@@ -1102,4 +1107,8 @@ def run_lab(runner, project, job, request, work, record, checkout=None):
             raise ValueError("Device Lab approval, assignments or package configuration changed")
     if request.get("artifact") and not PACKAGE.fullmatch(project["android"]["package"]):
         raise ValueError("Configure the verified Android package first")
-    return LabRun(runner, project, job, request, work, record, checkout).run()
+    lab=LabRun(runner, project, job, request, work, record, checkout)
+    if all(s["action"]=="continuous_video" for s in request["steps"]):
+        import adm_video
+        return adm_video.run(lab)
+    return lab.run()

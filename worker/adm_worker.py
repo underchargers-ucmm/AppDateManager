@@ -1052,6 +1052,11 @@ def call(action, data):
         return terminal.read(data["project"], data["job"], data.get("after", 0), data.get("limit", 100))
     if action == "terminal_input":
         return terminal.send(data["project"], data["job"], data["answer"])
+    if action in ("device_video_status","device_video_control"):
+        import adm_video
+        if action=="device_video_status":
+            return adm_video.status(data["project"],data["job"],viewer=data.get("viewer") is True)
+        return adm_video.control(data["project"],data["job"],data["role"],data["operation"],data.get("fields",{}),data.get("approved"))
     if action == "device_lab_preview_consent":
         import adm_device_lab as lab
         return lab.preview_consent(data["project"],data["enabled"],data.get("approved"))
