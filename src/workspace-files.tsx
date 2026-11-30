@@ -12,6 +12,7 @@ export function WorkspaceFiles({project, prepare, edit}: {project: Project; prep
   const [file, setFile] = useState<WorkspaceFile>();
   const [path, setPath] = useState('');
   const [content, setContent] = useState('');
+  const [patch, setPatch] = useState<{diff: string; truncated: boolean}>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -42,14 +43,18 @@ export function WorkspaceFiles({project, prepare, edit}: {project: Project; prep
 
   const open = async (target: string) => {
     const selected = await adm<WorkspaceFile>('workspace_read', {project: id, path: target});
-    setFile(selected); setPath(selected.path); setContent(selected.content);
+    setFile(selected); setPath(selected.path); setContent(selected.content); setPatch(undefined);
   };
   const save = async () => {
     const receipt = await adm<{sha256: string}>('workspace_write', {project: id, path, content,
       expected_sha256: file?.path === path ? file.sha256 : null, approved: true});
     setFile({path, content, sha256: receipt.sha256});
+    setPatch(undefined);
     setNotice('Saved ' + path);
     await browse(folder);
+  };
+  const compare = async () => {
+    setPatch(await adm<{diff: string; truncated: boolean}>('workspace_diff', {project: id, path}));
   };
 
   return <section className="panel">
@@ -80,10 +85,18 @@ export function WorkspaceFiles({project, prepare, edit}: {project: Project; prep
         <label className="wide">Text content<textarea rows={12} spellCheck={false} value={content}
           onChange={event => setContent(event.target.value)}/></label>
         <div className="actions">
-          <button type="button" disabled={busy} onClick={() => {setFile(undefined); setPath(folder ? folder + '/' : ''); setContent('');}}>New file</button>
+          <button type="button" disabled={busy} onClick={() => {
+            setFile(undefined); setPath(folder ? folder + '/' : ''); setContent(''); setPatch(undefined);
+          }}>New file</button>
           <button className="primary" disabled={busy || !path}>Save file</button>
+          <button type="button" disabled={busy || file?.path !== path} onClick={() => void run(compare)}>Compare saved file</button>
         </div>
       </form>
+      {patch && <>
+        <h3>Diff against the pinned base</h3>
+        {patch.diff ? <pre className="terminal-output" tabIndex={0}>{patch.diff}</pre> : <p>The saved file matches its base.</p>}
+        {patch.truncated && <small>Showing the first 48 KiB of the diff.</small>}
+      </>}
     </>}
   </section>;
 }

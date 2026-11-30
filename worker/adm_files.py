@@ -1,17 +1,21 @@
 """Bounded text-file access in an explicitly scoped, separate development checkout."""
 import contextlib
+import difflib
 import fcntl
 import hashlib
 import os
 import pathlib
 import re
+import shutil
 import stat
+import subprocess
 import tempfile
 import uuid
 
 from adm_store import ROOT, database, integer, project_row, put_setting, setting, workspace_path
 
 MAX_BYTES = 512 * 1024
+DIFF_BYTES = 128 * 1024
 PRIVATE_TEXT = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_|sb_secret_|sk_(?:live|test)_)[\w-]+"
     r"|(?:https?://)[^/\s]+:[^/\s]+@|\b(?:password|private_key|secret|access_token|service_role)"
@@ -165,6 +169,55 @@ def read(project, path):
     with open_directory(root, parts[:-1]) as fd:
         content, _ = file_bytes(fd, parts[-1])
     return {"path": path, "content": readable(content), "sha256": hashlib.sha256(content).hexdigest()}
+
+
+def diff(project, path, context=3):
+    context = integer(context, 0, 8, "Diff context lines")
+    current = read(project, path)
+    root = directory(project)
+    with database() as db:
+        base = source(db, project)["sha"]
+    env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+    executable = shutil.which("git", path=env["PATH"])
+    if not executable:
+        raise ValueError("Git is required to compare the development file with its base")
+
+    def git(*args):
+        try:
+            return subprocess.check_output([executable, "--literal-pathspecs", *args], cwd=root, env=env,
+                                           stderr=subprocess.DEVNULL, timeout=5)
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            raise ValueError("Git could not read the pinned development base") from None
+
+    entry = git("ls-tree", "-z", base, "--", path)
+    original = ""
+    if entry:
+        metadata, _, _ = entry.partition(b"\t")
+        mode, kind, obj = metadata.decode().split()
+        if kind != "blob" or mode not in {"100644", "100755"}:
+            raise ValueError("The pinned path is outside regular file comparison")
+        if int(git("cat-file", "-s", obj)) > DIFF_BYTES:
+            raise ValueError("Diff supports files up to 128 KiB")
+        original = readable(git("cat-file", "blob", obj))
+    if len(current["content"].encode()) > DIFF_BYTES:
+        raise ValueError("Diff supports files up to 128 KiB")
+    before, after = original.splitlines(keepends=True), current["content"].splitlines(keepends=True)
+    if max(len(before), len(after)) > 4000:
+        raise ValueError("Diff supports files up to 4,000 lines")
+    lines = difflib.unified_diff(before, after, n=context, fromfile="base/" + path,
+                                 tofile="workspace/" + path)
+    patch = []
+    length = 0
+    for line in lines:
+        fragment = line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+        size = len(fragment.encode())
+        if length + size > 48 * 1024:
+            return {"path": path, "base_sha": base, "sha256": current["sha256"],
+                    "diff": "".join(patch), "truncated": True}
+        patch.append(fragment)
+        length += size
+    return {"path": path, "base_sha": base, "sha256": current["sha256"], "diff": "".join(patch), "truncated": False}
 
 
 def write(project, path, content, expected, approved):

@@ -918,7 +918,7 @@ def call(action, data):
     if action == "update_project_environment":
         return adm_project_env.update(data["project"], data["expected_revision"], data.get("changes"),
                                       data.get("restore"), data.get("approved"))
-    if action in ("workspace_status", "workspace_list", "workspace_read", "workspace_write"):
+    if action in ("workspace_status", "workspace_list", "workspace_read", "workspace_diff", "workspace_write"):
         project = data["project"]
         try:
             if action == "workspace_status":
@@ -927,6 +927,8 @@ def call(action, data):
                 return files.browse(project, data.get("path", ""), data.get("after", ""), data.get("limit", 60))
             if action == "workspace_read":
                 return files.read(project, data["path"])
+            if action == "workspace_diff":
+                return files.diff(project, data["path"], data.get("context", 3))
             return files.write(project, data["path"], data["content"], data.get("expected_sha256"), data.get("approved"))
         except OSError:
             raise ValueError("The development path is missing, linked, or inaccessible.") from None

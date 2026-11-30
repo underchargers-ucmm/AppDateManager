@@ -310,6 +310,13 @@ def read_project_file(project: str, path: str) -> dict:
 
 
 @mcp.tool()
+def diff_project_file(project: str, path: str, context: int = 3) -> dict:
+    """Compare an approved text file to the development checkout's pinned base."""
+    grant("read_project_files", project)
+    return call("workspace_diff", {"project": project, "path": path, "context": context})
+
+
+@mcp.tool()
 def write_project_file(project: str, path: str, content: str, expected_sha256: str | None = None,
                        approved: bool = False) -> dict:
     """Create or replace an approved text file. Replacements require its current SHA-256."""
