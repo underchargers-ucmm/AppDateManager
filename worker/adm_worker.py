@@ -921,14 +921,18 @@ def ui_screenshot_path(project, ticket):
 
 
 def call(action, data):
-    if action == "browser_provider_acceptance":
+    if action == "browser_clear_provider_profile":
+        import adm_browser as browser
+        return browser.clear_profile(data["project"],data["provider"],data.get("approved"))
+    if action in ("browser_provider_acceptance","browser_verify_retained_session"):
         import adm_browser as browser
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
             project=project_row(db,data["project"])
             if db.execute(f"SELECT 1 FROM jobs WHERE project=? AND kind IN ('browser_lab','browser_install') AND state IN {ACTIVE}",(project["id"],)).fetchone():
                 raise ValueError("Finish the current browser job first")
-            request=browser.provider_request(db,project,data)
+            request=(browser.reuse_request(db,project,data.get("provider"),data.get("approved"))
+                     if action=="browser_verify_retained_session" else browser.provider_request(db,project,data))
             number=queue(db,project,"browser_lab",request)
         ensure_worker()
         return number

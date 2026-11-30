@@ -352,6 +352,13 @@ def run_browser_lab(project: str, steps: list[dict], approved: bool = False) -> 
 
 
 @mcp.tool()
+def verify_retained_oauth_session(project: str, provider: str, approved: bool = False) -> int:
+    """Verify only the locally enrolled test session's exact application return path and marker. No credentials, screenshots or provider interaction."""
+    grant("verify_retained_oauth_session",project)
+    return call("browser_verify_retained_session",{"project":project,"provider":provider,"approved":approved})
+
+
+@mcp.tool()
 def get_browser_lab_result(project: str, job: int) -> dict:
     """Read the verified report and screenshot identifiers from a completed browser run."""
     grant("read_browser_lab", project)

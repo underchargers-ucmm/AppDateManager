@@ -59,3 +59,18 @@ class ActualProviderPolicyTests(unittest.TestCase):
         self.assertEqual(browser.PROVIDER_ORIGINS["google"],"https://accounts.google.com")
         self.assertEqual(browser.PROVIDER_ORIGINS["apple"],"https://appleid.apple.com")
         self.assertNotEqual(browser.url_origin("https://accounts.google.com.example.test/"),browser.PROVIDER_ORIGINS["google"])
+
+
+class RetainedProfileTests(unittest.TestCase):
+    def test_profile_paths_are_scoped(self):
+        from unittest.mock import patch
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp, patch.object(browser,"ROOT",pathlib.Path(temp).resolve()):
+            a=browser.profile_path("project-a","google")
+            b=browser.profile_path("project-b","google")
+            c=browser.profile_path("project-a","apple")
+            self.assertNotEqual(a,b)
+            self.assertNotEqual(a,c)
+            self.assertTrue(a.is_relative_to(pathlib.Path(temp).resolve()))
+            with self.assertRaises(ValueError):
+                browser.profile_path("project-a","../escape")

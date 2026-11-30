@@ -6,6 +6,8 @@ import pathlib
 import re
 import sys
 import time
+import hashlib
+import shutil
 import urllib.parse
 
 from adm_store import ROOT, database, project_row, setting, put_setting, digest_file
@@ -153,7 +155,8 @@ def status(project):
     with database() as db:
         cfg = config(db, project)
         jobs = [dict(r) for r in db.execute("SELECT id,state,kind,detail FROM jobs WHERE project=? AND kind IN ('browser_lab','browser_install') ORDER BY id DESC LIMIT 10", (project,))]
-    return {"enabled": bool(cfg.get("enabled")), "origin": cfg.get("origin"), "allowed_origins":cfg.get("allowed_origins",[cfg["origin"]] if cfg.get("origin") else []),
+        profiles={provider:profile_info(db,project,provider) for provider in PROVIDER_ORIGINS}
+    return {"profiles":profiles,"enabled": bool(cfg.get("enabled")), "origin": cfg.get("origin"), "allowed_origins":cfg.get("allowed_origins",[cfg["origin"]] if cfg.get("origin") else []),
             "runtime_present": venv_python().is_file(), "oauth_test":bool(cfg.get("oauth_test")), "runs": jobs}
 
 
@@ -180,6 +183,60 @@ def isolated_env():
 
 PROVIDER_ORIGINS = {"google":"https://accounts.google.com", "apple":"https://appleid.apple.com"}
 
+PROFILE_LIFETIME = 7 * 86400
+
+
+def profile_path(project, provider):
+    if provider not in PROVIDER_ORIGINS:
+        raise ValueError("Select Google or Apple")
+    root=ROOT/"oauth-test-profiles"
+    path=root/hashlib.sha256(project.encode()).hexdigest()/provider
+    if path.resolve()!=path:
+        raise ValueError("OAuth profile path is linked or outside ADM")
+    return path
+
+
+def profile_key(project,provider):
+    return "browser_oauth_profile:"+project+":"+provider
+
+
+def profile_info(db,project,provider):
+    item=setting(db,profile_key(project,provider),None)
+    cfg=config(db,project)
+    path=profile_path(project,provider)
+    if not item or not path.is_dir():
+        return {"state":"orphaned" if path.exists() else "empty"}
+    valid=(cfg.get("enabled") and item.get("configuration")==cfg and item.get("expires_at",0)>time.time())
+    return {"state":"ready" if valid else "expired_or_changed","expires_at":item.get("expires_at")}
+
+
+def clear_profile(project,provider,approved):
+    if approved is not True:
+        raise ValueError("Approve clearing only the dedicated local test profile")
+    from adm_store import ACTIVE
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        project_row(db,project)
+        if db.execute(f"SELECT 1 FROM jobs WHERE project=? AND kind IN ('browser_lab','browser_install') AND state IN {ACTIVE}",(project,)).fetchone():
+            raise ValueError("Finish the active browser job before clearing a test session")
+        path=profile_path(project,provider)
+        if path.exists():
+            shutil.rmtree(path)
+        put_setting(db,profile_key(project,provider),None)
+    return {"cleared":True}
+
+
+def reuse_request(db,project,provider,approved):
+    if approved is not True:
+        raise ValueError("Approve verification of the retained dedicated test session")
+    cfg=config(db,project["id"])
+    if profile_info(db,project["id"],provider)["state"]!="ready":
+        raise ValueError("Enroll or renew the dedicated test session locally first")
+    item=setting(db,profile_key(project["id"],provider),None)
+    return {"configuration":cfg,"provider_acceptance":{**item["acceptance"],"session_mode":"reuse"},
+            "profile_expires_at":item["expires_at"]}
+
+
 
 def provider_request(db, project, data):
     if data.get("approved") is not True:
@@ -199,64 +256,82 @@ def provider_request(db, project, data):
     marker=data.get("marker")
     if not isinstance(marker,str) or not 1<=len(marker)<=160 or PRIVATE_TEXT.search(marker) or any(ord(c)<32 for c in marker):
         raise ValueError("Enter a short non-sensitive visible signed-in marker")
+    retain=data.get("retain_session",False)
+    if type(retain) is not bool:
+        raise ValueError("Explicitly choose whether to retain the dedicated session")
+    if retain and profile_path(project["id"],provider).exists():
+        raise ValueError("Clear the previous test profile locally before enrolling a new one")
     return {"configuration":cfg,"provider_acceptance":{"provider":provider,"start_path":data["start_path"],
-            "return_path":data["return_path"],"marker":marker}}
+            "return_path":data["return_path"],"marker":marker,"session_mode":"enroll" if retain else "fresh"}}
 
 
 def provider_acceptance(payload):
-    """Local headed browser; the operator handles authentication, not the agent."""
+    """Dedicated Chromium profile only; provider credentials are never extracted."""
     from playwright.sync_api import sync_playwright
     target=origin(payload["origin"])
     cfg=payload["provider_acceptance"]
     provider=cfg["provider"]
+    mode=cfg.get("session_mode","fresh")
     official=PROVIDER_ORIGINS[provider]
-    report={"passed":False,"steps":[],"mode":"operator_assisted_actual_provider","provider":provider}
+    report={"passed":False,"steps":[],"mode":"retained_session_check" if mode=="reuse" else "operator_assisted_actual_provider","provider":provider}
     observed={"provider_seen":False}
     work=pathlib.Path(payload["output"])
     try:
         with sync_playwright() as p:
-            browser=p.chromium.launch(headless=False)
+            browser=None
+            context=None
             try:
-                # Fresh non-persistent context. No tracing, screenshots, storage
-                # state export, interception, recorded inputs or credential entry.
-                context=browser.new_context(accept_downloads=False)
+                if mode in ("enroll","reuse"):
+                    profile=pathlib.Path(payload["profile"])
+                    if profile.resolve()!=profile or not profile.is_dir():
+                        raise ValueError("Dedicated profile missing")
+                    context=p.chromium.launch_persistent_context(str(profile),headless=(mode=="reuse"),
+                        accept_downloads=False,args=["--disable-sync"])
+                else:
+                    browser=p.chromium.launch(headless=False)
+                    context=browser.new_context(accept_downloads=False)
                 def observe(frame):
                     if frame.parent_frame is None and url_origin(frame.url)==official:
                         observed["provider_seen"]=True
                 def attach(page):
                     page.on("framenavigated",observe)
                 context.on("page",attach)
-                page=context.new_page()
-                page.goto(target+cfg["start_path"],wait_until="domcontentloaded",timeout=20000)
+                page=context.pages[0] if context.pages else context.new_page()
+                attach(page)
+                page.goto(target+(cfg["return_path"] if mode=="reuse" else cfg["start_path"]),wait_until="domcontentloaded",timeout=20000)
                 report["steps"].append({"action":"open_test_application","status":"passed"})
-                deadline=time.monotonic()+180
-                while time.monotonic()<deadline and browser.is_connected():
+                deadline=time.monotonic()+(20 if mode=="reuse" else 180)
+                while time.monotonic()<deadline and context.pages:
                     for tab in context.pages:
                         if tab.is_closed():
                             continue
                         if url_origin(tab.url)==official:
                             observed["provider_seen"]=True
-                        if not observed["provider_seen"]:
+                        if mode!="reuse" and not observed["provider_seen"]:
                             continue
                         try:
                             return_assertion(tab.url,target,cfg["return_path"])
                             marker=tab.get_by_text(cfg["marker"],exact=True)
                             if marker.count()==1 and marker.is_visible():
-                                report["steps"].extend([{"action":"observe_official_provider","status":"passed"},
-                                    {"action":"verify_clean_return_and_visible_marker","status":"passed"}])
+                                if mode!="reuse":
+                                    report["steps"].append({"action":"observe_official_provider","status":"passed"})
+                                report["steps"].append({"action":"verify_clean_return_and_visible_marker","status":"passed"})
                                 report["passed"]=True
                                 break
                         except Exception:
                             pass
                     if report["passed"] or not context.pages:
                         break
-                    # Pump Playwright events without extracting provider contents.
                     context.pages[0].wait_for_timeout(500)
                 if not report["passed"]:
-                    report["steps"].append({"action":"operator_sign_in_and_return","status":"failed",
-                                            "official_provider_seen":observed["provider_seen"]})
+                    report["steps"].append({"action":"retained_session_check" if mode=="reuse" else "operator_sign_in_and_return",
+                        "status":"failed","reauthentication_required":mode=="reuse",
+                        "official_provider_seen":observed["provider_seen"]})
             finally:
-                browser.close()
+                if context:
+                    context.close()
+                if browser:
+                    browser.close()
     except Exception as exc:
         report["steps"].append({"action":"provider_acceptance","status":"failed","error":type(exc).__name__})
     finally:
@@ -270,6 +345,8 @@ def run(runner, project, job, request, work, record):
             raise ValueError("Browser origin approval changed; submit a new scenario")
     old = runner.env
     runner.env = isolated_env()
+    enrolled=None
+    enrollment_passed=False
     try:
         if job["kind"] == "browser_install":
             if not venv_python().is_file():
@@ -281,9 +358,23 @@ def run(runner, project, job, request, work, record):
         if not venv_python().is_file():
             raise ValueError("Install the dedicated Browser Lab runtime first")
         if request.get("provider_acceptance"):
-            payload={"origin":request["configuration"]["origin"],"provider_acceptance":request["provider_acceptance"],"output":str(work)}
+            acceptance=request["provider_acceptance"]
+            session_mode=acceptance.get("session_mode","fresh")
+            payload={"origin":request["configuration"]["origin"],"provider_acceptance":acceptance,"output":str(work)}
+            if session_mode in ("enroll","reuse"):
+                profile=profile_path(project["id"],acceptance["provider"])
+                if session_mode=="enroll":
+                    profile.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+                    profile.mkdir(mode=0o700,exist_ok=False)
+                    enrolled=profile
+                else:
+                    with database() as db:
+                        current=reuse_request(db,project,acceptance["provider"],True)
+                        if current!=request:
+                            raise ValueError("Retained session approval changed or expired")
+                payload["profile"]=str(profile)
             mode="--provider-acceptance"
-            label="Open local browser for operator-assisted actual-provider sign-in (180s)"
+            label="Check retained test session" if session_mode=="reuse" else "Open local browser for operator-assisted actual-provider sign-in (180s)"
         else:
             oauth_test = bool(request["configuration"].get("oauth_test"))
             validate_steps(request["steps"], oauth_test=oauth_test)
@@ -304,9 +395,20 @@ def run(runner, project, job, request, work, record):
             raise ValueError("Browser runtime produced no report")
         result = json.loads(report.read_text())
         if not result.get("passed"):
-            raise ValueError("Browser scenario failed; inspect its recorded report")
+            raise ValueError("Retained test session may require local reauthentication; inspect the report" if request.get("provider_acceptance",{}).get("session_mode")=="reuse" else "Browser scenario failed; inspect its recorded report")
+        if enrolled:
+            with database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if config(db,project["id"])!=request["configuration"]:
+                    raise ValueError("Browser approval changed during enrollment")
+                put_setting(db,profile_key(project["id"],acceptance["provider"]),{"configuration":request["configuration"],
+                    "acceptance":{k:v for k,v in acceptance.items() if k!="session_mode"},
+                    "expires_at":time.time()+PROFILE_LIFETIME})
+            enrollment_passed=True
         return "Browser Lab completed " + str(len(result["steps"])) + " steps"
     finally:
+        if enrolled and not enrollment_passed and enrolled.resolve()==enrolled:
+            shutil.rmtree(enrolled,ignore_errors=True)
         runner.env = old
 
 

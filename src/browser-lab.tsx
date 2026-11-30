@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react';
 import {adm,type Project} from './adm';
 type Run={id:number;kind:string;state:string;detail:string};
-type Status={enabled:boolean;origin:string|null;allowed_origins?:string[];oauth_test?:boolean;runtime_present:boolean;runs:Run[]};
+type Status={enabled:boolean;origin:string|null;allowed_origins?:string[];oauth_test?:boolean;profiles?:Record<string,{state:string;expires_at?:number}>;runtime_present:boolean;runs:Run[]};
 type Result={report:unknown;screenshots:{id:number;name:string}[]};
 export function BrowserLab({project}:{project:Project}) {
   const [status,setStatus]=useState<Status>();
@@ -9,6 +9,7 @@ export function BrowserLab({project}:{project:Project}) {
   const [extra,setExtra]=useState('');
   const [oauthTest,setOauthTest]=useState(false);
   const [provider,setProvider]=useState('google');
+  const [retain,setRetain]=useState(false);
   const [loginPath,setLoginPath]=useState('/');
   const [returnPath,setReturnPath]=useState('/dashboard');
   const [marker,setMarker]=useState('Signed in');
@@ -46,14 +47,25 @@ export function BrowserLab({project}:{project:Project}) {
       </div>
       {status.oauth_test && <button disabled={busy} onClick={()=>setSteps(JSON.stringify([{action:'goto',path:'/'},{action:'click',label:'Sign in with test provider'},{action:'oauth_assert_authorization',origin:status.allowed_origins?.find(x=>x!==status.origin)||'http://localhost:4000',path:'/authorize'},{action:'click',label:'Authorize test account'},{action:'oauth_assert_return',path:'/dashboard',text:'Signed in'}],null,2))}>Load OAuth test template</button>}
       <details><summary>Actual Google / Apple sign-in acceptance</summary>
-        <p>Opens a fresh local browser. Sign in yourself using a dedicated test account, including any MFA. ADM verifies that the official provider was visited and the application returns to the exact path with its visible signed-in marker. No provider credentials or screenshots are collected. The provider may reject browser automation; that is reported as a failed test, not bypassed.</p>
+        <p>Use dedicated test accounts only. Enroll once to retain an isolated local Chromium profile for up to seven days of approved reuse. The browser profile contains sensitive session data; never use a personal account or save passwords. ADM does not export cookies, credentials or screenshots.</p>
         <label>Provider<select value={provider} onChange={e=>setProvider(e.target.value)}><option value="google">Google</option><option value="apple">Apple</option></select></label>
         <label>Application start path<input value={loginPath} onChange={e=>setLoginPath(e.target.value)}/></label>
         <label>Expected post-login path<input value={returnPath} onChange={e=>setReturnPath(e.target.value)}/></label>
         <label>Expected signed-in marker<input value={marker} onChange={e=>setMarker(e.target.value)}/></label>
+        <label className="toggle"><input type="checkbox" checked={retain} onChange={e=>setRetain(e.target.checked)}/>Retain dedicated test browser session</label>
+        <p>Saved session: {status.profiles?.[provider]?.state||'empty'} {status.profiles?.[provider]?.expires_at?new Date(status.profiles[provider].expires_at!*1000).toLocaleString():''}</p>
+        <div className="actions">
+          <button disabled={busy||status.profiles?.[provider]?.state!=='ready'} onClick={()=>void run(async()=>{
+            const number=await adm<number>('browser_verify_retained_session',{project:project.id,provider,approved:true});
+            setNotice('Queued retained session check #'+number);
+          })}>Verify retained session</button>
+          <button disabled={busy||!status.profiles?.[provider]||status.profiles[provider].state==='empty'} onClick={()=>void run(async()=>{
+            if(window.confirm('Delete only this dedicated local test browser profile? Provider-side sessions are not revoked.'))await adm('browser_clear_provider_profile',{project:project.id,provider,approved:true});
+          })}>Clear local session</button>
+        </div>
         <button disabled={busy||!status.enabled||!status.runtime_present||!marker.trim()} onClick={()=>void run(async()=>{
           if(!window.confirm('Open an isolated local browser for actual-provider acceptance? Use a test account only.'))return;
-          const number=await adm<number>('browser_provider_acceptance',{project:project.id,provider,start_path:loginPath,return_path:returnPath,marker,approved:true});
+          const number=await adm<number>('browser_provider_acceptance',{project:project.id,provider,start_path:loginPath,return_path:returnPath,marker,retain_session:retain,approved:true});
           setNotice('Queued actual-provider acceptance #'+number);setResult(undefined);setScreen('');
         })}>Run actual-provider acceptance</button>
       </details>
