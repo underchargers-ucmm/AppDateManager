@@ -72,3 +72,23 @@ class ContinuousVideoTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+
+    def test_actual_ffmpeg_pipeline(self):
+        import subprocess
+        ffmpeg=video.ffmpeg_path()
+        if not ffmpeg:
+            self.skipTest("Install FFmpeg to exercise continuous encoded capture")
+        encoders=subprocess.check_output([ffmpeg,"-hide_banner","-encoders"],stderr=subprocess.DEVNULL,timeout=10).decode()
+        if "libx264" not in encoders:
+            self.skipTest("Fixture requires libx264 encoder")
+        h264=subprocess.check_output([ffmpeg,"-hide_banner","-loglevel","error","-f","lavfi","-i",
+            "testsrc2=size=320x240:rate=30","-t","2","-c:v","libx264","-preset","ultrafast",
+            "-tune","zerolatency","-f","h264","pipe:1"],timeout=15)
+        data=subprocess.check_output([ffmpeg,"-hide_banner","-loglevel","error","-probesize","32768",
+            "-analyzeduration","0","-f","h264","-i","pipe:0","-an","-vf",
+            "fps=12,scale=960:960:force_original_aspect_ratio=decrease:force_divisible_by=2",
+            "-c:v","mjpeg","-q:v","5","-f","image2pipe","pipe:1"],input=h264,timeout=15)
+        frames=list(video.jpeg_frames(data[i:i+65536] for i in range(0,len(data),65536)))
+        self.assertGreaterEqual(len(frames),20)
+        self.assertTrue(all(f.startswith(b"\xff\xd8") and f.endswith(b"\xff\xd9") for f in frames))
