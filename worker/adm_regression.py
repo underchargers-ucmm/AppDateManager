@@ -4,7 +4,7 @@ import re
 import time
 import uuid
 
-from adm_store import database, project_row, setting, put_setting, workspace_path
+from adm_store import SHA, database, project_row, setting, put_setting, workspace_path
 
 MAX_FEATURES = 500
 LEVELS = {"unlocked", "protected", "locked"}
@@ -25,7 +25,64 @@ def snapshot(db, project):
 
 def status(project):
     with database() as db:
-        return snapshot(db, project)
+        data = snapshot(db, project)
+        return {**data, "baseline": setting(db, "regression_baseline:" + project, None)}
+
+
+def pin_baseline(project, sha, expected, approved):
+    if approved is not True or type(expected) is not int or not isinstance(sha, str) or not SHA.fullmatch(sha):
+        raise ValueError("Approve the exact reviewed commit and current feature registry revision")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = project_row(db, project)
+        data = snapshot(db, project)
+        if data["revision"] != expected:
+            raise ValueError("Regression registry changed; reload before pinning")
+        if current.get("remote_sha") != sha:
+            raise ValueError("Fetch the project head and review its full commit before pinning")
+        value = {"sha": sha, "revision": expected, "repo": current["repo"], "branch": current["branch"]}
+        put_setting(db, "regression_baseline:" + project, value)
+        return value
+
+
+def protected_rules(data):
+    records = {item["id"]: item for item in data["features"]}
+    return sorted({rule for item in records.values()
+                   if any(x["protection"] != "unlocked" for x in chain(records, item))
+                   for rule in item["paths"]})
+
+
+def check_commit(runner, checkout, project, sha, git, ensure_commit):
+    with database() as db:
+        data = snapshot(db, project["id"])
+        baseline = setting(db, "regression_baseline:" + project["id"], None)
+        current = project_row(db, project["id"])
+    paths = protected_rules(data)
+    if not paths:
+        return
+    if (not baseline or baseline["revision"] != data["revision"] or
+            baseline["repo"] != current["repo"] or baseline["branch"] != current["branch"] or
+            project["repo"] != current["repo"] or project["branch"] != current["branch"]):
+        raise ValueError("Regression Guard: pin a locally reviewed commit for the current protected feature registry")
+    base = baseline["sha"]
+    if base == sha:
+        return
+    ensure_commit(base)
+    # Use literal Git pathspecs, including descendant files for folder rules.
+    # Comparing trees also detects additions, removals, mode changes and renames.
+    for path in paths:
+        runner.check()
+        diff = git(runner, checkout, ["--literal-pathspecs", "diff", "--name-only", "--no-renames",
+                   base, sha, "--", path.rstrip("/")], "Check protected source paths")
+        if diff:
+            raise ValueError("Regression Guard: protected source changed relative to the reviewed baseline; review locally")
+    runner.log("Regression Guard: protected paths match reviewed source baseline")
+
+
+def require_terminal_unlocked(project):
+    with database() as db:
+        if protected_rules(snapshot(db, project)):
+            raise ValueError("Regression Guard: terminal recipes are disabled for protected projects; use scoped file editing or review protections locally")
 
 
 def text_field(value, label, limit):
@@ -71,6 +128,10 @@ def save(project, expected, feature, approved, local=False):
         if current["revision"] != expected:
             raise ValueError("Regression registry changed; reload before saving")
         records = {item["id"]: item for item in current["features"]}
+        # A running recipe may execute arbitrary locally approved code. Do not
+        # change protection while it owns the development checkout.
+        if db.execute("SELECT 1 FROM jobs WHERE project=? AND kind='terminal' AND state='running'", (project,)).fetchone():
+            raise ValueError("Wait for the running terminal recipe before changing feature contracts")
         ident = feature.get("id")
         if ident is None:
             if len(records) >= MAX_FEATURES:

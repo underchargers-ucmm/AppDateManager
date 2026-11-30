@@ -480,6 +480,15 @@ def execute(job, runner, project, request):
     job["sha"] = sha
     if kind == "fetch":
         return f"Fetched {sha}"
+    if kind in ("auto", "build", "tests", "preflight", "publish", "rollback"):
+        import adm_regression as regression
+        def ensure_baseline(commit):
+            try:
+                git(runner, checkout, ["cat-file", "-e", commit + "^{commit}"], "Locate reviewed regression baseline")
+            except Failed:
+                git(runner, checkout, ["fetch", "--no-tags", "--depth=1", "--", project["repo"], commit],
+                    "Fetch reviewed regression baseline", git_credentials(runner, project))
+        regression.check_commit(runner, checkout, project, sha, git, ensure_baseline)
     if kind == "auto":
         with database() as db:
             if not project_row(db, project["id"])["auto"]:
@@ -954,10 +963,12 @@ def call(action, data):
         if action == "cloud_discard_conflict":
             return cloud.discard_conflict(data["project"], data["operation"], data.get("approved"))
         raise ValueError("Unsupported ADM Cloud action")
-    if action in ("regression_status", "regression_save", "regression_save_local"):
+    if action in ("regression_status", "regression_save", "regression_save_local", "regression_pin_baseline"):
         import adm_regression as regression
         if action == "regression_status":
             return regression.status(data["project"])
+        if action == "regression_pin_baseline":
+            return regression.pin_baseline(data["project"], data["sha"], data["expected_revision"], data.get("approved"))
         return regression.save(data["project"], data["expected_revision"], data["feature"],
                                data.get("approved"), local=action == "regression_save_local")
     if action in ("ui_control_enable", "ui_control_poll", "ui_control_ack", "ui_control_submit", "ui_control_status",

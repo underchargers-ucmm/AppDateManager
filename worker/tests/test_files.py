@@ -49,6 +49,20 @@ class WorkspaceFileTests(unittest.TestCase):
                     "paths": ["src/app.txt"], "protection": "locked"}, True, local=True)
                 with self.assertRaisesRegex(ValueError, "Regression Guard"):
                     files.write(project, "src/app.txt", "blocked", old["sha256"], True)
+                with self.assertRaisesRegex(ValueError, "terminal recipes"):
+                    guard.require_terminal_unlocked(project)
+                self.assertEqual(guard.protected_rules(state), ["src/app.txt"])
+                runner = mock.Mock()
+                with self.assertRaisesRegex(ValueError, "pin"):
+                    guard.check_commit(runner, origin, store.normalize({"name":"Files","repo":str(origin)},project), sha, mock.Mock(), mock.Mock())
+                with store.database() as db:
+                    db.execute("UPDATE projects SET remote_sha=? WHERE id=?", (sha,project))
+                    current_project = store.project_row(db,project)
+                guard.pin_baseline(project,sha,state["revision"],True)
+                guard.check_commit(runner,origin,current_project,sha,mock.Mock(),mock.Mock())
+                compare = mock.Mock(return_value="src/app.txt")
+                with self.assertRaisesRegex(ValueError,"protected source changed"):
+                    guard.check_commit(runner,origin,current_project,"a"*40,compare,mock.Mock())
                 feature = dict(state["features"][0], protection="unlocked")
                 with self.assertRaisesRegex(ValueError, "locally"):
                     guard.save(project, state["revision"], feature, True)

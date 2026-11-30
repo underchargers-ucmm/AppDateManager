@@ -2,7 +2,7 @@ import {useEffect, useState} from 'react';
 import {adm, type Project} from './adm';
 
 type Feature = {id: string; parent_id: string | null; name: string; contract: string; protection: 'unlocked' | 'protected' | 'locked'; paths: string[]};
-type Registry = {revision: number; features: Feature[]};
+type Registry = {revision: number; features: Feature[]; baseline?: {sha:string; revision:number} | null};
 const empty = {parent_id: null as string | null, name: '', contract: '', protection: 'unlocked' as Feature['protection'], paths: [] as string[]};
 
 export function RegressionGuard({project}: {project: Project}) {
@@ -33,7 +33,10 @@ export function RegressionGuard({project}: {project: Project}) {
   return <section className="panel">
     <div className="section-heading"><div><h2>Regression Guard</h2><small>{project.name} · Feature and subfeature contracts</small></div>
       <button disabled={busy} onClick={()=>void load().catch(e=>setError(String(e)))}>Refresh</button></div>
-    <p>Protected and locked paths block ADM managed file writes. Parent protection applies to child paths. Other editors, GitHub and terminal commands are not intercepted.</p>
+    <p>Protected paths block ADM file writes and terminal recipes. Build, test and OTA pipelines compare protected files with the locally reviewed Git baseline. External edits are not intercepted at their source.</p>
+    {registry && <div className="setting-row"><div><b>Reviewed source baseline</b><p>{registry.baseline?.sha ?? 'Not pinned'} {registry.baseline && registry.baseline.revision!==registry.revision ? ' · Review required after registry change' : ''}</p>
+      <small>Fetch the latest project head and review its source before pinning. This is a source integrity check, not proof that tests pass.</small></div>
+      <button disabled={busy||!project.remote_sha} onClick={async()=>{if(!project.remote_sha||!window.confirm('Approve exact reviewed source baseline '+project.remote_sha+'?'))return;setBusy(true);setError('');try{await adm('regression_pin_baseline',{project:project.id,sha:project.remote_sha,expected_revision:registry.revision,approved:true});await load();}catch(e){setError(String(e));}finally{setBusy(false);}}}>Pin reviewed head</button></div>}
     {error && <p role="alert" className="error">{error}</p>}
     {registry && <>
       <div className="table-scroll"><table><thead><tr><th>Feature</th><th>Parent</th><th>Protection</th></tr></thead><tbody>
