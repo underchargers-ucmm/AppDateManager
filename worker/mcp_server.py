@@ -389,6 +389,32 @@ def queue_cloud_note(project: str, title: str, body: str, category: str, approve
 
 
 @mcp.tool()
+def queue_cloud_job_history(project: str, approved: bool = False) -> dict:
+    """Queue up to 30 local job summaries and actual configured-test outcomes; no raw logs."""
+    grant("queue_cloud_metadata", project)
+    return call("cloud_queue_jobs", {"project":project,"approved":approved})
+
+
+@mcp.tool()
+def queue_cloud_session(project: str, label: str, status: str, summary: str = "", next_steps: str = "",
+                        blockers: str = "", session_id: str | None = None, approved: bool = False) -> dict:
+    """Queue a sanitized development handoff for the current installation. Sync before lease operations."""
+    grant("queue_cloud_metadata", project)
+    return call("cloud_queue_session", {"project":project,"label":label,"status":status,"summary":summary,
+                                        "next_steps":next_steps,"blockers":blockers,"session_id":session_id,"approved":approved})
+
+
+@mcp.tool()
+def coordinate_cloud_resource(project: str, operation: str, resource: str, session_id: str | None = None,
+                              lease_id: str | None = None, fence: int | None = None, ttl: int = 60,
+                              approved: bool = False) -> dict:
+    """Use cooperative cloud leases; never authorizes or replaces local worker locks."""
+    grant("coordinate_cloud_lease", project)
+    return call("cloud_lease", {"project":project,"operation":operation,"resource":resource,"session_id":session_id,
+                                "lease_id":lease_id,"fence":fence,"ttl":ttl,"approved":approved})
+
+
+@mcp.tool()
 def sync_cloud_metadata(project: str, approved: bool = False) -> dict:
     """Perform one bounded metadata sync batch for the authorized enabled project."""
     grant("sync_cloud_metadata", project)

@@ -1,5 +1,6 @@
 """Optional ADM cloud metadata client. Local execution is never driven by cloud state."""
 import contextlib
+import datetime
 import fcntl
 import json
 import re
@@ -271,6 +272,113 @@ def queue_note(project, title, body, category, approved):
         return {"id": ident, "operation": op}
 
 
+def iso_timestamp(value):
+    return datetime.datetime.fromtimestamp(value, datetime.timezone.utc).isoformat() if value is not None else None
+
+
+def known_record(data, table, ident):
+    return data["mirror"].get(ref(table, ident))
+
+
+def queue_job_history(project, approved):
+    if approved is not True:
+        raise ValueError("Approve the redacted job and test-result metadata export")
+    with serialized(), store.database() as db:
+        owner = active(db)
+        local, data = require_enabled(db, owner, project)
+        pid, _ = project_identity(local)
+        iid = installation(db)
+        if not known_record(data, "adm_projects", pid) or not known_record(data, "adm_installations", iid):
+            raise ValueError("Synchronize the project and installation first")
+        count = 0
+        for row in db.execute("SELECT id,kind,state,sha,started,finished FROM jobs WHERE project=? ORDER BY id DESC LIMIT 30", (project,)):
+            status_value = row["state"]
+            if status_value not in {"queued","running","publishing","success","failed","cancelled","skipped","uncertain"}:
+                continue
+            ident = str(uuid.uuid5(uuid.UUID(iid), "job:" + str(row["id"])))
+            patch = {"kind": row["kind"], "status": status_value, "source_sha": row["sha"],
+                     "started_at": iso_timestamp(row["started"]), "finished_at": iso_timestamp(row["finished"])}
+            if not known_record(data, "adm_job_summaries", ident):
+                patch.update(project_id=pid, installation_id=iid, local_job_id=row["id"])
+            count += enqueue(data, project, "adm_job_summaries", ident, patch) is not None
+            if row["kind"] == "tests" and row["finished"] is not None and status_value in {"success","failed","skipped","cancelled"}:
+                tid = str(uuid.uuid5(uuid.UUID(iid), "test-job:" + str(row["id"])))
+                outcome = {"success":"passed","failed":"failed","skipped":"skipped","cancelled":"blocked"}[status_value]
+                test_patch = {"name": "Local configured validation pipeline", "outcome": outcome,
+                              "source_sha": row["sha"], "tested_at": iso_timestamp(row["finished"]),
+                              "summary": "Recorded local test job outcome, not physical-device acceptance."}
+                if not known_record(data, "adm_test_results", tid):
+                    test_patch.update(project_id=pid, installation_id=iid)
+                count += enqueue(data, project, "adm_test_results", tid, test_patch) is not None
+        persist(db, owner, data)
+        return {"queued": count, "pending": len(data["outbox"])}
+
+
+def queue_session(project, label, status_value, summary, next_steps, blockers, session_id, approved):
+    if approved is not True or status_value not in {"active","paused","completed","blocked"}:
+        raise ValueError("Approve a supported development session state")
+    with serialized(), store.database() as db:
+        owner = active(db)
+        local, data = require_enabled(db, owner, project)
+        pid, _ = project_identity(local)
+        iid = installation(db)
+        if not known_record(data, "adm_projects", pid) or not known_record(data, "adm_installations", iid):
+            raise ValueError("Synchronize project and installation metadata first")
+        ident = owner_id(session_id) if session_id else str(uuid.uuid4())
+        old = known_record(data, "adm_sessions", ident)
+        if session_id and (not old or old.get("project_id") != pid or old.get("installation_id") != iid):
+            raise ValueError("Use a synchronized session from this project and installation")
+        patch = {"agent_label": checked_text(label,160,"agent label"), "status": status_value,
+                 "summary": checked_text(summary,16000,"session summary"),
+                 "next_steps": checked_text(next_steps,16000,"next steps"),
+                 "blockers": checked_text(blockers,8000,"blockers")}
+        if local.get("remote_sha"):
+            patch["source_sha"] = local["remote_sha"]
+        if not old:
+            patch.update(project_id=pid, installation_id=iid)
+        op = enqueue(data, project, "adm_sessions", ident, patch)
+        persist(db, owner, data)
+        return {"session_id": ident, "operation": op}
+
+
+def usage(project):
+    with serialized():
+        with store.database() as db:
+            owner = active(db)
+            require_enabled(db, owner, project)
+        return request("/rest/v1/rpc/adm_metadata_usage", {}, token(owner))
+
+
+def maintenance(project, receipt_days, archive_days, apply, approved):
+    if type(apply) is not bool or (apply and approved is not True):
+        raise ValueError("Explicitly approve applying retention locally")
+    with serialized():
+        with store.database() as db:
+            owner = active(db)
+            require_enabled(db, owner, project)
+        return request("/rest/v1/rpc/adm_metadata_maintenance",
+                       {"p_receipt_days":receipt_days,"p_archive_days":archive_days,"p_limit":100,"p_apply":apply},token(owner))
+
+
+def lease(project, action, resource, session_id, lease_id, fence, ttl, approved):
+    if action not in {"inspect","acquire","renew","release"} or (action != "inspect" and approved is not True):
+        raise ValueError("Approve a supported cooperative lease operation")
+    if not isinstance(resource,str) or not re.fullmatch(r"[a-z][a-z0-9_.:/-]{0,159}",resource):
+        raise ValueError("Use a canonical project-scoped resource name")
+    with serialized():
+        with store.database() as db:
+            owner = active(db)
+            local, data = require_enabled(db, owner, project)
+            pid, _ = project_identity(local)
+            if action != "inspect":
+                row = known_record(data,"adm_sessions",owner_id(session_id))
+                if not row or row.get("project_id") != pid or row.get("installation_id") != installation(db):
+                    raise ValueError("Use a synchronized session belonging to this installation and project")
+        return request("/rest/v1/rpc/adm_resource_lease",
+                       {"p_action":action,"p_project":pid,"p_resource":resource,"p_session":session_id,
+                        "p_lease":lease_id,"p_fence":fence,"p_ttl":ttl},token(owner))
+
+
 def pull(owner, access):
     with store.database() as db:
         data = state(db, owner)
@@ -330,6 +438,17 @@ def sync(project, approved):
                 data = state(db, owner)
                 entry = next(x for x in data["outbox"] if x["operation"] == pending["operation"])
                 if result.get("status") == "applied" and result.get("id") == pending["id"]:
+                    # Save the acknowledgement before discarding the operation. If the
+                    # subsequent pull is interrupted, the confirmed revision is not lost.
+                    key = ref(entry["table"], entry["id"])
+                    known = data["mirror"].get(key, {})
+                    rev = result.get("revision")
+                    seq = result.get("sync_seq")
+                    if type(rev) is not int or type(seq) is not int:
+                        raise ValueError("Invalid cloud acknowledgement; operation retained")
+                    if int(known.get("revision", 0)) <= rev:
+                        data["mirror"][key] = {**known, **entry["patch"], "owner_id": owner,
+                                                "id": entry["id"], "revision": rev, "sync_seq": seq}
                     data["outbox"].remove(entry)
                     applied += 1
                 elif result.get("status") == "conflict":

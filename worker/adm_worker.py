@@ -917,6 +917,19 @@ def call(action, data):
             return cloud.queue_project(data["project"], data.get("approved"))
         if action == "cloud_queue_note":
             return cloud.queue_note(data["project"], data["title"], data["body"], data["category"], data.get("approved"))
+        if action == "cloud_queue_jobs":
+            return cloud.queue_job_history(data["project"], data.get("approved"))
+        if action == "cloud_queue_session":
+            return cloud.queue_session(data["project"], data["label"], data["status"], data.get("summary",""),
+                                       data.get("next_steps",""), data.get("blockers",""), data.get("session_id"), data.get("approved"))
+        if action == "cloud_usage":
+            return cloud.usage(data["project"])
+        if action == "cloud_maintenance":
+            return cloud.maintenance(data["project"], data.get("receipt_days",90), data.get("archive_days",180),
+                                     data.get("apply",False), data.get("approved"))
+        if action == "cloud_lease":
+            return cloud.lease(data["project"],data["operation"],data["resource"],data.get("session_id"),
+                               data.get("lease_id"),data.get("fence"),data.get("ttl",60),data.get("approved"))
         if action == "cloud_sync":
             return cloud.sync(data["project"], data.get("approved"))
         if action == "cloud_discard_conflict":

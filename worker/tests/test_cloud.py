@@ -33,6 +33,16 @@ class CloudClientTests(unittest.TestCase):
                 self.assertEqual(cloud.state(db, owner)["outbox"], queued)
             self.assertFalse(cloud.status(second)["enabled"])
 
+    def test_recorded_job_history_requires_synced_identity(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(store, "ROOT", pathlib.Path(tmp)):
+            owner = str(uuid.uuid4())
+            with store.database() as db:
+                project = store.save_project(db, {"name":"One", "repo":"https://github.com/example/one"})["id"]
+                store.put_setting(db, "cloud_owner", owner)
+            cloud.set_enabled(project, True, True)
+            with self.assertRaisesRegex(ValueError, "Synchronize"):
+                cloud.queue_job_history(project, True)
+
     def test_account_isolation_and_stable_operations(self):
         owner = str(uuid.uuid4())
         record = str(uuid.uuid4())

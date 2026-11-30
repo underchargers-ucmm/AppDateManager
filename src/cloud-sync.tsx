@@ -53,6 +53,7 @@ export function CloudSync({projects}:{projects:Project[]}) {
       {status?.enabled && <>
         <div className="actions">
           <button disabled={busy} onClick={()=>void run('cloud_queue_project',{project,approved:true})}>Queue project and features</button>
+          <button disabled={busy} onClick={()=>void run('cloud_queue_jobs',{project,approved:true})}>Queue redacted job and test history</button>
           <button className="primary" disabled={busy} onClick={()=>void run('cloud_sync',{project,approved:true})}>Synchronize pending metadata</button>
         </div>
         <form className="fields" onSubmit={e=>{e.preventDefault();void run('cloud_queue_note',{project,title,body,category:'handoff',approved:true});}}>
@@ -60,6 +61,12 @@ export function CloudSync({projects}:{projects:Project[]}) {
           <label className="wide">Sanitized development context<textarea required maxLength={24000} rows={4} value={body} onChange={e=>setBody(e.target.value)}/></label>
           <button disabled={busy || !title.trim() || !body.trim()}>Queue handoff note</button>
         </form>
+        <div className="actions">
+          <button disabled={busy} onClick={()=>void run('cloud_usage',{project})}>Estimate account metadata storage</button>
+          <button disabled={busy} onClick={()=>void run('cloud_maintenance',{project,apply:false})}>Preview retention</button>
+          <button disabled={busy} onClick={()=>{if(window.confirm('Apply default retention for your ADM cloud account? Old receipts are removed and completed jobs archived, not deleted.'))void run('cloud_maintenance',{project,apply:true,approved:true});}}>Apply default retention</button>
+        </div>
+        <small>Storage estimates exclude indexes and shared database overhead. Check the Supabase dashboard for actual plan usage.</small>
         {status.conflicts?.map(c=><div key={c.operation} className="setting-row"><div>
           <b>Conflicting {c.table} record</b><p>Review both versions. Discarding the queued edit does not overwrite the cloud or change local source.</p>
           <details><summary>Compare versions</summary><pre>{JSON.stringify({local:c.patch,cloud:c.current},null,2)}</pre></details>
