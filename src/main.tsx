@@ -8,7 +8,7 @@ import {DeviceLab} from './device-lab';
 import {NavIcon} from './nav-icon';
 import {inspectUi, interact, remotePages, targetName, visualPages, type UiCommand} from './remote-ui';
 import {McpPermissions} from './mcp-permissions';
-import {AndroidSdk, NodeToolchain} from './toolchain';
+import {AndroidSdk, NodeToolchain, ProjectEnvironment} from './toolchain';
 
 const navigation = [
   ['Workspace', [['Dashboard', '◫'], ['Projects', '▱'], ['Build Queue', '≋'], ['Live Logs', '⌁'], ['Build History', '◷']]],
@@ -507,6 +507,13 @@ function App() {
       </section>}
 
       {page === 'Environment' && <>
+      {selected && <ProjectEnvironment key={selected.id} project={selected} busy={busy}
+        restore={revision => setConfirm({
+          text: `Restore the public values from before the last environment edit for ${selected.name}?`,
+          label: 'Restore values',
+          run: () => adm('update_project_environment',
+            {project: selected.id, expected_revision: revision, restore: true, approved: true}),
+        })}/>}
       {selected && <NodeToolchain key={selected.id} project={selected} busy={busy}
         choose={(version, revision) => setConfirm({
           text: `Verify and select Node ${version} for ${selected.name}? ADM will download it into its managed toolchain directory if needed.`,

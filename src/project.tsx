@@ -22,6 +22,7 @@ export function ProjectEditor({initial, save, cancel, busy}: {
 }) {
   const [project, setProject] = useState(initial ?? blank);
   const [env, setEnv] = useState(JSON.stringify(project.env, null, 2));
+  const [inputs, setInputs] = useState(JSON.stringify(project.public_inputs ?? {}, null, 2));
   const [commands, setCommands] = useState(Object.fromEntries(commandNames.map(key => [key, project.commands[key].join('\n')])));
   const [required, setRequired] = useState((project.required_env ?? []).join('\n'));
   const [paths, setPaths] = useState(project.artifacts.join('\n'));
@@ -35,7 +36,8 @@ export function ProjectEditor({initial, save, cancel, busy}: {
     try {
       setProblem('');
       const values = Object.fromEntries(commandNames.map(key => [key, commands[key].split('\n').map(x => x.trim()).filter(Boolean)]));
-      await save({...project, env: JSON.parse(env), required_env: required.split('\n').map(x => x.trim()).filter(Boolean), artifacts: paths.split('\n').map(x => x.trim()).filter(Boolean),
+      await save({...project, env: JSON.parse(env), public_inputs: JSON.parse(inputs),
+        required_env: required.split('\n').map(x => x.trim()).filter(Boolean), artifacts: paths.split('\n').map(x => x.trim()).filter(Boolean),
         commands: values as Project['commands']});
     } catch (error) { setProblem(String(error)); }
   }}>
@@ -75,6 +77,10 @@ export function ProjectEditor({initial, save, cancel, busy}: {
         <textarea rows={4} spellCheck={false} value={required} onChange={e => setRequired(e.target.value)}/>
       </Field>
       <Field label="Public environment variables (JSON)" wide><textarea rows={4} spellCheck={false} value={env} onChange={e => setEnv(e.target.value)}/></Field>
+      <Field label="Public inputs and approved options for MCP (JSON)" wide>
+        <textarea rows={4} spellCheck={false} value={inputs} onChange={e => setInputs(e.target.value)}
+          placeholder='{"BACKEND_URL":["https://staging.example.com"]}'/>
+      </Field>
       <label className="toggle wide"><input type="checkbox" checked={project.cache_prepare} onChange={e => set('cache_prepare', e.target.checked)}/> Reuse npm ci output when lockfiles and toolchain match</label>
     </div>}
     {tab === 'Android' && <div className="fields">

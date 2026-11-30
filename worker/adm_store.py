@@ -1,6 +1,7 @@
 """SQLite state and validated configuration shared by desktop, worker and MCP."""
 import configparser
 import contextlib
+import hashlib
 import json
 import os
 import pathlib
@@ -17,6 +18,10 @@ SHA = re.compile(r"[a-f0-9]{40}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 SECRET_KEY = re.compile(r"PASS(WD|WORD)?$|TOKEN$|SECRET|PRIVATE_KEY|API_KEY$|CREDENTIAL|AUTHORIZATION|SERVICE_ROLE", re.I)
+INPUT_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,99}")
+INPUT_CHOICE = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9_./-]{0,199}|https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?[A-Za-z0-9_./-]*)")
+RUNTIME_PREFIXES = ("ADM_", "ANDROID_", "BASH_", "DYLD_", "GIT_", "JAVA_", "LD_", "NODE_", "NPM_", "PATH",
+                    "PIP_", "PYTHON", "SSH_", "SSL_", "XDG_", "RUST", "CARGO_", "GRADLE_", "HOMEBREW_")
 ACTIVE = ("queued", "running", "publishing")
 COMMANDS = ("prepare", "unit", "integration", "ui", "build")
 ADAPTERS = ("expo", "react-native", "android", "ios", "flutter", "web", "rust", "electron", "custom")
@@ -115,11 +120,15 @@ def put_setting(db, key, value):
     db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                (key, encode(value)))
 
+def revision(config):
+    return hashlib.sha256(config.encode()).hexdigest()
+
 def project_row(db, project_id):
     row = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
     if row is None:
         raise ValueError("Project not found")
-    return {**json.loads(row["config"]), "remote_sha": row["remote_sha"], "poll_error": row["poll_error"]}
+    return {**json.loads(row["config"]), "revision": revision(row["config"]),
+            "remote_sha": row["remote_sha"], "poll_error": row["poll_error"]}
 
 def contained(base, relative):
     path = (base / relative).resolve()
@@ -143,6 +152,24 @@ def digest(value, length):
     if not re.fullmatch(f"[a-f0-9]{{{length}}}", result):
         raise ValueError(f"Expected a {length}-digit certificate fingerprint")
     return result
+
+def public_input_choices(choices):
+    if not isinstance(choices, dict) or len(choices) > 32:
+        raise ValueError("Provide approved public project inputs as a JSON object with up to 32 entries")
+    for name, values in choices.items():
+        if (not isinstance(name, str) or not INPUT_NAME.fullmatch(name) or SECRET_KEY.search(name)
+                or name.startswith(RUNTIME_PREFIXES)
+                or name in {"HOME", "USER", "LOGNAME", "SHELL", "ENV", "IFS", "CI", "PWD", "LANG", "TMPDIR"}
+                or name.endswith(("_KEY", "_COOKIE", "_PASSWORD", "_BUILD_TARGET", "_ANDROID_PACKAGE", "_VERSION_CODE"))
+                or not isinstance(values, list) or not 1 <= len(values) <= 12):
+            raise ValueError("Choose public integration inputs with a short list of approved values")
+        for value in values:
+            if (not isinstance(value, str) or len(value) > 240 or not INPUT_CHOICE.fullmatch(value)
+                    or re.search(r"(?i)(?:gh[pousr]_|github_pat_|sb_secret_|sb_publishable_|sk_(?:live|test)_|eyJ[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{30,})", value)):
+                raise ValueError("Use public literals for approved choices and register secrets in Credentials")
+        if len(set(values)) != len(values):
+            raise ValueError("Approved choices must be distinct")
+    return choices
 
 def normalize(data, project_id=None):
     repo = data["repo"].strip()
@@ -239,6 +266,7 @@ def normalize(data, project_id=None):
         "auto": auto, "poll_seconds": integer(data.get("poll_seconds", 60), 15, 86400, "Poll interval"),
         "timeout": integer(data.get("timeout", 3600), 5, 21600, "Job timeout"),
         "required_env": sorted(set(required_env)), "build_env_file": build_env_file,
+        "public_inputs": public_input_choices(data.get("public_inputs", {})),
         "min_free_gib": integer(data.get("min_free_gib", 4 if adapter in ("expo", "react-native", "android", "flutter") else 1), 1, 500, "Minimum free GiB"),
         "retries": integer(data.get("retries", 1), 0, 5, "Automatic retry count"),
         "commands": commands, "env": env, "artifacts": artifacts, "android": android, "ota": ota, "node_version": node_version,
@@ -247,6 +275,8 @@ def normalize(data, project_id=None):
 
 def save_project(db, data):
     previous = project_row(db, data["id"]) if data.get("id") else None
+    if previous and "revision" in data and data["revision"] != previous["revision"]:
+        raise ValueError("Project settings changed. Reopen the editor before saving.")
     project = normalize(data, previous["id"] if previous else None)
     if previous and previous.get("legacy_path"):
         project["legacy_path"] = previous["legacy_path"]

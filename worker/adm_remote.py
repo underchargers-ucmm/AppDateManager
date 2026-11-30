@@ -3,19 +3,14 @@
 The caller must enforce the explicit project and operation grant. No remote
 credential values, shell commands, repository redirects, or arbitrary paths.
 """
-import hashlib
 import re
 
-from adm_store import ACTIVE, database, digest, encode, integer, normalize, project_row, put_setting, setting
+from adm_store import ACTIVE, database, digest, encode, integer, normalize, project_row, put_setting, revision, setting
 
 RELEASE_ENV = re.compile(r"([A-Z][A-Z0-9_]{0,60})_PRODUCTION_(ANDROID_PACKAGE|VERSION_CODE|VERSION_NAME)")
 PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 CREDENTIALS = ("ADM_STORE_PASSWORD", "ADM_KEY_PASSWORD", "EXPO_TOKEN", "GITHUB_TOKEN")
-
-
-def revision(config):
-    return hashlib.sha256(config.encode()).hexdigest()
 
 
 def receipt(db, project):

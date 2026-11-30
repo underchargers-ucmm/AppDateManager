@@ -169,7 +169,7 @@ def get_adm_capabilities() -> dict:
             "capabilities": ["release_config", "credential_status", "signing_preflight", "system_diagnostics",
                              "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
                              "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",
-                             "project_toolchain", "android_sdk_packages"]}
+                             "project_toolchain", "android_sdk_packages", "project_environment"]}
 
 
 @mcp.tool()
@@ -207,6 +207,22 @@ def install_android_sdk(project: str, packages: list[str], expected_revision: st
     grant("install_android_sdk", project)
     return call("queue", {"project": project, "kind": "install_android_sdk", "packages": packages,
                           "expected_revision": expected_revision, "approved": approved})
+
+
+@mcp.tool()
+def get_project_environment(project: str) -> dict:
+    """Report required input availability and locally approved public choices. Credential values stay local."""
+    scoped(project)
+    return call("project_environment", {"project": project})
+
+
+@mcp.tool()
+def update_project_environment(project: str, expected_revision: str, changes: dict[str, str] | None = None,
+                               restore: bool = False, approved: bool = False) -> dict:
+    """Apply approved public choices, or restore the immediately preceding environment edit."""
+    grant("update_project_environment", project)
+    return call("update_project_environment", {"project": project, "expected_revision": expected_revision,
+                                                "changes": changes, "restore": restore, "approved": approved})
 
 
 

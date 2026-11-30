@@ -22,6 +22,7 @@ import adm_android as android
 import adm_expo as expo
 import adm_keychain as keychain
 import adm_preflight as preflight
+import adm_project_env
 import adm_sdk as sdk
 import adm_toolchain as toolchain
 from adm_preflight import Blocked as ConfigurationBlocked
@@ -893,6 +894,13 @@ def call(action, data):
         if project["adapter"] not in adapters.ANDROID:
             raise ValueError("Select an Android project")
         return sdk.status(project, project_environment(project))
+    if action == "project_environment":
+        with database() as db:
+            project = project_row(db, data["project"])
+        return adm_project_env.status(project["id"], project_environment(project))
+    if action == "update_project_environment":
+        return adm_project_env.update(data["project"], data["expected_revision"], data.get("changes"),
+                                      data.get("restore"), data.get("approved"))
     if action in ("device_lab_inventory", "device_lab_save_pair", "device_lab_enable", "device_lab_result", "device_lab_screen", "device_lab_identity", "device_lab_signing"):
         import adm_device_lab as lab
         with database() as db:

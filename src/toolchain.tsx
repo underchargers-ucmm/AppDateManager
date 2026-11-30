@@ -84,3 +84,45 @@ export function AndroidSdk({project, busy, refreshCatalog, install}: {
     </>}
   </section>;
 }
+
+type ProjectInputs = {
+  revision: string; can_restore: boolean; dotenv_problem: string | null;
+  inputs: Record<string, {required: boolean; source: keyof typeof inputSources}>;
+};
+
+const inputSources = {
+  credential_registered: 'Credential registered',
+  project_environment: 'Environment',
+  selected_dotenv: 'Local dotenv',
+  missing: 'Missing',
+};
+
+export function ProjectEnvironment({project, restore, busy}: {
+  project: Project; restore: (revision: string) => void; busy: boolean;
+}) {
+  const [state, setState] = useState<ProjectInputs>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let live = true;
+    void adm<ProjectInputs>('project_environment', {project: project.id}).then(result => {
+      if (live) {setState(result); setError('');}
+    }, reason => {
+      if (live) setError(String(reason));
+    });
+    return () => {live = false;};
+  }, [project.id, project.revision]);
+  const inputs = Object.entries(state?.inputs ?? {});
+  return <section className="panel">
+    <div className="section-heading"><div><h2>Project inputs</h2><small>{project.name}</small></div>
+      {state?.can_restore && <button disabled={busy} onClick={() => restore(state.revision)}>Restore previous values</button>}
+    </div>
+    {error && <p role="alert" className="error">{error}</p>}
+    {state?.dotenv_problem && <p className="error">Review the dotenv file selected in Projects.</p>}
+    {state && (inputs.length ? <div className="table-scroll">
+      <table><thead><tr><th>Input</th><th>Requirement</th><th>Source</th></tr></thead>
+        <tbody>{inputs.map(([name, value]) => <tr key={name}>
+          <td className="mono">{name}</td><td>{value.required ? 'Required' : 'Optional'}</td><td>{inputSources[value.source]}</td>
+        </tr>)}</tbody></table>
+    </div> : <p className="muted">Set required inputs in Projects → Pipeline.</p>)}
+  </section>;
+}

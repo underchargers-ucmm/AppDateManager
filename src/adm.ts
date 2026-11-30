@@ -4,6 +4,7 @@ export const commandNames = ['prepare', 'unit', 'integration', 'ui', 'build'] as
 export type Project = {
   id: string; name: string; repo: string; branch: string; directory: string; adapter: string;
   required_env?: string[]; build_env_file?: string; min_free_gib?: number; node_version?: string;
+  revision?: string; public_inputs?: Record<string, string[]>;
   auto: boolean; poll_seconds: number; timeout: number; retries: number; cache_prepare: boolean;
   commands: Record<typeof commandNames[number], string[]>; env: Record<string, string>; artifacts: string[];
   android: Record<'package' | 'sha1' | 'sha256' | 'keystore' | 'alias' | 'bundletool' | 'avd' | 'serial' | 'maestro', string>
