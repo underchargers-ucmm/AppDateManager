@@ -230,7 +230,7 @@ def get_adm_capabilities() -> dict:
                              "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
                              "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",
                              "project_toolchain", "android_sdk_packages", "project_environment", "development_files",
-                             "terminal_recipes", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client"]}
+                             "terminal_recipes", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab"]}
 
 
 @mcp.tool()
@@ -328,6 +328,42 @@ def write_project_file(project: str, path: str, content: str, expected_sha256: s
     grant("write_project_file", project)
     return call("workspace_write", {"project": project, "path": path, "content": content,
                                     "expected_sha256": expected_sha256, "approved": approved})
+
+
+@mcp.tool()
+def get_browser_lab(project: str) -> dict:
+    """Report locally authorized synthetic browser origin, runtime and job receipts."""
+    grant("read_browser_lab", project)
+    return call("browser_status", {"project": project})
+
+
+@mcp.tool()
+def install_browser_runtime(project: str, approved: bool = False) -> int:
+    """Install dedicated pinned Playwright and Chromium after local test-origin setup."""
+    grant("install_browser_runtime", project)
+    return call("queue", {"project": project, "kind": "browser_install", "approved": approved})
+
+
+@mcp.tool()
+def run_browser_lab(project: str, steps: list[dict], approved: bool = False) -> int:
+    """Run a fresh isolated Chromium scenario on the locally approved test origin only."""
+    grant("run_browser_lab", project)
+    return call("queue", {"project": project, "kind": "browser_lab", "steps": steps, "approved": approved})
+
+
+@mcp.tool()
+def get_browser_lab_result(project: str, job: int) -> dict:
+    """Read the verified report and screenshot identifiers from a completed browser run."""
+    grant("read_browser_lab", project)
+    return call("browser_result", {"project": project, "job": job})
+
+
+@mcp.tool()
+def get_browser_lab_screenshot(project: str, job: int, artifact: int) -> Image:
+    """Return a checksum-verified screenshot from the authorized synthetic browser scenario."""
+    grant("read_browser_lab", project)
+    data = call("browser_screen", {"project": project, "job": job, "artifact": artifact})
+    return Image(data=base64.b64decode(data, validate=True), format="png")
 
 
 @mcp.tool()

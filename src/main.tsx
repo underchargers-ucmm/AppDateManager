@@ -12,6 +12,7 @@ import {AndroidSdk, NodeToolchain, ProjectEnvironment} from './toolchain';
 import {WorkspaceFiles} from './workspace-files';
 import {RegressionGuard} from './regression-guard';
 import {CloudSync} from './cloud-sync';
+import {BrowserLab} from './browser-lab';
 import {Terminal} from './terminal';
 
 const navigation = [
@@ -523,6 +524,7 @@ function App() {
         : <section className="panel"><Empty>Add a project to run terminal recipes.</Empty></section>)}
 
       {page === 'Environment' && <>
+      {selected && <BrowserLab key={selected.id} project={selected}/>}
       {selected && <ProjectEnvironment key={selected.id} project={selected} busy={busy}
         restore={revision => setConfirm({
           text: `Restore the public values from before the last environment edit for ${selected.name}?`,

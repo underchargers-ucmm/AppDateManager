@@ -37,7 +37,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 LABEL = APP_ID + ".worker"
 STOP = False
 NON_REPLAYABLE = ("distribute", "rollout", "device_lab", "provision_emulators", "export_artifacts",
-                  "install_project_node", "install_android_sdk", "terminal")
+                  "install_project_node", "install_android_sdk", "terminal", "browser_install", "browser_lab")
 
 
 def bundle_version():
@@ -455,6 +455,9 @@ def execute(job, runner, project, request):
         return files.initialize(runner, project, checkout, sha, git)
     if kind == "terminal":
         return terminal.run(runner, project, job, request, git)
+    if kind in ("browser_install", "browser_lab"):
+        import adm_browser as browser
+        return browser.run(runner, project, job, request, work, recorder(job))
     if kind == "provision_emulators":
         import adm_avd
         return adm_avd.provision(runner, work, project, job, request)
@@ -895,6 +898,13 @@ def ui_screenshot_path(project, ticket):
 
 
 def call(action, data):
+    if action in ("browser_status", "browser_configure", "browser_result", "browser_screen"):
+        import adm_browser as browser
+        if action == "browser_status":
+            return browser.status(data["project"])
+        if action == "browser_configure":
+            return browser.configure(data["project"], data.get("origin"), data["enabled"], data.get("approved"))
+        return browser.evidence(data["project"], data["job"], data.get("artifact") if action == "browser_screen" else None)
     if action.startswith("cloud_"):
         import adm_cloud as cloud
         if action == "cloud_status":
@@ -1188,6 +1198,12 @@ def call(action, data):
             ).fetchone():
                 raise ValueError("Keep the existing device pair or wait for provisioning to finish")
             number = queue(db, project, kind, adm_avd.request(configured_env(project["env"]), data))
+            db.commit()
+            ensure_worker()
+            return number
+        if kind in ("browser_install", "browser_lab"):
+            import adm_browser as browser
+            number = queue(db, project, kind, browser.prepare(db, project, data))
             db.commit()
             ensure_worker()
             return number

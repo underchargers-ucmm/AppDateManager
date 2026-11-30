@@ -15,12 +15,12 @@ PROTOCOL = 5
 ROUTINE = frozenset({
     "fetch_repository", "run_tests", "start_build", "cancel_build", "retry_build", "run_preflight",
     "verify_project_signing", "run_device_lab", "provision_emulators", "control_adm_ui", "export_artifacts", "refresh_android_sdk",
-    "prepare_project_workspace", "read_regression_guard", "read_cloud_context",
+    "prepare_project_workspace", "read_regression_guard", "read_cloud_context", "read_browser_lab",
 })
 APPROVAL = frozenset({
     "publish_ota", "rollback_release", "update_project_release_config", "rollout_release", "distribute_artifact",
     "reconcile_release", "capture_ota_baseline", "remove_test_media", "install_project_node", "install_android_sdk",
-    "update_project_environment", "read_project_files", "write_project_file", "start_project_terminal", "write_regression_guard", "queue_cloud_metadata", "sync_cloud_metadata",
+    "update_project_environment", "read_project_files", "write_project_file", "start_project_terminal", "write_regression_guard", "queue_cloud_metadata", "sync_cloud_metadata", "install_browser_runtime", "run_browser_lab",
 })
 OPERATIONS = ROUTINE | APPROVAL
 PREFIXES = {"homebrew-arm": pathlib.Path("/opt/homebrew"), "homebrew-intel": pathlib.Path("/usr/local")}
