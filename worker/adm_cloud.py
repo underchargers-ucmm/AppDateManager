@@ -409,6 +409,7 @@ def set_capacity_limit(limit_mb,approved):
         owner=active(db)
         store.put_setting(db,"cloud_capacity_limit_bytes",limit_mb*1000000)
         store.put_setting(db,"cloud_capacity:"+owner,None)
+        store.put_setting(db,"cloud_capacity_attempt:"+owner,0)
     return {"limit_bytes":limit_mb*1000000}
 
 

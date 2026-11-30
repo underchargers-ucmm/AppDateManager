@@ -54,6 +54,8 @@ class CloudClientTests(unittest.TestCase):
                 cloud.automatic_tick()
                 send.assert_not_called()
                 cloud.set_automatic(project,True,True)
+                with mock.patch.object(cloud,"capacity",return_value={"database_bytes":1}):
+                    cloud.automatic_tick()  # Daily capacity check gets its own bounded turn.
                 cloud.automatic_tick()
                 send.assert_called_once_with(project,True,automatic=True,expected_owner=owner)
                 cloud.automatic_tick()
@@ -91,3 +93,15 @@ class CloudClientTests(unittest.TestCase):
     def test_capacity_alert_thresholds(self):
         for used,level in ((69,"normal"),(70,"warning"),(85,"high"),(95,"critical")):
             self.assertEqual(cloud.capacity_level(used,100),level)
+
+    def test_workspace_policy_fails_closed_when_signed_out(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(store,"ROOT",pathlib.Path(tmp)):
+            with store.database() as db:
+                project=store.save_project(db,{"name":"One","repo":"https://github.com/example/one"})["id"]
+                store.put_setting(db,"cloud_require_workspace_lease:"+project,True)
+            with self.assertRaises(ValueError):
+                with cloud.workspace_lease(project,None,None):
+                    self.fail("Unsigned coordinated workspace must not allow writes")
+            cloud.set_coordination(project,False,True)
+            with cloud.workspace_lease(project,None,None):
+                pass

@@ -28,6 +28,7 @@ export function CloudSync({projects}:{projects:Project[]}) {
       setNotice(receipt.confirmation_required ? 'Check your email to confirm the account, then sign in.' :
         action==='cloud_account' && receipt.signed_in===false ? 'Signed out locally. Server revocation: '+String(receipt.server_revoked) :
         'Operation completed: '+JSON.stringify(receipt));
+      if(action==='cloud_account' || action==='cloud_enable')setFeatureReview(undefined);
       await refresh();
     } catch(e){setError(String(e));}
     finally{setBusy(false);setPassword('');}
