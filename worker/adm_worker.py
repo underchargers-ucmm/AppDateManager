@@ -1024,6 +1024,19 @@ def call(action, data):
         return terminal.read(data["project"], data["job"], data.get("after", 0), data.get("limit", 100))
     if action == "terminal_input":
         return terminal.send(data["project"], data["job"], data["answer"])
+    if action == "device_lab_local_mirror":
+        import adm_device_lab as lab
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            project = project_row(db,data["project"])
+            if db.execute(f"SELECT 1 FROM jobs WHERE project=? AND kind='device_lab' AND state IN {ACTIVE}",(project["id"],)).fetchone():
+                raise ValueError("Finish the current Device Lab job before opening a local preview")
+            request = lab.prepare_request(db,project,{"approved":data.get("approved"),
+                "artifact":data.get("artifact"),"steps":[{"role":data.get("role"),"action":"local_mirror","seconds":data.get("seconds",60)}]},
+                local_mirror=True)
+            number=queue(db,project,"device_lab",request)
+        ensure_worker()
+        return number
     if action in ("device_lab_inventory", "device_lab_save_pair", "device_lab_enable", "device_lab_result", "device_lab_screen", "device_lab_identity", "device_lab_signing"):
         import adm_device_lab as lab
         with database() as db:

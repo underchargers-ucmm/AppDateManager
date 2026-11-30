@@ -241,6 +241,13 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
         <small>Simulated coordinates are test inputs only, not physical evidence.</small>
       </div>
     </div>
+    <h3>Continuous local video</h3>
+    <p>Open a 60-second read-only scrcpy window for the selected dedicated emulator. It is local-only, shows the whole emulator, and is not recorded or sent to MCP. Install scrcpy with Homebrew if it is missing.</p>
+    <button disabled={disabled||!artifact||!inventory.pair?.[role].avd} onClick={async()=>{
+      if(!window.confirm('Show this dedicated test emulator locally for 60 seconds? Never use personal accounts or sensitive data.'))return;
+      setBusy(true);setError('');setResult(undefined);setScreens({});
+      try{setJob(await adm<number>('device_lab_local_mirror',{project:project.id,role,artifact,seconds:60,approved:true}));}catch(e){setError(String(e));}finally{setBusy(false);}
+    }}>Open continuous video</button>
     <h3>Runtime permission tests</h3>
     <div className="actions">{['camera','microphone','location','notifications'].map(permission=><div key={permission} className="lab-permission"><small>{permission}</small><button disabled={disabled} onClick={()=>one('permission',{permission,granted:true})}>Grant</button><button disabled={disabled} onClick={()=>one('permission',{permission,granted:false})}>Revoke</button></div>)}</div>
     <h3>Paired regression scenario</h3><div className="actions"><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(roles.map(role=>({role,action:'boot'})),null,2))}>Boot both preset</button><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(['install','launch','screenshot'].flatMap(action=>roles.map(role=>({role,action}))),null,2))}>Install and launch preset</button><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(['maestro','screenshot'].flatMap(action=>roles.map(role=>({role,action}))),null,2))}>Maestro preset</button></div><small>Alternate roles to test a real shared backend. Supports tap (x,y), swipe (x,y,x2,y2,duration_ms), wait (seconds), find, tap_view, offline/online and the controls above. Offline state is restored at the end of the run.</small>

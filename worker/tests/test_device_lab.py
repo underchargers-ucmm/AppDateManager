@@ -156,3 +156,16 @@ java.lang.SecurityException: unrelated
             self.assertEqual(lab.confirm_identity(p,"client",False),{})
             with self.assertRaises(ValueError):
                 lab.confirm_identity(p,"other",True)
+
+
+class LocalMirrorPolicyTests(unittest.TestCase):
+    def test_mirror_requires_local_only_single_step(self):
+        import adm_device_lab as lab
+        step={"role":"client","action":"local_mirror","seconds":60}
+        with self.assertRaises(ValueError):
+            lab.validate_steps([step])
+        self.assertEqual(lab.validate_steps([step],local_mirror=True),[step])
+        with self.assertRaises(ValueError):
+            lab.validate_steps([dict(step,seconds=121)],local_mirror=True)
+        with self.assertRaises(ValueError):
+            lab.validate_steps([step,{"role":"client","action":"screenshot"}],local_mirror=True)

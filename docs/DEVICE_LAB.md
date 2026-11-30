@@ -76,3 +76,7 @@ Use the exact returned revision for an explicitly approved patch, for example `{
 - Desktop and MCP share the typed actions and paired scenario receipts. Existing APK and dedicated-device authorization requirements remain unchanged.
 
 Verified snapshot interaction: select the recorded APK, open an evidence screenshot and click it to queue tap_verified plus screenshot. The current PNG must match the original digest; otherwise the tap is rejected and a fresh capture is needed. This is asynchronous snapshot-based control, not a continuous video stream.
+
+## Continuous local video (0.4.1)
+
+Device Lab → Continuous local video uses the official locally installed scrcpy application (`brew install scrcpy`). Select an exact recorded signed APK and an authorized dedicated emulator; ADM verifies the APK and installed bytes, assigned AVD and initial foreground before opening a bounded 60-second native read-only viewer. No audio, recording, clipboard interaction, remote video feed, or MCP invocation. The entire dedicated display may become visible after launch, so never use a personal account; close the viewer or cancel the job at any time. The durable worker queue serializes preview with other device operations. Actual rendering requires a logged-in macOS GUI session. Existing verified screenshot/tap tools remain available for agent interaction outside preview jobs.

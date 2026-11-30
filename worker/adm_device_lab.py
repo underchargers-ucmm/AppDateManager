@@ -230,10 +230,11 @@ OPERATIONS = {
     "key": ("key",), "rotate": ("orientation",), "gps_route": ("points",),
     "network": ("profile",), "gallery_list": (), "gallery_add": ("fixture",), "gallery_remove": ("name",),
     "logcat": ("limit", "level"),
+    "local_mirror": ("seconds",),
 }
 NO_ARTIFACT = {"boot", "stop", "restart", "wait", "online", "gallery_list", "gallery_add", "gallery_remove", "rotate"}
 EMULATOR_ONLY = {"boot", "stop", "restart", "gps", "gps_route", "offline", "online", "network",
-                 "gallery_list", "gallery_add", "gallery_remove", "rotate"}
+                 "gallery_list", "gallery_add", "gallery_remove", "rotate", "local_mirror"}
 NETWORKS = {"edge": ("edge", "edge"), "3g": ("umts", "umts"), "lte": ("lte", "none")}
 ROTATIONS = {"portrait": "0", "landscape": "1", "reverse_portrait": "2", "reverse_landscape": "3"}
 KEYS = {"back": "4", "home": "3", "enter": "66", "tab": "61"}
@@ -259,13 +260,17 @@ def coordinates(point):
             raise ValueError("Use valid simulated coordinates")
 
 
-def validate_steps(steps):
+def validate_steps(steps, local_mirror=False):
     if not isinstance(steps, list) or not 1 <= len(steps) <= 60:
         raise ValueError("Provide 1–60 Device Lab steps")
     for step in steps:
         if not isinstance(step, dict) or step.get("role") not in ROLES or step.get("action") not in OPERATIONS:
             raise ValueError("Choose a supported action and assigned role")
         action = step["action"]
+        if action == "local_mirror":
+            if local_mirror is not True or len(steps) != 1:
+                raise ValueError("Continuous video requires a separate locally approved desktop preview")
+            integer(step.get("seconds"), 10, 120, "Preview seconds")
         if set(step) != {"role", "action", *OPERATIONS[action]}:
             raise ValueError("Unexpected or missing fields in Device Lab step")
         if action in {"find", "tap_view", "wait_view", "wait_absent"}:
@@ -327,13 +332,13 @@ def set_enabled(project, enabled):
         put_setting(db, "device_lab_enabled:" + project, enabled)
     return enabled
 
-def prepare_request(db, project, data):
+def prepare_request(db, project, data, local_mirror=False):
     if setting(db, "device_lab_enabled:" + project["id"], False) is not True or data.get("approved") is not True:
         raise ValueError("Enable dedicated test-device control in the desktop Device Lab and approve this run")
     if project["adapter"] not in ("expo", "react-native", "android", "flutter"):
         raise ValueError("Device Lab requires an Android-capable project")
     pair = validate_pair(setting(db, "device_lab:" + project["id"], None))
-    steps = validate_steps(data.get("steps"))
+    steps = validate_steps(data.get("steps"), local_mirror=local_mirror)
     if any(setting(db, "device_lab_network:" + project["id"] + ":" + role, None) for role in ROLES) and any(step["action"] not in {"boot", "online"} for step in steps):
         raise ValueError("Restore networking on the original emulator before starting another test")
     for step in steps:
@@ -341,6 +346,8 @@ def prepare_request(db, project, data):
             raise ValueError("Emulator management and simulated GPS/network are emulator-only")
     artifact = data.get("artifact")
     request = {"pair": pair, "steps": steps}
+    if local_mirror:
+        request["local_mirror"] = True
     if any(step["action"] not in NO_ARTIFACT for step in steps):
         if type(artifact) is not int or artifact < 1:
             raise ValueError("Select a previously verified signed APK artifact")
@@ -820,6 +827,22 @@ class LabRun:
             self.require_installed(role, base)
             return {"verified": True}
         self.require_installed(role, base)
+        if action == "local_mirror":
+            if not self.request.get("local_mirror") or not self.pair[role]["avd"]:
+                raise ValueError("Local continuous video is dedicated-emulator only")
+            self.foreground(base)
+            # Use a local, explicitly installed scrcpy viewer. No video file,
+            # audio, clipboard, remote socket, or injected control.
+            import shutil
+            binary = shutil.which("scrcpy", path="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+            if not binary:
+                raise ValueError("Install scrcpy locally (brew install scrcpy), then retry")
+            env = {**self.runner.env, "ADB": self.adb}
+            self.runner.run(self.work, [binary, "--serial", self.pair[role]["serial"],
+                "--no-audio", "--no-control", "--max-size=1280", "--max-fps=30",
+                "--time-limit="+str(step["seconds"]), "--window-title=ADM dedicated "+role+" emulator"],
+                "Open local-only continuous emulator video", env=env, quiet=True)
+            return {"local_preview": True, "recorded": False}
         if action in {"launch", "relaunch"}:
             if action == "relaunch":
                 self.runner.run(self.work, base + ["shell", "am", "force-stop", self.package],
@@ -987,7 +1010,7 @@ class LabRun:
         return f"Device Lab completed {len(self.report['steps'])} steps; inspect recorded evidence"
 
 def run_lab(runner, project, job, request, work, record, checkout=None):
-    validate_steps(request["steps"])
+    validate_steps(request["steps"], local_mirror=request.get("local_mirror", False))
     validate_pair(request["pair"])
     with database() as db:
         now = project_row(db, project["id"])
