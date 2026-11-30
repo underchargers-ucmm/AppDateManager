@@ -11,6 +11,7 @@ import {McpPermissions} from './mcp-permissions';
 import {AndroidSdk, NodeToolchain, ProjectEnvironment} from './toolchain';
 import {WorkspaceFiles} from './workspace-files';
 import {RegressionGuard} from './regression-guard';
+import {CloudSync} from './cloud-sync';
 import {Terminal} from './terminal';
 
 const navigation = [
@@ -556,6 +557,7 @@ function App() {
       {snapshot && page === 'Settings' && <>
         <AppUpdates blocked={allJobs.some(job => active.has(job.state))}/>
         <McpPermissions projects={projects}/>
+        <CloudSync projects={projects}/>
         <section className="panel"><div className="section-heading"><h2>Background worker</h2><Status state={workerState}/></div>
           <div className="setting-row"><div><b>Pause queue</b><small>Let active work finish and hold new jobs.</small></div>
             <input aria-label="Pause queue" type="checkbox" checked={snapshot.settings.paused} disabled={busy} onChange={e => {

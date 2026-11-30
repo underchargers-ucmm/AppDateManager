@@ -895,6 +895,23 @@ def ui_screenshot_path(project, ticket):
 
 
 def call(action, data):
+    if action.startswith("cloud_"):
+        import adm_cloud as cloud
+        if action == "cloud_status":
+            return cloud.status(data.get("project"))
+        if action == "cloud_account":
+            return cloud.account(data["operation"], data.get("email"), data.get("password"))
+        if action == "cloud_enable":
+            return cloud.set_enabled(data["project"], data["enabled"], data.get("approved"))
+        if action == "cloud_queue_project":
+            return cloud.queue_project(data["project"], data.get("approved"))
+        if action == "cloud_queue_note":
+            return cloud.queue_note(data["project"], data["title"], data["body"], data["category"], data.get("approved"))
+        if action == "cloud_sync":
+            return cloud.sync(data["project"], data.get("approved"))
+        if action == "cloud_discard_conflict":
+            return cloud.discard_conflict(data["project"], data["operation"], data.get("approved"))
+        raise ValueError("Unsupported ADM Cloud action")
     if action in ("regression_status", "regression_save", "regression_save_local"):
         import adm_regression as regression
         if action == "regression_status":
