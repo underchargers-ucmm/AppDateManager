@@ -530,6 +530,8 @@ def run_device_lab(project: str, steps: list[dict], artifact: int | None = None,
     grant("run_device_lab", project)
     from adm_device_lab import validate_steps
     steps = validate_steps(steps)
+    if any(step["action"] == "remote_preview" for step in steps):
+        grant("view_device_live_frames",project)
     if any(step["action"] == "gallery_remove" for step in steps):
         raise ValueError("Use the explicit remove_test_media operation for fixture deletion")
     return call("queue", {"project": project, "kind": "device_lab", "steps": steps, "artifact": artifact, "approved": approved})
@@ -552,6 +554,14 @@ def get_device_lab_result(project: str, job: int) -> dict:
         if setting(db, "device_lab_enabled:" + project, False) is not True:
             raise ValueError("Local Device Lab evidence sharing is disabled")
     return call("device_lab_result", {"project": project, "job": job})
+
+@mcp.tool()
+def get_device_live_frame(project: str, job: int) -> Image:
+    """Read the newest ephemeral frame during a locally authorized remote_preview run. Poll while running; not an H.264 stream."""
+    grant("view_device_live_frames",project)
+    data=call("device_lab_live_frame",{"project":project,"job":job})
+    return Image(data=base64.b64decode(data["png"],validate=True),format="png")
+
 
 @mcp.tool()
 def get_device_lab_screenshot(project: str, job: int, artifact: int) -> Image:

@@ -169,3 +169,13 @@ class LocalMirrorPolicyTests(unittest.TestCase):
             lab.validate_steps([dict(step,seconds=121)],local_mirror=True)
         with self.assertRaises(ValueError):
             lab.validate_steps([step,{"role":"client","action":"screenshot"}],local_mirror=True)
+
+
+class RemotePreviewTests(unittest.TestCase):
+    def test_bounded_remote_preview(self):
+        import adm_device_lab as lab
+        step={"role":"client","action":"remote_preview","seconds":60}
+        self.assertEqual(lab.validate_steps([step]),[step])
+        for invalid in ([dict(step,seconds=121)],[step,{"role":"client","action":"screenshot"}]):
+            with self.assertRaises(ValueError):
+                lab.validate_steps(invalid)

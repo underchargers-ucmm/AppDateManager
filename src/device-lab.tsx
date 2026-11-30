@@ -248,6 +248,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
       setBusy(true);setError('');setResult(undefined);setScreens({});
       try{setJob(await adm<number>('device_lab_local_mirror',{project:project.id,role,artifact,seconds:60,approved:true}));}catch(e){setError(String(e));}finally{setBusy(false);}
     }}>Open continuous video</button>
+    <LivePreview project={project} artifact={artifact} role={role} disabled={disabled}/>
     <h3>Runtime permission tests</h3>
     <div className="actions">{['camera','microphone','location','notifications'].map(permission=><div key={permission} className="lab-permission"><small>{permission}</small><button disabled={disabled} onClick={()=>one('permission',{permission,granted:true})}>Grant</button><button disabled={disabled} onClick={()=>one('permission',{permission,granted:false})}>Revoke</button></div>)}</div>
     <h3>Paired regression scenario</h3><div className="actions"><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(roles.map(role=>({role,action:'boot'})),null,2))}>Boot both preset</button><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(['install','launch','screenshot'].flatMap(action=>roles.map(role=>({role,action}))),null,2))}>Install and launch preset</button><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(['maestro','screenshot'].flatMap(action=>roles.map(role=>({role,action}))),null,2))}>Maestro preset</button></div><small>Alternate roles to test a real shared backend. Supports tap (x,y), swipe (x,y,x2,y2,duration_ms), wait (seconds), find, tap_view, offline/online and the controls above. Offline state is restored at the end of the run.</small>
@@ -270,4 +271,40 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
     }}/><small>{screens[r]!.name} · click to request a verified tap and a new snapshot. Changed frames are rejected. Not live video.</small></>:<small>Open a screenshot from this run to compare device screens.</small>}</div>)}</div>}
     <small>Device actions never publish releases or build an APK. Use only dedicated test accounts; screenshots are local evidence with explicitly scoped MCP access.</small>
   </section>;
+}
+
+
+function LivePreview({project,artifact,role,disabled}:{project:Project;artifact:number|'';role:Role;disabled:boolean}){
+  const [enabled,setEnabled]=useState(false);
+  const [job,setJob]=useState<number|null>(null);
+  const [frame,setFrame]=useState('');
+  const [error,setError]=useState('');
+  useEffect(()=>{void adm<{enabled:boolean}>('device_lab_preview_status',{project:project.id}).then(r=>setEnabled(r.enabled)).catch(e=>setError(String(e)));},[project.id]);
+  useEffect(()=>{
+    if(job===null)return;
+    let active=true;let timer:ReturnType<typeof setTimeout>;
+    const poll=async()=>{try{
+      const status=await adm<{state:string}>('job_status',{id:job});
+      if(!active)return;
+      if(!['queued','running','publishing'].includes(status.state)){setJob(null);setFrame('');return;}
+      if(status.state==='running'){
+        const data=await adm<{png:string}>('device_lab_live_frame',{project:project.id,job});
+        if(active)setFrame('data:image/png;base64,'+data.png);
+      }
+    }catch(e){if(active){setFrame('');setError(String(e));}}
+    if(active)timer=setTimeout(poll,1000);};
+    void poll();
+    return()=>{active=false;clearTimeout(timer);};
+  },[job,project.id]);
+  const authorize=async(next:boolean)=>{
+    if(next&&!window.confirm('Allow scoped AI access to ephemeral frames of this dedicated app? Do not display sensitive data.'))return;
+    try{await adm('device_lab_preview_consent',{project:project.id,enabled:next,approved:true});setEnabled(next);if(!next)setFrame('');}catch(e){setError(String(e));}
+  };
+  return <div><h3>Remote live preview</h3><p>Bounded 60-second preview; newest frame only. AI clients poll the scoped MCP tool. No retained video.</p>
+    <button onClick={()=>void authorize(!enabled)}>{enabled?'Revoke remote frames':'Authorize remote frames'}</button>
+    <button disabled={disabled||!enabled||!artifact||job!==null} onClick={async()=>{try{setError('');setJob(await adm<number>('queue',{project:project.id,kind:'device_lab',artifact,approved:true,steps:[{role,action:'remote_preview',seconds:60}]}));}catch(e){setError(String(e));}}}>Start live preview</button>
+    {job!==null&&<button onClick={()=>void adm('cancel',{id:job}).catch(e=>setError(String(e)))}>Stop preview</button>}
+    {frame&&enabled&&<img className="lab-screen" alt="Latest authorized live emulator frame" src={frame}/>}
+    {error&&<p role="status">{error}</p>}
+  </div>;
 }

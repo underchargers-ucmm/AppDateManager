@@ -231,10 +231,11 @@ OPERATIONS = {
     "network": ("profile",), "gallery_list": (), "gallery_add": ("fixture",), "gallery_remove": ("name",),
     "logcat": ("limit", "level"),
     "local_mirror": ("seconds",),
+    "remote_preview": ("seconds",),
 }
 NO_ARTIFACT = {"boot", "stop", "restart", "wait", "online", "gallery_list", "gallery_add", "gallery_remove", "rotate"}
 EMULATOR_ONLY = {"boot", "stop", "restart", "gps", "gps_route", "offline", "online", "network",
-                 "gallery_list", "gallery_add", "gallery_remove", "rotate", "local_mirror"}
+                 "gallery_list", "gallery_add", "gallery_remove", "rotate", "local_mirror", "remote_preview"}
 NETWORKS = {"edge": ("edge", "edge"), "3g": ("umts", "umts"), "lte": ("lte", "none")}
 ROTATIONS = {"portrait": "0", "landscape": "1", "reverse_portrait": "2", "reverse_landscape": "3"}
 KEYS = {"back": "4", "home": "3", "enter": "66", "tab": "61"}
@@ -267,6 +268,10 @@ def validate_steps(steps, local_mirror=False):
         if not isinstance(step, dict) or step.get("role") not in ROLES or step.get("action") not in OPERATIONS:
             raise ValueError("Choose a supported action and assigned role")
         action = step["action"]
+        if action == "remote_preview":
+            if len(steps) != 1:
+                raise ValueError("Remote preview requires a separate bounded run")
+            integer(step.get("seconds"), 10, 120, "Preview seconds")
         if action == "local_mirror":
             if local_mirror is not True or len(steps) != 1:
                 raise ValueError("Continuous video requires a separate locally approved desktop preview")
@@ -339,6 +344,8 @@ def prepare_request(db, project, data, local_mirror=False):
         raise ValueError("Device Lab requires an Android-capable project")
     pair = validate_pair(setting(db, "device_lab:" + project["id"], None))
     steps = validate_steps(data.get("steps"), local_mirror=local_mirror)
+    if any(s["action"] == "remote_preview" for s in steps) and not preview_approved(db, project["id"]):
+        raise ValueError("Enable remote live frames locally first")
     if any(setting(db, "device_lab_network:" + project["id"] + ":" + role, None) for role in ROLES) and any(step["action"] not in {"boot", "online"} for step in steps):
         raise ValueError("Restore networking on the original emulator before starting another test")
     for step in steps:
@@ -380,6 +387,51 @@ def read_report(project, job):
                 item["summary"] = json.loads(path.read_text())
             result["evidence"].append(item)
     return result
+
+def preview_approved(db, project):
+    return setting(db,"device_lab_enabled:"+project,False) is True and setting(db,"device_lab_live_frames:"+project,False) is True
+
+
+def preview_consent(project, enabled, approved):
+    if type(enabled) is not bool or approved is not True:
+        raise ValueError("Approve remote live frame access locally")
+    with database() as db:
+        project_row(db,project)
+        if enabled and setting(db,"device_lab_enabled:"+project,False) is not True:
+            raise ValueError("Enable dedicated devices first")
+        put_setting(db,"device_lab_live_frames:"+project,enabled)
+    return {"enabled":enabled}
+
+
+def live_frame_path(job):
+    integer(job,1,2**53-1,"Job")
+    return ROOT/"live-frames"/(str(job)+".json")
+
+
+def read_live_frame(project, job):
+    with database() as db:
+        if not preview_approved(db,project):
+            raise ValueError("Remote live frames are disabled")
+        row=db.execute("SELECT state,request FROM jobs WHERE project=? AND id=? AND kind='device_lab'",(project,job)).fetchone()
+        if not row or row["state"]!="running":
+            raise ValueError("Live preview is not running")
+        request=json.loads(row["request"])
+        if len(request.get("steps",[]))!=1 or request["steps"][0].get("action")!="remote_preview":
+            raise ValueError("Not a live preview job")
+    path=live_frame_path(job)
+    try:
+        if path.resolve()!=path or path.stat().st_size>12*1024*1024:
+            raise ValueError("Invalid live frame")
+        with path.open("rb") as stream:
+            data=json.loads(stream.read(12*1024*1024+1))
+    except (OSError,json.JSONDecodeError):
+        raise ValueError("No current frame; retry while the approved preview is running") from None
+    if time.time()-data["captured_at"]>5 or data["project"]!=project or data["job"]!=job:
+        raise ValueError("Live frame is stale")
+    raw=base64.b64decode(data["png"],validate=True)
+    screen_size(raw)
+    return data
+
 
 def read_screen(project, job, artifact):
     with database() as db:
@@ -827,6 +879,38 @@ class LabRun:
             self.require_installed(role, base)
             return {"verified": True}
         self.require_installed(role, base)
+        if action == "remote_preview":
+            if not self.pair[role]["avd"]:
+                raise ValueError("Remote preview requires a dedicated emulator")
+            path=live_frame_path(self.job["id"])
+            path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+            temp=path.with_suffix(".tmp")
+            deadline=time.monotonic()+step["seconds"]
+            count=0
+            try:
+                while time.monotonic()<deadline:
+                    self.runner.check()
+                    with database() as db:
+                        if not preview_approved(db,self.project["id"]) or setting(db,"device_lab:"+self.project["id"],None)!=self.pair:
+                            raise ValueError("Local preview permission or device assignment changed")
+                    self.require_device(role)
+                    if self.foreground(base)!={self.package}:
+                        raise ValueError("Live frames require the verified app itself in foreground")
+                    raw=self.png(base)
+                    if self.foreground(base)!={self.package}:
+                        raise ValueError("Foreground changed during capture")
+                    count+=1
+                    payload={"project":self.project["id"],"job":self.job["id"],"role":role,"sequence":count,
+                             "captured_at":time.time(),"png":base64.b64encode(raw).decode("ascii")}
+                    fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
+                    with os.fdopen(fd,"w") as stream:
+                        json.dump(payload,stream)
+                    os.replace(temp,path)
+                    time.sleep(0.5)
+            finally:
+                path.unlink(missing_ok=True)
+                temp.unlink(missing_ok=True)
+            return {"frames":count,"recorded":False}
         if action == "local_mirror":
             if not self.request.get("local_mirror") or not self.pair[role]["avd"]:
                 raise ValueError("Local continuous video is dedicated-emulator only")

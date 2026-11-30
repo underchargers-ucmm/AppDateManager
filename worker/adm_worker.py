@@ -1037,6 +1037,17 @@ def call(action, data):
         return terminal.read(data["project"], data["job"], data.get("after", 0), data.get("limit", 100))
     if action == "terminal_input":
         return terminal.send(data["project"], data["job"], data["answer"])
+    if action == "device_lab_preview_consent":
+        import adm_device_lab as lab
+        return lab.preview_consent(data["project"],data["enabled"],data.get("approved"))
+    if action == "device_lab_preview_status":
+        import adm_device_lab as lab
+        with database() as db:
+            project_row(db,data["project"])
+            return {"enabled":lab.preview_approved(db,data["project"])}
+    if action == "device_lab_live_frame":
+        import adm_device_lab as lab
+        return lab.read_live_frame(data["project"],data["job"])
     if action == "device_lab_local_mirror":
         import adm_device_lab as lab
         with database() as db:
