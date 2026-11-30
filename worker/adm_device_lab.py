@@ -270,7 +270,7 @@ def validate_steps(steps, local_mirror=False):
             raise ValueError("Choose a supported action and assigned role")
         action = step["action"]
         if action == "continuous_video":
-            if len(steps)>2 or any(s.get("action")!="continuous_video" or s.get("seconds")!=step.get("seconds") for s in steps) or len({s["role"] for s in steps})!=len(steps):
+            if len(steps)>2 or any(not isinstance(s,dict) or s.get("action")!="continuous_video" or s.get("seconds")!=step.get("seconds") or s.get("role") not in ROLES for s in steps) or len({s["role"] for s in steps})!=len(steps):
                 raise ValueError("Select one or both distinct roles for a single continuous video session")
             integer(step.get("seconds"),10,120,"Video seconds")
         if action == "remote_preview":

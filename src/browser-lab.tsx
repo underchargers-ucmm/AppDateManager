@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react';
 import {adm,type Project} from './adm';
 type Run={id:number;kind:string;state:string;detail:string};
-type Status={enabled:boolean;origin:string|null;allowed_origins?:string[];oauth_test?:boolean;profiles?:Record<string,{state:string;expires_at?:number}>;runtime_present:boolean;runs:Run[]};
+type Status={enabled:boolean;origin:string|null;allowed_origins?:string[];oauth_test?:boolean;profiles?:Record<string,{state:string;expires_at?:number;last_check?:{at:number;passed:boolean;session_valid?:boolean}}> ;runtime_present:boolean;runs:Run[]};
 type Result={report:unknown;screenshots:{id:number;name:string}[]};
 export function BrowserLab({project}:{project:Project}) {
   const [status,setStatus]=useState<Status>();
@@ -10,6 +10,7 @@ export function BrowserLab({project}:{project:Project}) {
   const [oauthTest,setOauthTest]=useState(false);
   const [provider,setProvider]=useState('google');
   const [retain,setRetain]=useState(false);
+  const [checks,setChecks]=useState('[]');
   const [loginPath,setLoginPath]=useState('/');
   const [returnPath,setReturnPath]=useState('/dashboard');
   const [marker,setMarker]=useState('Signed in');
@@ -53,8 +54,15 @@ export function BrowserLab({project}:{project:Project}) {
         <label>Expected post-login path<input value={returnPath} onChange={e=>setReturnPath(e.target.value)}/></label>
         <label>Expected signed-in marker<input value={marker} onChange={e=>setMarker(e.target.value)}/></label>
         <label className="toggle"><input type="checkbox" checked={retain} onChange={e=>setRetain(e.target.checked)}/>Retain dedicated test browser session</label>
+        {retain&&<label>Read-only authenticated checks (JSON array of path and text)<textarea rows={4} value={checks} onChange={e=>setChecks(e.target.value)} placeholder='[{"path":"/account","text":"Account"}]'/></label>}
         <p>Saved session: {status.profiles?.[provider]?.state||'empty'} {status.profiles?.[provider]?.expires_at?new Date(status.profiles[provider].expires_at!*1000).toLocaleString():''}</p>
+        {status.profiles?.[provider]?.last_check&&<small>Last check: {status.profiles[provider].last_check!.passed?'passed':'failed'} · {new Date(status.profiles[provider].last_check!.at*1000).toLocaleString()}</small>}
         <div className="actions">
+          <button disabled={busy||!status.enabled||!status.runtime_present||!['ready','reauthentication_required','expired_or_changed'].includes(status.profiles?.[provider]?.state||'')} onClick={()=>void run(async()=>{
+            if(!window.confirm('Clear the dedicated profile and open the official provider for local reauthentication?'))return;
+            const number=await adm<number>('browser_renew_provider_profile',{project:project.id,provider,approved:true});
+            setNotice('Queued reauthentication #'+number);
+          })}>Reauthenticate</button>
           <button disabled={busy||status.profiles?.[provider]?.state!=='ready'} onClick={()=>void run(async()=>{
             const number=await adm<number>('browser_verify_retained_session',{project:project.id,provider,approved:true});
             setNotice('Queued retained session check #'+number);
@@ -65,7 +73,7 @@ export function BrowserLab({project}:{project:Project}) {
         </div>
         <button disabled={busy||!status.enabled||!status.runtime_present||!marker.trim()} onClick={()=>void run(async()=>{
           if(!window.confirm('Open an isolated local browser for actual-provider acceptance? Use a test account only.'))return;
-          const number=await adm<number>('browser_provider_acceptance',{project:project.id,provider,start_path:loginPath,return_path:returnPath,marker,retain_session:retain,approved:true});
+          const number=await adm<number>('browser_provider_acceptance',{project:project.id,provider,start_path:loginPath,return_path:returnPath,marker,retain_session:retain,checks:retain?JSON.parse(checks):[],approved:true});
           setNotice('Queued actual-provider acceptance #'+number);setResult(undefined);setScreen('');
         })}>Run actual-provider acceptance</button>
       </details>

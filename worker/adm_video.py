@@ -13,10 +13,12 @@ import os
 import pathlib
 import re
 import secrets
+import selectors
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -60,7 +62,7 @@ def status(project, job, viewer=False):
     with store.database() as db:
         request = authorize(db, project, job)
         state = store.setting(db,key(job,"status"),None)
-    if not state or time.time()-state["heartbeat"] > STALE_SECONDS:
+    if not state or time.time()-state["heartbeat"] > STALE_SECONDS or time.time()>=state["expires_at"]:
         return {"job":job,"state":"starting_or_recovering","roles":{s["role"]:{"state":"waiting"} for s in request["steps"]}}
     result = {"job":job,"state":"running","roles":state["roles"],"port":state["port"],
               "expires_at":state["expires_at"],"transport":"multipart_mjpeg","loopback_only":True,
@@ -95,7 +97,7 @@ def control(project, job, role, operation, fields, approved):
         if role not in {s["role"] for s in request["steps"]}:
             raise ValueError("Role is not part of this stream")
         state=store.setting(db,key(job,"status"),None)
-        if not state or time.time()-state["heartbeat"]>STALE_SECONDS:
+        if not state or time.time()-state["heartbeat"]>STALE_SECONDS or time.time()>=state["expires_at"]:
             raise ValueError("Wait for video session to start")
         if store.setting(db,key(job,"input"),None):
             raise ValueError("A video interaction is already pending")
@@ -155,12 +157,21 @@ def foreground(base, package, env):
 
 def installed_digest(base, package, env):
     paths=process_output(base+["shell","pm","path",package],env).splitlines()
-    if len(paths)!=1 or not paths[0].startswith("package:") or not re.fullmatch(r"/[A-Za-z0-9_./=+-]+\.apk",paths[0][8:]):
+    if len(paths)!=1 or not paths[0].startswith("package:") or not re.fullmatch(r"/[A-Za-z0-9_./=+~-]+\.apk",paths[0][8:]):
         raise ValueError("Expected exact standalone APK")
-    digest=process_output(base+["shell","sha256sum",paths[0][8:]],env,timeout=30).split()
-    if not digest or not re.fullmatch(r"[a-f0-9]{64}",digest[0]):
-        raise ValueError("Cannot verify installed APK on device")
-    return digest[0]
+    path=paths[0][8:]
+    try:
+        digest=process_output(base+["shell","sha256sum",path],env,timeout=30).split()
+        if digest and re.fullmatch(r"[a-f0-9]{64}",digest[0]):
+            return digest[0]
+    except (OSError,subprocess.SubprocessError):
+        pass
+    # Older devices may prevent shell sha256sum; the existing APK verifier
+    # uses the same read-only ADB pull fallback.
+    with tempfile.TemporaryDirectory(prefix="adm-video-verify-") as folder:
+        local=pathlib.Path(folder)/"base.apk"
+        process_output(base+["pull",path,str(local)],env,timeout=60)
+        return store.digest_file(local)
 
 
 class Channel:
@@ -187,6 +198,8 @@ class Channel:
         if digest and installed_digest(self.base,self.package,self.env)!=self.expected:
             raise ValueError("Installed APK changed")
         with self.lock:
+            if self.stop_event.is_set():
+                raise ValueError("Stream stopped")
             self.allowed_until=time.monotonic()+2.5
 
     def snapshot(self):
@@ -233,6 +246,31 @@ class Channel:
                 proc.kill()
                 proc.wait(timeout=1)
 
+    def chunks(self,process):
+        # Each role performs its own foreground and connection checks. A
+        # disconnected encoder must not block the other role or the DB heartbeat.
+        last_check=0.0
+        last_output=time.monotonic()
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout,selectors.EVENT_READ)
+            while not self.stop_event.is_set():
+                now=time.monotonic()
+                if now-last_check>=0.8:
+                    self.checked()
+                    last_check=time.monotonic()
+                if now-last_output>15:
+                    raise ValueError("Video encoder stopped producing data")
+                events=selector.select(0.15)
+                if not events:
+                    if process.poll() is not None:
+                        break
+                    continue
+                chunk=os.read(process.stdout.fileno(),65536)
+                if not chunk:
+                    break
+                last_output=time.monotonic()
+                yield chunk
+
     def capture(self):
         attempts=0
         while not self.stop_event.is_set() and attempts<4:
@@ -253,7 +291,7 @@ class Channel:
                     if self.stop_event.is_set():
                         raise ValueError("Stopped")
                     self.state="connecting"
-                for frame in jpeg_frames(iter(lambda:ff.stdout.read1(65536),b"")):
+                for frame in jpeg_frames(self.chunks(ff)):
                     if self.stop_event.is_set():
                         break
                     with self.lock:
@@ -293,9 +331,10 @@ def interaction(channel, operation, fields):
             raise ValueError("Previous capture is still ending")
         channel.begin()
         return
-    if channel.snapshot()["state"]!="streaming":
-        raise ValueError("Wait for an active stream")
-    channel.checked()
+    current=channel.snapshot()
+    if current["state"]!="streaming" or current["frame_age_seconds"] is None or current["frame_age_seconds"]>STALE_SECONDS:
+        raise ValueError("Wait for a fresh verified stream")
+    verify_device(channel.base,channel.avd,channel.package,channel.env)
     if operation=="back":
         args=["keyevent","4"]
     else:
@@ -318,6 +357,9 @@ class VideoHTTPServer(http.server.ThreadingHTTPServer):
 
     def __init__(self,channels,token,shutdown_event):
         self.channels,self.token,self.shutdown_event=channels,token,shutdown_event
+        self.authorized_until=0.0
+
+        # Bind only the loopback interface; never expose a LAN/public listener.
         self.viewers=threading.BoundedSemaphore(MAX_VIEWERS)
         super().__init__(("127.0.0.1",0),VideoHandler)
 
@@ -346,11 +388,11 @@ class VideoHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Connection","close")
             self.end_headers()
             after=0
-            while not self.server.shutdown_event.is_set():
+            while not self.server.shutdown_event.is_set() and time.monotonic()<self.server.authorized_until:
                 if channel.stop_event.is_set() or channel.snapshot()["state"] in ("failed","stopped"):
                     break
                 frame=channel.get_frame(after)
-                if frame:
+                if frame and not self.server.shutdown_event.is_set() and time.monotonic()<self.server.authorized_until:
                     after,data=frame
                     self.wfile.write(b"--admframe\r\nContent-Type: image/jpeg\r\nContent-Length: "+str(len(data)).encode()+b"\r\n\r\n"+data+b"\r\n")
                     self.wfile.flush()
@@ -376,45 +418,50 @@ def serve(payload):
     deadline=time.monotonic()+payload["seconds"]
     expires=time.time()+payload["seconds"]
     last_input=None
+    input_thread=None
+    input_result=[]
+    def apply(pending):
+        try:
+            if time.time()-pending["created_at"]>5 or shutdown.is_set():
+                raise ValueError("Interaction expired")
+            with store.database() as db:
+                authorize(db,project,job)
+            interaction(channels[pending["role"]],pending["operation"],pending["fields"])
+            value={"id":pending["id"],"status":"applied"}
+        except (ValueError,OSError,subprocess.SubprocessError):
+            value={"id":pending["id"],"status":"rejected"}
+        input_result.append(value)
     try:
         server_thread.start()
         for channel in channels.values():
             channel.begin()
-        last_check=0.0
         while time.monotonic()<deadline:
             with store.database() as db:
                 db.execute("BEGIN IMMEDIATE")
                 authorize(db,project,job)
+                if input_thread is not None and not input_thread.is_alive():
+                    last_input=input_result.pop() if input_result else {"id":active_input,"status":"rejected"}
+                    store.put_setting(db,key(job,"input"),None)
+                    input_thread=None
                 pending=store.setting(db,key(job,"input"),None)
                 store.put_setting(db,key(job,"status"),{"heartbeat":time.time(),"expires_at":expires,
                     "port":server.server_port,"token":token,"roles":{r:c.snapshot() for r,c in channels.items()},
                     "last_input":last_input})
-            if time.monotonic()-last_check>=1:
-                last_check=time.monotonic()
-                for channel in channels.values():
-                    if channel.stop_event.is_set() or channel.snapshot()["state"]=="failed":
-                        continue
-                    try:
-                        channel.checked()
-                    except (OSError,ValueError,subprocess.SubprocessError):
-                        channel.invalidate("waiting_for_verified_app","Foreground or device verification failed")
-                        channel.terminate()
-            if pending:
-                try:
-                    if time.time()-pending["created_at"]>5:
-                        raise ValueError("Interaction expired")
-                    interaction(channels[pending["role"]],pending["operation"],pending["fields"])
-                    last_input={"id":pending["id"],"status":"applied"}
-                except (ValueError,OSError,subprocess.SubprocessError):
-                    last_input={"id":pending["id"],"status":"rejected"}
-                with store.database() as db:
-                    store.put_setting(db,key(job,"input"),None)
-            if all(c.stop_event.is_set() for c in channels.values()):
+            # Fail closed even when SQLite or the worker stops responding.
+            server.authorized_until=min(deadline,time.monotonic()+1.0)
+            if pending and input_thread is None:
+                active_input=pending["id"]
+                input_thread=threading.Thread(target=apply,args=(pending,),daemon=True)
+                input_thread.start()
+            if all(c.stop_event.is_set() for c in channels.values()) and input_thread is None:
                 break
             time.sleep(0.15)
         return {r:c.snapshot() for r,c in channels.items()}
     finally:
         shutdown.set()
+        server.authorized_until=0.0
+        if input_thread:
+            input_thread.join(timeout=2)
         for channel in channels.values():
             channel.end()
         server.shutdown()
@@ -443,7 +490,8 @@ def run(lab):
              "devices":devices,"seconds":steps[0]["seconds"],"output":str(lab.work/"video-report.json")}
     try:
         lab.runner.run(lab.work,[sys.executable,str(pathlib.Path(__file__).resolve()),"--serve"],
-                       "Run continuous H.264 to MJPEG video transport",input_data=json.dumps(payload).encode(),quiet=True)
+                       "Run continuous H.264 to MJPEG video transport",input_data=json.dumps(payload).encode(),
+                       env={"ADM_DATA_DIR":str(store.ROOT)},quiet=True)
     finally:
         # Also clear capabilities after cancellation or abnormal child exit.
         with store.database() as db:

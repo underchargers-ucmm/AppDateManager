@@ -40,10 +40,14 @@ def smoke_bundle(app):
             raise SystemExit("Bundled regression registry smoke failed.")
         if call("cloud_status")["signed_in"]:
             raise SystemExit("Cloud must be signed out in a fresh isolated bundle.")
-        if call("browser_status", {"project": project_id})["enabled"]:
-            raise SystemExit("Browser automation must be disabled by default.")
+        browser = call("browser_status", {"project": project_id})
+        if browser["enabled"] or any(x["state"]!="empty" for x in browser["profiles"].values()):
+            raise SystemExit("Browser automation and retained profiles must be disabled/empty by default.")
+        if call("device_lab_preview_status", {"project": project_id})["enabled"]:
+            raise SystemExit("Live video sharing must be disabled by default.")
         permissions = call("mcp_permissions_status", {"profile": "release-smoke"})
-        if "read_regression_guard" not in permissions["routine"] or "run_browser_lab" not in permissions["approval"]:
+        if ("read_regression_guard" not in permissions["routine"]
+                or not {"run_browser_lab","manage_device_video","verify_retained_oauth_session"}<=set(permissions["approval"])):
             raise SystemExit("Bundled permission catalog is incomplete.")
 
 

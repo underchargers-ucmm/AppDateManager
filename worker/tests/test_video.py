@@ -41,3 +41,34 @@ class ContinuousVideoTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+
+    def test_continuous_response_and_revocation(self):
+        import time
+        class Channel:
+            def __init__(self):
+                self.stop_event=threading.Event()
+            def snapshot(self):
+                return {"state":"streaming"}
+            def get_frame(self,after,timeout=1):
+                time.sleep(0.02)
+                return after+1,b"\xff\xd8fixture\xff\xd9"
+        event=threading.Event()
+        server=video.VideoHTTPServer({"client":Channel(),"tasker":Channel()},"test-token",event)
+        server.authorized_until=time.monotonic()+4
+        thread=threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        try:
+            url="http://127.0.0.1:%s/video/test-token/"%server.server_port
+            with urllib.request.urlopen(url+"client",timeout=2) as first, urllib.request.urlopen(url+"tasker",timeout=2) as second:
+                self.assertIn("multipart/x-mixed-replace",first.headers["Content-Type"])
+                self.assertIn(b"\xff\xd8fixture\xff\xd9",first.read(150))
+                self.assertIn(b"\xff\xd8fixture\xff\xd9",second.read(150))
+                server.authorized_until=0
+                self.assertLess(len(first.read(100000)),100000)
+                self.assertLess(len(second.read(100000)),100000)
+        finally:
+            event.set()
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)

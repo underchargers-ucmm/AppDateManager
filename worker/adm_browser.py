@@ -187,7 +187,7 @@ PROFILE_LIFETIME = 7 * 86400
 
 
 def profile_path(project, provider):
-    if provider not in PROVIDER_ORIGINS:
+    if not isinstance(provider,str) or provider not in PROVIDER_ORIGINS:
         raise ValueError("Select Google or Apple")
     root=ROOT/"oauth-test-profiles"
     path=root/hashlib.sha256(project.encode()).hexdigest()/provider
@@ -204,10 +204,13 @@ def profile_info(db,project,provider):
     item=setting(db,profile_key(project,provider),None)
     cfg=config(db,project)
     path=profile_path(project,provider)
-    if not item or not path.is_dir():
+    if not item:
         return {"state":"orphaned" if path.exists() else "empty"}
     valid=(cfg.get("enabled") and item.get("configuration")==cfg and item.get("expires_at",0)>time.time())
-    return {"state":"ready" if valid else "expired_or_changed","expires_at":item.get("expires_at")}
+    state="ready" if valid else "expired_or_changed"
+    if valid and (not path.is_dir() or item.get("reauthentication_required")):
+        state="reauthentication_required"
+    return {"state":state,"expires_at":item.get("expires_at"),"last_check":item.get("last_check")}
 
 
 def clear_profile(project,provider,approved):
@@ -238,6 +241,38 @@ def reuse_request(db,project,provider,approved):
 
 
 
+def validate_authenticated_checks(checks):
+    if not isinstance(checks,list) or len(checks)>10:
+        raise ValueError("Configure up to 10 read-only authenticated page checks")
+    for check in checks:
+        if not isinstance(check,dict) or set(check)!={"path","text"}:
+            raise ValueError("Each check needs a relative path and exact visible test marker")
+        path,text=check["path"],check["text"]
+        if (not isinstance(path,str) or not path.startswith("/") or path.startswith("//") or len(path)>500
+                or "\\" in path or any(ord(c)<32 for c in path) or urllib.parse.urlsplit(path).query
+                or urllib.parse.urlsplit(path).fragment):
+            raise ValueError("Use an application-relative path without query or fragment")
+        if not isinstance(text,str) or not 1<=len(text)<=160 or PRIVATE_TEXT.search(text) or any(ord(c)<32 for c in text):
+            raise ValueError("Use a short synthetic visible assertion marker")
+    return checks
+
+
+def renewal_request(db,project,provider,approved):
+    if approved is not True:
+        raise ValueError("Approve local reauthentication of this dedicated test profile")
+    path=profile_path(project["id"],provider)
+    cfg=config(db,project["id"])
+    item=setting(db,profile_key(project["id"],provider),None)
+    if not item or not cfg.get("enabled") or item.get("configuration")!=cfg:
+        raise ValueError("Application approval changed; enroll a new profile manually")
+    acceptance=item["acceptance"]
+    validate_authenticated_checks(acceptance.get("checks",[]))
+    if path.exists():
+        shutil.rmtree(path)
+    put_setting(db,profile_key(project["id"],provider),{**item,"reauthentication_required":True})
+    return {"configuration":cfg,"provider_acceptance":{**acceptance,"session_mode":"enroll"}}
+
+
 def provider_request(db, project, data):
     if data.get("approved") is not True:
         raise ValueError("Locally approve the actual-provider test using a dedicated test account")
@@ -256,13 +291,14 @@ def provider_request(db, project, data):
     marker=data.get("marker")
     if not isinstance(marker,str) or not 1<=len(marker)<=160 or PRIVATE_TEXT.search(marker) or any(ord(c)<32 for c in marker):
         raise ValueError("Enter a short non-sensitive visible signed-in marker")
+    checks=validate_authenticated_checks(data.get("checks",[]))
     retain=data.get("retain_session",False)
     if type(retain) is not bool:
         raise ValueError("Explicitly choose whether to retain the dedicated session")
     if retain and profile_path(project["id"],provider).exists():
         raise ValueError("Clear the previous test profile locally before enrolling a new one")
     return {"configuration":cfg,"provider_acceptance":{"provider":provider,"start_path":data["start_path"],
-            "return_path":data["return_path"],"marker":marker,"session_mode":"enroll" if retain else "fresh"}}
+            "return_path":data["return_path"],"marker":marker,"checks":checks,"session_mode":"enroll" if retain else "fresh"}}
 
 
 def provider_acceptance(payload):
@@ -317,13 +353,30 @@ def provider_acceptance(payload):
                                     report["steps"].append({"action":"observe_official_provider","status":"passed"})
                                 report["steps"].append({"action":"verify_clean_return_and_visible_marker","status":"passed"})
                                 report["passed"]=True
+                                report["session_valid"]=True
                                 break
                         except Exception:
                             pass
                     if report["passed"] or not context.pages:
                         break
                     context.pages[0].wait_for_timeout(500)
-                if not report["passed"]:
+                if report["passed"] and mode=="reuse":
+                    # Only locally enrolled, read-only checks on the exact app
+                    # origin. No raw page data or arbitrary scripts in reports.
+                    for index,check in enumerate(validate_authenticated_checks(cfg.get("checks",[])),1):
+                        step={"action":"authenticated_page_check","number":index,"status":"failed"}
+                        report["steps"].append(step)
+                        try:
+                            tab=context.pages[0] if context.pages else context.new_page()
+                            tab.goto(target+check["path"],wait_until="domcontentloaded",timeout=10000)
+                            return_assertion(tab.url,target,check["path"])
+                            tab.get_by_text(check["text"],exact=True).wait_for(state="visible",timeout=5000)
+                            step["status"]="passed"
+                        except Exception:
+                            report["passed"]=False
+                            break
+                elif not report["passed"]:
+                    report["session_valid"]=False
                     report["steps"].append({"action":"retained_session_check" if mode=="reuse" else "operator_sign_in_and_return",
                         "status":"failed","reauthentication_required":mode=="reuse",
                         "official_provider_seen":observed["provider_seen"]})
@@ -394,8 +447,21 @@ def run(runner, project, job, request, work, record):
         if not report.is_file():
             raise ValueError("Browser runtime produced no report")
         result = json.loads(report.read_text())
+        if request.get("provider_acceptance",{}).get("session_mode")=="reuse":
+            with database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if config(db,project["id"])!=request["configuration"] or request["profile_expires_at"]<=time.time():
+                    raise ValueError("Retained session authorization changed or expired during testing")
+                name=profile_key(project["id"],acceptance["provider"])
+                item=setting(db,name,None)
+                if item is None or item["expires_at"]!=request["profile_expires_at"]:
+                    raise ValueError("Retained session changed during testing")
+                item["last_check"]={"at":time.time(),"passed":bool(result.get("passed")),"session_valid":result.get("session_valid")}
+                if result.get("session_valid") is False:
+                    item["reauthentication_required"]=True
+                put_setting(db,name,item)
         if not result.get("passed"):
-            raise ValueError("Retained test session may require local reauthentication; inspect the report" if request.get("provider_acceptance",{}).get("session_mode")=="reuse" else "Browser scenario failed; inspect its recorded report")
+            raise ValueError("Retained test session or an enrolled assertion failed; inspect the report" if request.get("provider_acceptance",{}).get("session_mode")=="reuse" else "Browser scenario failed; inspect its recorded report")
         if enrolled:
             with database() as db:
                 db.execute("BEGIN IMMEDIATE")

@@ -83,3 +83,8 @@ Baseline `9a5e3816f5dfdc08ae40a47433ab96e5d7291fb8`. This document belongs to th
 - Dedicated actual-provider browser profiles are locally enrolled and scoped by project/provider, with seven-day authorization, local clearing and headless verification. Provider expiry and security challenges require operator reauthentication. Browser sessions remain local.
 - Continuous Android H.264 capture → FFmpeg MJPEG HTTP stream, independently supervised Client and Tasker channels, embedded desktop views, bounded reconnect and typed input, loopback-only capability URL and separate MCP operation. Source implementation, not native runtime validation. Remote video requires a separately authorized tunnel; no public relay or transport of video bytes through MCP. Install FFmpeg locally. Existing snapshot polling and scrcpy remain available.
 - Billing integration unchanged. Consolidated macOS build and signed installer pending; current connected v0.4.0 cannot exercise new tools. Do not use TSKR jobs to build ADM.
+
+### Release-candidate hardening
+
+- Per-role continuous encoder watchdog and independent reconnect, bounded stream authorization heartbeat, separate asynchronous input processing, modern APK path/hash verification and fallback pull. Added paired transport, revocation and parser fixture tests; these require execution on the checked-out repository.
+- Retained OAuth profiles expose last check and reauthentication-required state, explicit local reauthentication, and immutable enrolled read-only authenticated page checks. Failed authentication does not extend the seven-day local authorization. No real provider credentials automated. Added input validation fixtures and bundled smoke checks for disabled video/profile defaults and new grants.

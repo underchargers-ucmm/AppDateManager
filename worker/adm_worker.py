@@ -924,15 +924,19 @@ def call(action, data):
     if action == "browser_clear_provider_profile":
         import adm_browser as browser
         return browser.clear_profile(data["project"],data["provider"],data.get("approved"))
-    if action in ("browser_provider_acceptance","browser_verify_retained_session"):
+    if action in ("browser_provider_acceptance","browser_verify_retained_session","browser_renew_provider_profile"):
         import adm_browser as browser
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
             project=project_row(db,data["project"])
             if db.execute(f"SELECT 1 FROM jobs WHERE project=? AND kind IN ('browser_lab','browser_install') AND state IN {ACTIVE}",(project["id"],)).fetchone():
                 raise ValueError("Finish the current browser job first")
-            request=(browser.reuse_request(db,project,data.get("provider"),data.get("approved"))
-                     if action=="browser_verify_retained_session" else browser.provider_request(db,project,data))
+            if action=="browser_verify_retained_session":
+                request=browser.reuse_request(db,project,data.get("provider"),data.get("approved"))
+            elif action=="browser_renew_provider_profile":
+                request=browser.renewal_request(db,project,data.get("provider"),data.get("approved"))
+            else:
+                request=browser.provider_request(db,project,data)
             number=queue(db,project,"browser_lab",request)
         ensure_worker()
         return number

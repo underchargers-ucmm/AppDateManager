@@ -74,3 +74,14 @@ class RetainedProfileTests(unittest.TestCase):
             self.assertTrue(a.is_relative_to(pathlib.Path(temp).resolve()))
             with self.assertRaises(ValueError):
                 browser.profile_path("project-a","../escape")
+
+
+class AuthenticatedChecksTests(unittest.TestCase):
+    def test_locally_enrolled_read_only_paths(self):
+        valid=[{"path":"/account","text":"Account"}]
+        self.assertEqual(browser.validate_authenticated_checks(valid),valid)
+        for invalid in ([{"path":"//outside.example","text":"x"}],
+                        [{"path":"/account?secret=x","text":"x"}],
+                        [{"path":"/account","text":"x","action":"click"}],valid*11):
+            with self.assertRaises(ValueError):
+                browser.validate_authenticated_checks(invalid)
