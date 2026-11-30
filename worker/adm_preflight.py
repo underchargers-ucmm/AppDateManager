@@ -61,7 +61,7 @@ def file_environment(runner, project):
     return result
 
 
-def requirements(runner, cwd, project, native=False):
+def requirements(runner, cwd, project, native=False, signing_registered=False):
     missing = [name for name in project.get("required_env", []) if not runner.env.get(name, "").strip()]
     if missing:
         raise Blocked("missing_environment", "Set required project inputs: " + ", ".join(missing))
@@ -89,7 +89,7 @@ def requirements(runner, cwd, project, native=False):
     if config["keystore"] or config["alias"]:
         if not config["keystore"] or not config["alias"] or not pathlib.Path(config["keystore"]).is_file():
             raise Blocked("signing_identity", "Select the existing Android keystore and alias in Projects.")
-        if not runner.env.get("ADM_STORE_PASSWORD"):
+        if not signing_registered and not runner.env.get("ADM_STORE_PASSWORD"):
             raise Blocked("missing_credential", "Register ADM_STORE_PASSWORD in ADM Credentials.")
     if commands["build"]:
         return

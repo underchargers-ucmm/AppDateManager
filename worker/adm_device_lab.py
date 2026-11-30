@@ -2,6 +2,7 @@
 import base64
 import binascii
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -15,14 +16,14 @@ import zlib
 import xml.etree.ElementTree as ET
 
 from adm_android import tool, inspect, java_certificates, check_certs
-import adm_keychain as keychain
+import adm_keys as keychain
 from adm_store import ROOT, database, project_row, setting, put_setting, digest_file, encode, contained, integer
 from adm_process import Failed
 
 ROLES = ("client", "tasker")
 AVD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 SERIAL = re.compile(r"emulator-[0-9]{4,5}")
-DEVICE = re.compile(r"[A-Za-z0-9_.:-]{1,120}")
+DEVICE = re.compile(r"[A-Za-z0-9_.:\[\]-]{1,120}")
 
 def probe(env, name, *args):
     binary = tool(env, name, required=False)
@@ -38,8 +39,10 @@ def parse_devices(output):
     rows = []
     for line in (output or "").splitlines():
         fields = line.split()
-        if len(fields) >= 2 and re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", fields[0]) and fields[1] in {"device", "offline", "unauthorized", "recovery", "bootloader", "sideload"}:
-            rows.append({"serial": fields[0], "state": fields[1], "virtual": bool(SERIAL.fullmatch(fields[0]))})
+        if len(fields) >= 2 and DEVICE.fullmatch(fields[0]) and fields[1] in {"device", "offline", "unauthorized", "recovery", "bootloader", "sideload"}:
+            virtual = bool(SERIAL.fullmatch(fields[0]))
+            transport = "emulator" if virtual else ("wireless" if ":" in fields[0] or "_adb-tls-connect" in fields[0] else "usb")
+            rows.append({"serial": fields[0], "state": fields[1], "virtual": virtual, "transport": transport})
     return rows
 
 def validate_pair(pair):
@@ -81,6 +84,10 @@ def save_pair(project, pair, env, provision_job=None):
             other = json.loads(row["value"])
             if {x["serial"] for x in pair.values()} & {x["serial"] for x in other.values()} or {x["avd"] for x in pair.values() if x["avd"]} & {x["avd"] for x in other.values() if x["avd"]}:
                 raise ValueError("A test device is already assigned to another project")
+        other_devices = {item for row in db.execute("SELECT value FROM settings WHERE key LIKE 'physical_devices:%' AND key<>?", ("physical_devices:" + project,))
+                         for item in json.loads(row["value"])}
+        if other_devices & {row["serial"] for row in pair.values()}:
+            raise ValueError("A physical test device is already assigned to another project")
         if any(setting(db, "device_lab_network:" + project + ":" + role, None) for role in ROLES):
             raise ValueError("Restore the original emulator network before changing assignments")
         if setting(db, "device_lab:" + project, None) != pair:
@@ -116,6 +123,7 @@ def inventory(project, env):
     with database() as db:
         p = project_row(db, project)
         pair = setting(db, "device_lab:" + project, None)
+        physical = setting(db, "physical_devices:" + project, [])
         enabled = setting(db, "device_lab_enabled:" + project, False) is True
         identities = setting(db, "device_lab_identities:" + project, {})
         recovery = [role for role in ROLES if setting(db, "device_lab_network:" + project + ":" + role, None)]
@@ -135,7 +143,7 @@ def inventory(project, env):
              "apksigner": probe(env, "apksigner", "version") is not None,
              "apkanalyzer": bool(tool(env, "apkanalyzer", required=False))}
     import adm_avd
-    return {"images": adm_avd.images(env), "pair": pair, "enabled": enabled, "identities": identities, "network_recovery": recovery, "artifacts": artifacts, "runs": runs, "devices": parse_devices(probe(env, "adb", "devices")),
+    return {"images": adm_avd.images(env), "pair": pair, "enabled": enabled, "identities": identities, "network_recovery": recovery, "artifacts": artifacts, "runs": runs, "devices": parse_devices(probe(env, "adb", "devices", "-l")), "physical_devices": physical,
             "avds": [x.strip() for x in (probe(env, "emulator", "-list-avds") or "").splitlines() if AVD.fullmatch(x.strip())],
             "verification": verification_rows(p["android"], head, bool(validated), receipt, tools)}
 
@@ -173,7 +181,7 @@ def signing_preflight(project, env):
     if not binary:
         return reply("keytool_missing", "Install the project JDK with keytool.")
     try:
-        password = keychain.get(project["id"], "ADM_STORE_PASSWORD")
+        password = keychain.resolve(project["id"], "ADM_STORE_PASSWORD")
     except (ValueError, OSError):
         return reply("store_credential_unavailable", "Keystore password is missing or unavailable in the local Keychain.")
     if not password:
@@ -199,7 +207,7 @@ def signing_preflight(project, env):
         except ValueError:
             return reply("certificate_mismatch", "The certificate does not match both trusted pins. Review the selected identity locally.")
         try:
-            key_password = keychain.get(project["id"], "ADM_KEY_PASSWORD")
+            key_password = keychain.resolve(project["id"], "ADM_KEY_PASSWORD")
         except (ValueError, OSError):
             return reply("key_credential_unavailable", "Certificate pins match, but ADM_KEY_PASSWORD is unavailable.", "missing")
         if not key_password:
@@ -219,7 +227,7 @@ def signing_preflight(project, env):
 # This is a bounded, typed action vocabulary, not a shell or an arbitrary
 # device command proxy. Device state mutations share the existing worker queue.
 OPERATIONS = {
-    "boot": (), "stop": (), "install": (), "launch": (), "relaunch": (), "screenshot": (),
+    "boot": (), "stop": (), "install": (), "inspect_installed": (), "launch": (), "relaunch": (), "screenshot": (),
     "assert_app_foreground": (), "find": ("selector",), "tap_view": ("selector",),
     "wait_view": ("selector", "seconds"), "wait_absent": ("selector", "seconds"), "tap": ("x", "y"),
     "tap_verified": ("x","y","screen_sha256"),
@@ -333,9 +341,9 @@ def set_enabled(project, enabled):
         project_row(db, project)
         if setting(db, "self_update_pending", None):
             raise ValueError("ADM update is holding the queue")
-        if enabled:
+        if enabled and not setting(db, "physical_devices:" + project, []):
             validate_pair(setting(db, "device_lab:" + project, None))
-        elif any(setting(db, "device_lab_network:" + project + ":" + role, None) for role in ROLES):
+        elif not enabled and any(setting(db, "device_lab_network:" + project + ":" + role, None) for role in ROLES):
             raise ValueError("Restore test networking before disabling Device Lab")
         if db.execute("SELECT 1 FROM jobs WHERE project=? AND kind='device_lab' AND state IN ('running','queued')", (project,)).fetchone():
             raise ValueError("Cancel or finish Device Lab jobs first")
@@ -347,17 +355,30 @@ def prepare_request(db, project, data, local_mirror=False):
         raise ValueError("Enable dedicated test-device control in the desktop Device Lab and approve this run")
     if project["adapter"] not in ("expo", "react-native", "android", "flutter"):
         raise ValueError("Device Lab requires an Android-capable project")
-    pair = validate_pair(setting(db, "device_lab:" + project["id"], None))
+    physical = data.get("physical_devices")
+    if physical is None:
+        pair = validate_pair(setting(db, "device_lab:" + project["id"], None))
+    else:
+        assigned = set(setting(db, "physical_devices:" + project["id"], []))
+        if (not isinstance(physical, list) or not 1 <= len(physical) <= len(ROLES)
+                or any(not isinstance(serial, str) or serial not in assigned for serial in physical)
+                or len(set(physical)) != len(physical)):
+            raise ValueError("Select one or two locally assigned physical devices")
+        pair = {role: {"avd": "", "serial": serial} for role, serial in zip(ROLES, physical)}
     steps = validate_steps(data.get("steps"), local_mirror=local_mirror)
     if any(s["action"] in {"remote_preview","continuous_video"} for s in steps) and not preview_approved(db, project["id"]):
         raise ValueError("Enable remote live frames locally first")
     if any(setting(db, "device_lab_network:" + project["id"] + ":" + role, None) for role in ROLES) and any(step["action"] not in {"boot", "online"} for step in steps):
         raise ValueError("Restore networking on the original emulator before starting another test")
     for step in steps:
+        if step["role"] not in pair:
+            raise ValueError("A test step selected a device that is missing from this run")
         if not pair[step["role"]]["avd"] and step["action"] in EMULATOR_ONLY:
             raise ValueError("Emulator management and simulated GPS/network are emulator-only")
     artifact = data.get("artifact")
     request = {"pair": pair, "steps": steps}
+    if physical is not None:
+        request["physical_devices"] = physical
     if local_mirror:
         request["local_mirror"] = True
     if any(step["action"] not in NO_ARTIFACT for step in steps):
@@ -882,8 +903,12 @@ class LabRun:
                 raise ValueError("Android did not confirm installation")
             self.verified.discard(role)
             self.require_installed(role, base)
-            return {"verified": True}
+            return {"verified": True, "package": self.package, "apk_sha256": self.request["artifact_sha256"],
+                    "device": self.pair[role]["serial"], "verified_at": time.time()}
         self.require_installed(role, base)
+        if action == "inspect_installed":
+            info, _ = inspect(self.runner, self.work, self.apk, self.project["android"])
+            return {**info, "apk_sha256": self.request["artifact_sha256"], "device": self.pair[role]["serial"]}
         if action == "remote_preview":
             if not self.pair[role]["avd"]:
                 raise ValueError("Remote preview requires a dedicated emulator")
@@ -1100,10 +1125,14 @@ class LabRun:
 
 def run_lab(runner, project, job, request, work, record, checkout=None):
     validate_steps(request["steps"], local_mirror=request.get("local_mirror", False))
-    validate_pair(request["pair"])
+    physical = request.get("physical_devices")
+    if physical is None:
+        validate_pair(request["pair"])
     with database() as db:
         now = project_row(db, project["id"])
-        if setting(db, "device_lab_enabled:" + project["id"], False) is not True or setting(db, "device_lab:" + project["id"], None) != request["pair"] or now["android"] != project["android"]:
+        match = (setting(db, "device_lab:" + project["id"], None) == request["pair"] if physical is None
+                 else set(physical) <= set(setting(db, "physical_devices:" + project["id"], [])))
+        if setting(db, "device_lab_enabled:" + project["id"], False) is not True or not match or now["android"] != project["android"]:
             raise ValueError("Device Lab approval, assignments or package configuration changed")
     if request.get("artifact") and not PACKAGE.fullmatch(project["android"]["package"]):
         raise ValueError("Configure the verified Android package first")
@@ -1112,3 +1141,49 @@ def run_lab(runner, project, job, request, work, record, checkout=None):
         import adm_video
         return adm_video.run(lab)
     return lab.run()
+
+
+def save_physical(project, serials, env):
+    if (not isinstance(serials, list) or len(serials) > 12
+            or any(not isinstance(s, str) or not DEVICE.fullmatch(s) or s.startswith("emulator-") for s in serials)
+            or len(serials) != len(set(serials))):
+        raise ValueError("Select up to twelve detected physical devices")
+    detected = {d["serial"] for d in parse_devices(probe(env, "adb", "devices", "-l"))
+                if d["state"] == "device" and not d["virtual"]}
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        project_row(db, project)
+        existing = setting(db, "physical_devices:" + project, [])
+        if not set(serials) <= (detected | set(existing)):
+            raise ValueError("Connect and authorize each newly assigned physical device")
+        if db.execute("SELECT 1 FROM jobs WHERE project=? AND kind IN ('baseline','device_lab') AND state IN ('queued','running')", (project,)).fetchone():
+            raise ValueError("Finish active device jobs before changing their assignments")
+        for row in db.execute("SELECT key,value FROM settings WHERE key LIKE 'device_lab:%' OR key LIKE 'physical_devices:%'"):
+            if row["key"].split(":", 1)[1] == project:
+                continue
+            entries = json.loads(row["value"])
+            used = entries if isinstance(entries, list) else [item["serial"] for item in entries.values()]
+            if set(used) & set(serials):
+                raise ValueError("A test device already belongs to another project")
+        put_setting(db, "physical_devices:" + project, serials)
+    return serials
+
+
+def wireless(env, action, host, port, code=None):
+    if action not in ("pair", "connect", "disconnect") or type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Choose a Wireless debugging action and a valid port")
+    try:
+        addr = ipaddress.ip_address(host)
+    except (TypeError, ValueError):
+        raise ValueError("Enter the IP address shown on the test device") from None
+    if not (addr.is_private or addr.is_link_local) or addr.is_loopback or addr.is_unspecified or addr.is_multicast:
+        raise ValueError("Use the test device's private wireless IP address")
+    endpoint = f"[{addr}]:{port}" if addr.version == 6 else f"{addr}:{port}"
+    if action == "pair" and (not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code)):
+        raise ValueError("Enter the six-digit pairing code shown on the test device")
+    result = subprocess.run([tool(env, "adb"), action, endpoint], input=(code + "\n") if action == "pair" else "",
+                            env=env, capture_output=True, text=True, timeout=15)
+    expected = {"pair": "Successfully paired", "connect": "connected to", "disconnect": "disconnected"}[action]
+    if result.returncode or not any(expected in line and not line.startswith(("failed", "error")) for line in result.stdout.splitlines()):
+        raise ValueError("ADB could not confirm the wireless debugging action. Check the address, port and device state.")
+    return {"action": action, "endpoint": endpoint}

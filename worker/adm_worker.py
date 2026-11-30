@@ -22,7 +22,6 @@ import adm_adapters as adapters
 import adm_android as android
 import adm_expo as expo
 import adm_files as files
-import adm_keychain as keychain
 import adm_preflight as preflight
 import adm_project_env
 import adm_sdk as sdk
@@ -31,7 +30,7 @@ import adm_toolchain as toolchain
 import adm_workflow as workflow
 from adm_preflight import Blocked as ConfigurationBlocked
 from adm_process import Cancelled, Failed, Runner
-from adm_store import (ACTIVE, APP_ID, ENV, ROOT, SHA, contained, database, digest_file, encode,
+from adm_store import (ACTIVE, APP_ID, ROOT, SHA, contained, database, digest_file, encode,
                        integer, project_row, put_setting, queue, save_project, setting)
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -65,15 +64,32 @@ def configured_env(extra=None):
 def project_environment(project):
     return toolchain.environment(configured_env(project["env"]), project)
 
-def secrets_for(runner, project, wanted=None):
+def secrets_for(runner, project, wanted=None, *, environment=None):
+    import adm_keys as keys
+    import adm_environment as environments
+    if wanted == {"EXPO_TOKEN"}:
+        target = project["ota"]["environment"]
+        environment = target if target else environment
     with database() as db:
-        names = [row["name"] for row in db.execute("SELECT name FROM credentials WHERE project=?", (project["id"],))]
-    names = [name for name in names if name in wanted] if wanted else [name for name in names if name not in {"EXPO_TOKEN", "GITHUB_TOKEN"}]
+        rows = keys.assigned(db, project["id"], environment or project.get("_credential_environment"))
+    dedicated = {"EXPO_TOKEN", "GITHUB_TOKEN", "ADM_STORE_PASSWORD", "ADM_KEY_PASSWORD"}
     result = {}
-    for name in names:
-        value = keychain.get(project["id"], name)
-        result[name] = value
+    for row in rows:
+        name = row["name"]
+        if name not in wanted if wanted is not None else name in dedicated:
+            continue
+        try:
+            value = keys.working_value(row)
+        except (OSError, ValueError):
+            raise preflight.Blocked("missing_credential", "Validate the assigned Keychain value for " + name + ".") from None
         runner.add_secret(value)
+        if row["kind"] in keys.FILE_KINDS:
+            path = environments.private_file(runner.id, row, value)
+            runner.credential_files.append(path)
+            value = str(path)
+        result[name] = value
+        if row["id"]:
+            runner.credential_ids.add(row["id"])
     return result
 
 def git_credentials(runner, project):
@@ -154,9 +170,9 @@ def prepare(runner, checkout, cwd, project):
         if lockfiles and all('"file:' not in path.read_text() for path in files):
             node = runner.text(cwd, ["node", "--version"], "Detect Node cache version")
             npm = runner.text(cwd, ["npm", "--version"], "Detect npm cache version")
+            import adm_keys as keys
             with database() as db:
-                credentials = [list(row) for row in db.execute(
-                    "SELECT name,updated FROM credentials WHERE project=? ORDER BY name", (project["id"],))]
+                credentials = [(row["id"], row["slot"], row["updated"]) for row in keys.assigned(db, project["id"])]
             values = [node, npm, encode(credentials), encode(project["env"]), project["directory"],
                       *[str(path.relative_to(checkout)) + ":" + digest_file(path) for path in files]]
             key = hashlib.sha256("\0".join(values).encode()).hexdigest()
@@ -316,6 +332,9 @@ def build(runner, checkout, cwd, project, job, kind, work, *, validate_only=Fals
     runner.run(output_dir, command, "Compile local " + ("Android " + kind.upper() if is_android else "artifact"))
     runner.env = previous
     clean_tracked(runner, checkout, job["sha"])
+    import adm_recovery
+    staged = {path: adm_recovery.stage(job, project, path, work) for path in paths
+              if not validate_only and path.suffix == ".apk" and path.is_file() and path.resolve() == path}
     artifacts = []
     for path in paths:
         runner.check()
@@ -324,8 +343,9 @@ def build(runner, checkout, cwd, project, job, kind, work, *, validate_only=Fals
         if path.suffix.lower() in (".jks", ".keystore", ".p12", ".pem", ".key") or path.name.startswith(".env"):
             raise ValueError("Credential files cannot be collected as artifacts")
         artifact_kind = path.suffix.lstrip(".") if path.suffix in (".apk", ".aab") else "file"
+        source = staged.get(path, path)
         if artifact_kind in ("apk", "aab"):
-            info, _ = android.inspect(runner, cwd, path, project["android"])
+            info, _ = android.inspect(runner, cwd, source, project["android"])
         else:
             info = {}
         dest = work / (str(len(artifacts) + 1) + "-" + path.name)
@@ -333,7 +353,7 @@ def build(runner, checkout, cwd, project, job, kind, work, *, validate_only=Fals
             dest = dest.with_suffix(".zip")
             archive_tree(path, dest)
         else:
-            shutil.copyfile(path, dest)
+            shutil.copyfile(source, dest)
         artifacts.append((dest, artifact_kind, info))
     installable = next((path for path, output_kind, _ in artifacts if output_kind == "apk"), None)
     if is_android and not any(output_kind == kind for _, output_kind, _ in artifacts):
@@ -360,6 +380,8 @@ def build(runner, checkout, cwd, project, job, kind, work, *, validate_only=Fals
             record_artifact(db, job, path, kind, info)
         detail = f"Local build and configured validation passed. {len(artifacts)} artifact(s) verified."
         db.execute("UPDATE jobs SET state='success',detail=?,finished=? WHERE id=?", (detail, time.time(), job["id"]))
+    if staged:
+        shutil.rmtree(work / "compiled", ignore_errors=True)
     return detail
 
 def test_reports(runner, checkout, project, job, apk):
@@ -376,12 +398,14 @@ def test_reports(runner, checkout, project, job, apk):
 def baseline(runner, project, job, request, work):
     expo.require_config(project)
     serial = request["serial"]
-    if not re.fullmatch(r"[\w.:-]{1,128}", serial, re.ASCII):
+    if not re.fullmatch(r"[\w.:\[\]-]{1,128}", serial, re.ASCII):
         raise ValueError("Enter the serial of the device running the baseline APK")
     adb = [android.tool(runner.env, "adb"), "-s", serial]
     package = project["android"]["package"]
     if not package:
         raise ValueError("Configure the installed Android package identifier")
+    if runner.text(work, [*adb, "get-state"], "Verify baseline device authorization") != "device":
+        raise ValueError("Selected baseline device is offline or unauthorized")
     result = runner.text(work, [*adb, "shell", "pm", "path", package], "Find the package installed on the selected device")
     paths = [line[8:] for line in result.splitlines() if line.startswith("package:") and
              (line.endswith("/base.apk") or len(result.splitlines()) == 1)]
@@ -436,6 +460,7 @@ def recorder(job):
 
 
 def execute(job, runner, project, request):
+    runner.check()
     kind = job["kind"]
     work = ROOT / "artifacts" / str(job["id"])
     if work.exists():
@@ -444,6 +469,9 @@ def execute(job, runner, project, request):
     if kind == "export_artifacts":
         import adm_artifacts
         return adm_artifacts.export(runner, project["id"], job["id"], request, work, recorder(job))
+    if kind == "recover_apk":
+        import adm_recovery
+        return adm_recovery.run(runner, project, job, request, work, clean_tracked, version_guard, record_artifact)
     if kind == "install_project_node":
         return toolchain.run(runner, work, job, request)
     if kind in sdk.SDK_JOB_KINDS:
@@ -495,7 +523,8 @@ def execute(job, runner, project, request):
                 return "Commit already processed"
     cwd = command_dir(checkout, project)
     toolchain.require_selected(runner, cwd, project)
-    runner.env.update(secrets_for(runner, project))
+    target = project["ota"]["environment"] if kind in ("classify_ota", "publish", "rollback") else None
+    runner.env.update(secrets_for(runner, project, environment=target))
     runner.env.update(preflight.file_environment(runner, project))
     if project["adapter"] == "expo" and project["ota"]["profile"]:
         runner.env.setdefault("EAS_BUILD_PROFILE", project["ota"]["profile"])
@@ -515,14 +544,37 @@ def execute(job, runner, project, request):
         if release is None:
             raise ValueError("Uncertain Expo release not found")
         return expo.reconcile(runner, cwd, project, release, secrets_for(runner, project, {"EXPO_TOKEN"}), request.get("group"))
+    import adm_environment
+    required = adm_environment.required(project, checkout)
+    if required != set(project.get("required_env", ())):
+        project = {**project, "required_env": sorted(required)}
+    if kind == "classify_ota":
+        preflight.requirements(runner, cwd, project)
+        prepare(runner, checkout, cwd, project)
+        expected = expo.compatible(runner, cwd, project)
+        clean_tracked(runner, checkout, sha)
+        receipt = {"source_sha": sha, "classification": "ota_compatible" if expected else "native_rebuild_required",
+                   "candidate": expected}
+        with database() as db:
+            put_setting(db, "ota_classification:" + str(job["id"]), receipt)
+        return receipt["classification"].replace("_", " ")
     native = kind in ("build", "auto", "publish", "rollback") or (kind in ("tests", "preflight") and bool(project["android"]["maestro"]))
-    preflight.requirements(runner, cwd, project, native=native or kind == "preflight")
+    with database() as db:
+        import adm_keys
+        signing_registered = any(row["name"] == "ADM_STORE_PASSWORD" for row in
+                                 adm_keys.assigned(db, project["id"], project.get("_credential_environment")))
+    preflight.requirements(runner, cwd, project, native=native or kind == "preflight", signing_registered=signing_registered)
     prepare(runner, checkout, cwd, project)
     if native or kind == "preflight":
         expo_config_preflight(runner, cwd, project)
     if kind == "preflight":
         if project["adapter"] in adapters.ANDROID:
-            android.check_keystore(runner, project["android"], cwd)
+            base = runner.env
+            try:
+                runner.env = {**base, **secrets_for(runner, project, {"ADM_STORE_PASSWORD", "ADM_KEY_PASSWORD"})}
+                android.check_keystore(runner, project["android"], cwd)
+            finally:
+                runner.env = base
         return "Project environment and available toolchain passed preflight"
     run_tests(runner, checkout, cwd, project, sha)
     if kind == "tests":
@@ -559,6 +611,7 @@ def execute(job, runner, project, request):
 def process(job, lock_fd):
     project = json.loads(job["snapshot"])
     request = json.loads(job["request"])
+    project["_credential_environment"] = request.get("credential_environment")
     runner = Runner(job, lock_fd, project_environment(project))
     runner.stop = lambda: STOP
     sleeper = None
@@ -580,9 +633,17 @@ def process(job, lock_fd):
             detail = f"{type(error).__name__}. Check local toolchain, config and file permissions."
         runner.log(detail)
     finally:
+        if runner.credential_files:
+            shutil.rmtree(runner.credential_files[0].parent, ignore_errors=True)
         if sleeper:
             sleeper.terminate()
             sleeper.wait()
+    if state == "success" and runner.credential_ids:
+        import adm_keys
+        try:
+            adm_keys.used(project["id"], runner.credential_ids)
+        except sqlite3.Error:
+            runner.log("Credential usage receipt could not be recorded")
     now = time.time()
     with database() as db:
         current = db.execute("SELECT state,sha,cancel FROM jobs WHERE id=?", (job["id"],)).fetchone()
@@ -643,6 +704,9 @@ def claim(once=False):
             return {**dict(job), "attempt": job["attempt"] + 1}
 
 def recover():
+    private_inputs = ROOT / "private-process-inputs"
+    if private_inputs.is_dir() and private_inputs.resolve() == private_inputs:
+        shutil.rmtree(private_inputs)
     with database() as db:
         db.execute("UPDATE releases SET state='uncertain' WHERE state='submitting'")
         db.execute("UPDATE jobs SET state='uncertain',detail='Worker interrupted during Expo publication. Reconcile the receipt.',finished=? WHERE state='publishing'",
@@ -921,6 +985,66 @@ def ui_screenshot_path(project, ticket):
 
 
 def call(action, data):
+    def queue_requested(db, project, kind, request=None):
+        request = dict(request or {})
+        if data.get("_actor"):
+            import adm_permissions
+            operation = adm_permissions.JOB_OPERATIONS[kind]
+            if kind == "device_lab":
+                if request.get("physical_devices"):
+                    operation = "run_assigned_device"
+                elif any(step["action"] == "gallery_remove" for step in request["steps"]):
+                    operation = "remove_test_media"
+            request["_authorization"] = adm_permissions.authorize_job(db, project["id"], data["_actor"], operation)
+        return queue(db, project, kind, request)
+
+    if action == "credential":
+        import adm_keys
+        return adm_keys.legacy_write(data["project"], data["name"], data.get("value"))
+    if action in ("key_manager_list", "key_manager_change"):
+        import adm_keys
+        if action == "key_manager_list":
+            return adm_keys.listing(data.get("project"), data.get("id"))
+        return adm_keys.mutate(data["operation"], data)
+    if action in ("project_access", "save_project_access"):
+        import adm_permissions
+        if action == "project_access":
+            return adm_permissions.development_status(data["project"])
+        return adm_permissions.set_development(data["project"], data["profile"], data["revision"], data.get("confirmed"))
+    if action == "interactive_shell":
+        import adm_shell
+        return adm_shell.request(data["operation"], data)
+    if action in ("development_approvals", "development_approval_decide"):
+        import adm_release_approval
+        if action == "development_approvals":
+            return adm_release_approval.status(data["project"], data.get("id"))
+        number = adm_release_approval.decide(data["project"], data["id"], data.get("approved"))
+        if number:
+            ensure_worker()
+        return number
+    if action == "artifact_recovery":
+        import adm_recovery
+        return adm_recovery.inventory(data["project"])
+    if action == "ota_classification":
+        with database() as db:
+            if not db.execute("SELECT 1 FROM jobs WHERE id=? AND project=? AND kind='classify_ota'", (data["id"], data["project"])).fetchone():
+                raise ValueError("OTA classification job not found in this project")
+            return setting(db, "ota_classification:" + str(data["id"]))
+    if action.startswith("environment_"):
+        import adm_environment as environments
+        with database() as db:
+            current = project_row(db, data["project"])
+        if action == "environment_import":
+            return environments.import_dotenv(current["id"], data["text"], data["filename"], data["environment"])
+        if action == "environment_export":
+            return environments.export_local(current["id"], data["environment"])
+        if action == "environment_configure":
+            return environments.configure(current["id"], data["operation"], data)
+        if action == "environment_validate":
+            base = project_environment(current)
+            detail = environments.inspect(current, base, adm_project_env.status(current["id"], base))
+            return environments.validate(current, detail)
+        raise ValueError("Unknown environment operation")
     if action == "browser_clear_provider_profile":
         import adm_browser as browser
         return browser.clear_profile(data["project"],data["provider"],data.get("approved"))
@@ -1032,7 +1156,9 @@ def call(action, data):
     if action == "project_environment":
         with database() as db:
             project = project_row(db, data["project"])
-        return adm_project_env.status(project["id"], project_environment(project))
+        import adm_environment
+        base = project_environment(project)
+        return adm_environment.inspect(project, base, adm_project_env.status(project["id"], base))
     if action == "update_project_environment":
         return adm_project_env.update(data["project"], data["expected_revision"], data.get("changes"),
                                       data.get("restore"), data.get("approved"))
@@ -1085,6 +1211,14 @@ def call(action, data):
             number=queue(db,project,"device_lab",request)
         ensure_worker()
         return number
+    if action in ("device_lab_physical", "device_lab_wireless"):
+        import adm_device_lab as lab
+        with database() as db:
+            project = project_row(db, data["project"])
+        env = project_environment(project)
+        if action == "device_lab_physical":
+            return lab.save_physical(project["id"], data["serials"], env)
+        return lab.wireless(env, data["operation"], data["host"], data["port"], data.get("code"))
     if action in ("device_lab_inventory", "device_lab_save_pair", "device_lab_enable", "device_lab_result", "device_lab_screen", "device_lab_identity", "device_lab_signing"):
         import adm_device_lab as lab
         with database() as db:
@@ -1229,20 +1363,6 @@ def call(action, data):
                 if key in data:
                     put_setting(db, key, data[key] is True)
             return True
-        if action == "credential":
-            project = project_row(db, data["project"])
-            name, value = data["name"], data.get("value")
-            if (not ENV.fullmatch(name) or name.startswith(("LD_", "DYLD_", "GIT_CONFIG_"))
-                    or (name.startswith("ADM_") and name not in keychain.MANAGED)
-                    or name in {"PATH", "NODE_OPTIONS", "PYTHONPATH", "PYTHONHOME", "GIT_DIR", "GIT_WORK_TREE", "GIT_SSH_COMMAND"}
-                    or (value is not None and (not 1 <= len(value) <= 32768 or "\0" in value))):
-                raise ValueError("Invalid credential environment variable or length")
-            keychain.change(project["id"], name, value)
-            if value is None:
-                db.execute("DELETE FROM credentials WHERE project=? AND name=?", (project["id"], name))
-            else:
-                db.execute("INSERT OR REPLACE INTO credentials VALUES(?,?,?)", (project["id"], name, time.time()))
-            return True
         if action == "cancel":
             changed = db.execute("""UPDATE jobs SET cancel=1,state=CASE WHEN state='queued' THEN 'cancelled' ELSE state END,
                                     finished=CASE WHEN state='queued' THEN ? ELSE finished END
@@ -1261,7 +1381,7 @@ def call(action, data):
             return old["id"]
         if action == "queue_project_checks":
             project = project_row(db, data["project"])
-            receipt = workflow.enqueue(db, project, data["sha"], data["steps"], data.get("format", "apk"))
+            receipt = workflow.enqueue(db, project, data["sha"], data["steps"], data.get("format", "apk"), queue_requested)
             db.commit()
             ensure_worker()
             return receipt
@@ -1269,10 +1389,22 @@ def call(action, data):
             raise ValueError("Unknown ADM operation")
         project = project_row(db, data["project"])
         kind = data["kind"]
+        if kind == "recover_apk":
+            import adm_recovery
+            old = adm_recovery.source(db, project, data["source_job"])
+            if not adm_recovery.candidates(db, project, old):
+                raise ValueError("No recoverable compiled output was found")
+            if db.execute("SELECT 1 FROM jobs WHERE project=? AND kind='recover_apk' AND state IN ('queued','running','success') AND json_extract(request,'$.source_job')=?",
+                          (project["id"], old["id"])).fetchone():
+                raise ValueError("This APK recovery is already queued or completed")
+            number = queue_requested(db, project, kind, {"sha": old["sha"], "source_job": old["id"]})
+            db.commit()
+            ensure_worker()
+            return number
         if kind == "terminal":
             if not files.status(project["id"])["ready"]:
                 raise ValueError("Prepare the project's development checkout first")
-            number = queue(db, project, kind, terminal.request(project, data))
+            number = queue_requested(db, project, kind, terminal.request(project, data))
             db.commit()
             ensure_worker()
             return number
@@ -1282,7 +1414,7 @@ def call(action, data):
             if db.execute(f"SELECT 1 FROM jobs WHERE project=? AND kind=? AND state IN {ACTIVE}",
                           (project["id"], kind)).fetchone():
                 raise ValueError("An Android SDK job is already queued or running")
-            number = queue(db, project, kind, sdk.request(db, project, project_environment(project), data))
+            number = queue_requested(db, project, kind, sdk.request(db, project, project_environment(project), data))
             db.commit()
             ensure_worker()
             return number
@@ -1292,13 +1424,13 @@ def call(action, data):
             if db.execute("SELECT 1 FROM jobs WHERE project=? AND kind=? AND state IN " + str(ACTIVE),
                           (project["id"], kind)).fetchone():
                 raise ValueError("A Node installation is already queued or running")
-            number = queue(db, project, kind, toolchain.request(db, project["id"], data))
+            number = queue_requested(db, project, kind, toolchain.request(db, project["id"], data))
             db.commit()
             ensure_worker()
             return number
         if kind == "export_artifacts":
             import adm_artifacts
-            number = queue(db, project, kind, adm_artifacts.request(db, project["id"], data.get("ids")))
+            number = queue_requested(db, project, kind, adm_artifacts.request(db, project["id"], data.get("ids")))
             db.commit()
             ensure_worker()
             return number
@@ -1311,29 +1443,40 @@ def call(action, data):
                 (project["id"], kind),
             ).fetchone():
                 raise ValueError("Keep the existing device pair or wait for provisioning to finish")
-            number = queue(db, project, kind, adm_avd.request(configured_env(project["env"]), data))
+            number = queue_requested(db, project, kind, adm_avd.request(configured_env(project["env"]), data))
             db.commit()
             ensure_worker()
             return number
         if kind in ("browser_install", "browser_lab"):
             import adm_browser as browser
-            number = queue(db, project, kind, browser.prepare(db, project, data))
+            number = queue_requested(db, project, kind, browser.prepare(db, project, data))
             db.commit()
             ensure_worker()
             return number
         if kind == "device_lab":
             import adm_device_lab as lab
             request = lab.prepare_request(db, project, data)
-            number = queue(db, project, kind, request)
+            number = queue_requested(db, project, kind, request)
             db.commit()
             ensure_worker()
             return number
         if kind not in ("fetch", "build", "tests", "preflight", "baseline", "publish", "reconcile", "rollback", "rollout",
-                        "distribute", "prepare_workspace"):
+                        "distribute", "prepare_workspace", "classify_ota"):
             raise ValueError("Unknown job type")
+        if kind == "classify_ota" and not data.get("sha"):
+            raise ValueError("Select a pinned source commit for OTA classification")
         if kind in ("publish", "rollback", "rollout", "distribute") and data.get("approved") is not True:
             raise ValueError("Explicit release approval is required")
         request = {key: data[key] for key in ("sha", "release", "group", "serial", "artifact", "tag", "format", "percent") if key in data}
+        if kind == "baseline":
+            request.setdefault("serial", project["android"]["serial"])
+            if not request["serial"]:
+                raise ValueError("Select the baseline device serial")
+            if request["serial"] != project["android"]["serial"]:
+                pair = setting(db, "device_lab:" + project["id"], {}) or {}
+                choices = set(setting(db, "physical_devices:" + project["id"], [])) | {item["serial"] for item in pair.values()}
+                if request["serial"] not in choices:
+                    raise ValueError("Assign the baseline device to this project in local Device Lab")
         if kind in ("publish", "rollback") and (not request.get("sha") or data.get("channel") != project["ota"]["channel"]):
             raise ValueError("Approve the exact commit and current Expo channel")
         if kind == "rollout":
@@ -1347,7 +1490,7 @@ def call(action, data):
         if kind == "build" and project["adapter"] not in adapters.ANDROID:
             request.pop("format", None)
         try:
-            number = queue(db, project, kind, request)
+            number = queue_requested(db, project, kind, request)
         except sqlite3.IntegrityError:
             raise ValueError("A matching job is already queued")
     ensure_worker()

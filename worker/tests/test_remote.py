@@ -69,7 +69,7 @@ class RemoteTests(unittest.TestCase):
         key=pathlib.Path(self.tmp.name)/"key.jks"
         key.touch()
         p={"id":self.project,"android":{"package":"com.example.test","sha1":"a"*40,"sha256":"b"*64,"keystore":str(key),"alias":"release"}}
-        with mock.patch.object(lab,"tool",return_value="/keytool"), mock.patch.object(lab.keychain,"get",return_value="private-test-password"), mock.patch.object(lab.subprocess,"run") as run:
+        with mock.patch.object(lab,"tool",return_value="/keytool"), mock.patch.object(lab.keychain,"resolve",return_value="private-test-password"), mock.patch.object(lab.subprocess,"run") as run:
             run.return_value=subprocess.CompletedProcess([],1,"secret text","Keystore was tampered with, or password was incorrect")
             result=lab.signing_preflight(p,{})
             self.assertEqual(result["code"],"store_password_rejected")

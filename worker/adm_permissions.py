@@ -11,7 +11,7 @@ import time
 
 from adm_store import ROOT, database, project_row, put_setting, setting
 
-PROTOCOL = 5
+PROTOCOL = 6
 ROUTINE = frozenset({
     "fetch_repository", "run_tests", "start_build", "cancel_build", "retry_build", "run_preflight",
     "verify_project_signing", "run_device_lab", "provision_emulators", "control_adm_ui", "export_artifacts", "refresh_android_sdk",
@@ -51,6 +51,8 @@ def operation_diagnostics(operations, known=None):
         "new_routine": sorted(new & ROUTINE),
         "new_approval": sorted(new & APPROVAL),
         "unsupported": sorted(set(operations) - OPERATIONS),
+        "missing_development": sorted((FULL - (ROUTINE | APPROVAL)) - granted),
+        "new_development": sorted(new - (ROUTINE | APPROVAL)),
     }
 
 
@@ -202,6 +204,7 @@ def status(name):
             "new_routine": sorted(ROUTINE - set(known)),
             "new_approval": sorted(APPROVAL - set(known)),
             "project_diagnostics": {p: operation_diagnostics(ops, known) for p, ops in effective.items()},
+            "development_profiles": {p: development_status(p) for p in effective},
             "service_running": service_running(), "last_mcp_response": recent,
             "verified_since_restart": bool(recent and recent["at"] >= updated and recent["protocol"] == PROTOCOL and updated)}
 
@@ -232,3 +235,112 @@ def attach(name):
         with database() as db:
             put_setting(db, "mcp_restarted:" + name, started)
     return status(name)
+
+
+PROFILES = ("read_only", "standard_development", "full_development")
+READ = frozenset({"read_project_files", "read_project_keys", "read_regression_guard", "read_cloud_context", "read_browser_lab"})
+STANDARD = READ | frozenset({
+    "fetch_repository", "run_tests", "start_build", "cancel_build", "retry_build", "run_preflight",
+    "prepare_project_workspace", "read_project_files", "write_project_file", "read_regression_guard",
+    "read_project_keys", "read_cloud_context", "read_browser_lab", "classify_ota",
+})
+FULL = STANDARD | ROUTINE | frozenset({
+    "interactive_terminal", "install_project_node", "install_android_sdk", "update_project_environment",
+    "start_project_terminal", "install_browser_runtime", "run_browser_lab", "capture_ota_baseline",
+    "recover_artifact", "read_project_keys", "validate_project_keys", "classify_ota", "run_assigned_device",
+})
+CONSEQUENTIAL = frozenset({"publish_ota", "rollback_release", "rollout_release", "distribute_artifact",
+                          "reconcile_release", "update_project_release_config", "remove_test_media"})
+OPERATIONS |= FULL
+
+
+def development(db, project):
+    return setting(db, "development_access:" + project, {"profile": None, "revision": 0})
+
+
+def effective(db, project, legacy):
+    profile = development(db, project)["profile"]
+    if profile is None:
+        return set(legacy) & OPERATIONS
+    if profile == "read_only":
+        return set(READ)
+    if profile == "standard_development":
+        return set(STANDARD)
+    return set(FULL) | (set(legacy) & (OPERATIONS - FULL))
+
+
+def development_status(project):
+    with database() as db:
+        project_row(db, project)
+        record = development(db, project)
+        available = effective(db, project, [])
+    return {**record, "profiles": list(PROFILES), "automatic": sorted(available),
+            "requires_separate_grant": sorted(OPERATIONS - available),
+            "consequential": sorted(CONSEQUENTIAL),
+            "interactive_platform": sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK)}
+
+
+def set_development(project, profile, expected, confirmed):
+    if (profile is not None and profile not in PROFILES) or confirmed is not True or type(expected) is not int:
+        raise ValueError("Review and confirm the project access profile locally")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        project_row(db, project)
+        current = development(db, project)
+        if current["revision"] != expected:
+            raise ValueError("Project authorization changed. Reload it before saving.")
+        put_setting(db, "development_access:" + project, {"profile": profile, "revision": expected + 1})
+        db.execute("UPDATE development_approvals SET state='revoked' WHERE project=? AND state='pending'", (project,))
+    return development_status(project)
+
+
+def terminal_identity(db, project, source, profile=None, legacy=()):
+    project_row(db, project)
+    record = development(db, project)
+    if record["profile"] != "full_development":
+        raise ValueError("Enable Full Development Access locally for this project")
+    if source == "mcp":
+        if profile:
+            scoped = setting(db, key(profile), {}).get("projects", {})
+            if project not in scoped or "interactive_terminal" not in effective(db, project, scoped[project]):
+                raise ValueError("The local tunnel no longer scopes this project")
+        elif project not in legacy:
+            raise ValueError("The local MCP command does not scope this project")
+    return record["revision"]
+
+
+def mcp_grants(db, project, actor):
+    project_row(db, project)
+    profile = actor.get("profile")
+    if profile:
+        scopes = setting(db, key(profile), {}).get("projects", {})
+        if project in scopes:
+            return effective(db, project, scopes[project])
+    elif project in actor.get("legacy", ()):
+        return effective(db, project, actor.get("allowed", ()))
+    raise ValueError("This connection no longer has access to the project")
+
+
+def authorize_job(db, project, actor, operation):
+    if operation not in mcp_grants(db, project, actor):
+        raise ValueError("Project authorization for this operation is missing or revoked")
+    return {"actor": actor, "operation": operation, "revision": development(db, project)["revision"]}
+
+
+def check_job(db, project, authorization):
+    current = authorize_job(db, project, authorization["actor"], authorization["operation"])
+    if current["revision"] != authorization["revision"]:
+        raise ValueError("Project authorization changed after the job was queued")
+
+
+JOB_OPERATIONS = {
+    "fetch": "fetch_repository", "build": "start_build", "tests": "run_tests", "preflight": "run_preflight",
+    "prepare_workspace": "prepare_project_workspace", "terminal": "start_project_terminal",
+    "install_project_node": "install_project_node", "refresh_android_sdk": "refresh_android_sdk",
+    "install_android_sdk": "install_android_sdk", "export_artifacts": "export_artifacts",
+    "provision_emulators": "provision_emulators", "device_lab": "run_device_lab",
+    "browser_install": "install_browser_runtime", "browser_lab": "run_browser_lab",
+    "baseline": "capture_ota_baseline", "publish": "publish_ota", "rollback": "rollback_release",
+    "rollout": "rollout_release", "reconcile": "reconcile_release", "distribute": "distribute_artifact",
+    "classify_ota": "classify_ota", "recover_apk": "recover_artifact",
+}

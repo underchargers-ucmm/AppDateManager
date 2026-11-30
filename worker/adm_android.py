@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from adm_store import contained, digest_file
+from adm_process import Failed
 
 ATTR = "{http://schemas.android.com/apk/res/android}"
 SDK = pathlib.Path.home() / "Library/Android/sdk"
@@ -216,22 +217,27 @@ def binary_apk_manifest(path):
     return root
 
 def read_manifest(runner, cwd, path, command):
-    output = runner.text(cwd, command, "Read Android package identity", quiet=True)
     try:
-        return ET.fromstring(output)
-    except ET.ParseError as error:
+        if command is None:
+            raise Failed("Android manifest tool unavailable")
+        return ET.fromstring(runner.text(cwd, command, "Read Android package identity", quiet=True))
+    except (ET.ParseError, Failed) as error:
         if path.suffix != ".apk":
-            raise ValueError(f"Invalid AAB manifest XML at {error.position}") from error
+            raise ValueError(f"Invalid AAB manifest XML ({getattr(error, 'position', 'tool failed')})") from error
         try:
             return binary_apk_manifest(path)
         except (ValueError, OSError, UnicodeError, struct.error, zipfile.BadZipFile) as fallback:
-            raise ValueError(f"APK manifest XML failed at {error.position}; compiled manifest validation failed: {fallback}") from fallback
+            raise ValueError(f"APK manifest XML failed ({getattr(error, 'position', 'tool failed')}); compiled manifest validation failed: {fallback}") from fallback
 
 def inspect(runner, cwd, path, config):
     if path.suffix == ".apk":
         signer = [tool(runner.env, "apksigner"), "verify", "--print-certs", str(path)]
         values = apk_certificates(runner.text(cwd, signer, "Verify APK signature", quiet=True))
-        manifest = [tool(runner.env, "apkanalyzer"), "manifest", "print", str(path)]
+        try:
+            manifest_tool = tool(runner.env, "apkanalyzer")
+        except ValueError:
+            manifest_tool = None
+        manifest = [manifest_tool, "manifest", "print", str(path)] if manifest_tool else None
     elif path.suffix == ".aab":
         bundletool = config["bundletool"]
         if not bundletool or not pathlib.Path(bundletool).is_file():

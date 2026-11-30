@@ -77,10 +77,16 @@ def terminate(value):
 class Runner:
     def __init__(self, job, lock_fd, env):
         self.id = job["id"]
+        self.project = job.get("project")
+        request = json.loads(job.get("request", "{}"))
+        self.authorization = request.get("_authorization")
+        self.release_approval = request if request.get("local_approval") else None
         self.lock_fd = lock_fd
         self.env = env
         self.deadline = time.monotonic() + json.loads(job["snapshot"])["timeout"]
         self.secrets = set()
+        self.credential_ids = set()
+        self.credential_files = []
         self.stop = lambda: False
 
     def add_secret(self, value):
@@ -106,6 +112,15 @@ class Runner:
         with database() as db:
             if db.execute("SELECT cancel FROM jobs WHERE id=?", (self.id,)).fetchone()["cancel"]:
                 raise Cancelled("Cancelled")
+            try:
+                if self.authorization:
+                    from adm_permissions import check_job
+                    check_job(db, self.project, self.authorization)
+                if self.release_approval:
+                    from adm_release_approval import require_current
+                    require_current(db, {"id": self.id, "project": self.project}, self.release_approval)
+            except ValueError as error:
+                raise Cancelled(str(error)) from None
         if time.monotonic() >= self.deadline:
             raise Failed("Job timed out")
 

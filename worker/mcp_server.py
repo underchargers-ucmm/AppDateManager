@@ -9,7 +9,7 @@ import time
 from mcp.server.fastmcp import FastMCP, Image
 
 from adm_store import ACTIVE, database, integer, project_row, setting
-from adm_worker import bundle_version, call, configured_env, project_environment, worker_active
+from adm_worker import bundle_version, call as worker_call, configured_env, project_environment, worker_active
 import adm_android
 import adm_remote
 import adm_permissions as permissions
@@ -23,10 +23,31 @@ PROFILE = None
 
 
 def access():
-    if PROFILE:
-        policy = permissions.grants(PROFILE)
-        return {project: set(ops) & WRITES for project, ops in policy.get("projects", {}).items()}
-    return {project: ALLOWED for project in PROJECTS}
+    policy = permissions.grants(PROFILE).get("projects", {}) if PROFILE else {project: ALLOWED for project in PROJECTS}
+    with database() as db:
+        return {project: permissions.effective(db, project, ops) for project, ops in policy.items()}
+
+
+def caller():
+    return {"source": "mcp", "profile": PROFILE, "legacy": sorted(PROJECTS), "allowed": sorted(ALLOWED)}
+
+
+def call(action, data):
+    if action in ("queue", "queue_project_checks"):
+        data = {**data, "_actor": caller()}
+    return worker_call(action, data)
+
+
+def routine_approval(project, approved):
+    with database() as db:
+        persistent = permissions.development(db, project)["profile"] in ("standard_development", "full_development")
+    return approved or persistent
+
+
+def require_release_route(project):
+    with database() as db:
+        if permissions.development(db, project)["profile"] is not None:
+            raise ValueError("Request the exact release through request_project_release for local approval")
 
 
 START_VERSION = bundle_version()
@@ -193,12 +214,14 @@ def get_release_history(project: str) -> list[dict]:
 @mcp.tool()
 def publish_ota(project: str, sha: str, channel: str, approved: bool = False) -> int:
     """Queue Android OTA for an explicitly approved commit and channel."""
+    require_release_route(project)
     grant("publish_ota", project)
     return call("queue", {"project": project, "kind": "publish", "sha": sha, "channel": channel, "approved": approved})
 
 @mcp.tool()
 def rollback_release(project: str, release: int, sha: str, channel: str, approved: bool = False) -> int:
     """Queue republishing a previously verified Android group for the approved target."""
+    require_release_route(project)
     grant("rollback_release", project)
     return call("queue", {"project": project, "kind": "rollback", "sha": sha, "channel": channel,
                           "release": release, "approved": approved})
@@ -222,6 +245,8 @@ def get_adm_capabilities() -> dict:
             "granted_projects": sorted(current_access),
             "project_grants": {project: sorted(ops) for project, ops in current_access.items()},
             "available_operations": sorted(WRITES),
+            "local_release_approval": sorted(permissions.CONSEQUENTIAL),
+            "development_profiles": {p: permissions.development_status(p) for p in current_access},
             "routine_operations": sorted(permissions.ROUTINE),
             "approval_operations": sorted(permissions.APPROVAL),
             "permission_diagnostics": {project: permissions.operation_diagnostics(ops)
@@ -230,7 +255,7 @@ def get_adm_capabilities() -> dict:
                              "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
                              "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",
                              "project_toolchain", "android_sdk_packages", "project_environment", "development_files",
-                             "terminal_recipes", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames", "continuous_device_video", "retained_oauth_sessions"]}
+                             "terminal_recipes", "interactive_pty", "key_manager", "artifact_recovery", "physical_devices", "ota_classification", "local_release_approval", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames", "continuous_device_video", "retained_oauth_sessions"]}
 
 
 @mcp.tool()
@@ -244,6 +269,7 @@ def get_project_toolchain(project: str) -> dict:
 def install_project_node(project: str, version: str, expected_revision: str, approved: bool = False) -> int:
     """Install and select an exact catalogued Node release for a single project."""
     grant("install_project_node", project)
+    approved = routine_approval(project, approved)
     return call("queue", {"project": project, "kind": "install_project_node", "version": version,
                           "expected_revision": expected_revision, "approved": approved})
 
@@ -266,6 +292,7 @@ def refresh_android_sdk(project: str) -> int:
 def install_android_sdk(project: str, packages: list[str], expected_revision: str, approved: bool = False) -> int:
     """Install one to eight catalogued SDK packages after separate local grant and approval."""
     grant("install_android_sdk", project)
+    approved = routine_approval(project, approved)
     return call("queue", {"project": project, "kind": "install_android_sdk", "packages": packages,
                           "expected_revision": expected_revision, "approved": approved})
 
@@ -282,6 +309,7 @@ def update_project_environment(project: str, expected_revision: str, changes: di
                                restore: bool = False, approved: bool = False) -> dict:
     """Apply approved public choices, or restore the immediately preceding environment edit."""
     grant("update_project_environment", project)
+    approved = routine_approval(project, approved)
     return call("update_project_environment", {"project": project, "expected_revision": expected_revision,
                                                 "changes": changes, "restore": restore, "approved": approved})
 
@@ -326,6 +354,7 @@ def write_project_file(project: str, path: str, content: str, expected_sha256: s
                        approved: bool = False, lease_id: str | None = None, fence: int | None = None) -> dict:
     """Create or replace an approved text file with its current SHA-256; coordinated workspaces require the exact active lease UUID and fence."""
     grant("write_project_file", project)
+    approved = routine_approval(project, approved)
     return call("workspace_write", {"project": project, "path": path, "content": content,
                                     "expected_sha256": expected_sha256, "approved": approved,"lease_id":lease_id,"fence":fence})
 
@@ -341,6 +370,7 @@ def get_browser_lab(project: str) -> dict:
 def install_browser_runtime(project: str, approved: bool = False) -> int:
     """Install dedicated pinned Playwright and Chromium after local test-origin setup."""
     grant("install_browser_runtime", project)
+    approved = routine_approval(project, approved)
     return call("queue", {"project": project, "kind": "browser_install", "approved": approved})
 
 
@@ -348,6 +378,7 @@ def install_browser_runtime(project: str, approved: bool = False) -> int:
 def run_browser_lab(project: str, steps: list[dict], approved: bool = False) -> int:
     """Run a fresh isolated Chromium scenario on the locally approved test origin only."""
     grant("run_browser_lab", project)
+    approved = routine_approval(project, approved)
     return call("queue", {"project": project, "kind": "browser_lab", "steps": steps, "approved": approved})
 
 
@@ -454,6 +485,7 @@ def get_project_terminals(project: str) -> dict:
 def start_project_terminal(project: str, recipe: str, approved: bool = False) -> int:
     """Run the named, locally configured recipe in a supervised project PTY."""
     grant("start_project_terminal", project)
+    approved = routine_approval(project, approved)
     return call("queue", {"project": project, "kind": "terminal", "recipe": recipe, "approved": approved})
 
 
@@ -468,6 +500,7 @@ def read_project_terminal(project: str, job: int, after: int = 0, limit: int = 1
 def send_project_terminal_input(project: str, job: int, answer: str) -> bool:
     """Send a locally permitted Enter, Yes or No answer to the project's active session."""
     grant("start_project_terminal", project)
+    approved = routine_approval(project, approved)
     return call("terminal_input", {"project": project, "job": job, "answer": answer})
 
 
@@ -518,8 +551,8 @@ def get_device_lab(project: str) -> dict:
     scoped(project)
     result = call("device_lab_inventory", {"project": project})
     pair = result.get("pair") or {}
-    assigned = {row["serial"] for row in pair.values()}
-    return {"pair": pair, "devices": [row for row in result["devices"] if row["serial"] in assigned],
+    assigned = {row["serial"] for row in pair.values()} | set(result["physical_devices"])
+    return {"pair": pair, "physical_devices": result["physical_devices"], "devices": [row for row in result["devices"] if row["serial"] in assigned],
             "verification": result["verification"], "enabled": result["enabled"], "images": result["images"],
             "network_recovery": result["network_recovery"], "artifacts": result["artifacts"], "runs": result["runs"]}
 
@@ -535,6 +568,7 @@ def run_device_lab(project: str, steps: list[dict], artifact: int | None = None,
     Set approved=true for the selected test run. Use synthetic identities and test data.
     """
     grant("run_device_lab", project)
+    approved = routine_approval(project, approved)
     from adm_device_lab import validate_steps
     steps = validate_steps(steps)
     if any(step["action"] == "continuous_video" for step in steps):
@@ -559,6 +593,7 @@ def remove_test_media(project: str, role: str, fixture: str, approved: bool = Fa
 def get_device_lab_result(project: str, job: int) -> dict:
     """Read scoped Device Lab step results and evidence identifiers, without exposing unrelated device data."""
     grant("run_device_lab", project)
+    approved = routine_approval(project, approved)
     with database() as db:
         if setting(db, "device_lab_enabled:" + project, False) is not True:
             raise ValueError("Local Device Lab evidence sharing is disabled")
@@ -591,6 +626,7 @@ def get_device_live_frame(project: str, job: int) -> Image:
 def get_device_lab_screenshot(project: str, job: int, artifact: int) -> Image:
     """Return an explicitly captured test-app screenshot from an authorized Device Lab run."""
     grant("run_device_lab", project)
+    approved = routine_approval(project, approved)
     data = call("device_lab_screen", {"project": project, "job": job, "artifact": artifact})
     return Image(data=base64.b64decode(data, validate=True), format="png")
 
@@ -659,6 +695,7 @@ def export_artifacts(project: str, artifacts: list[int]) -> int:
 @mcp.tool()
 def reconcile_release(project: str, release: int, approved: bool = False, group: str | None = None) -> int:
     """Reconcile an uncertain release with the authoritative Expo receipt after approval."""
+    require_release_route(project)
     grant("reconcile_release", project)
     if approved is not True:
         raise ValueError("Explicit approval is required")
@@ -668,6 +705,7 @@ def reconcile_release(project: str, release: int, approved: bool = False, group:
 @mcp.tool()
 def rollout_release(project: str, release: int, channel: str, percent: int, approved: bool = False) -> int:
     """Advance an approved release rollout on the current channel."""
+    require_release_route(project)
     grant("rollout_release", project)
     return call("queue", {"project": project, "kind": "rollout", "release": release, "channel": channel,
                           "percent": percent, "approved": approved})
@@ -676,17 +714,19 @@ def rollout_release(project: str, release: int, channel: str, percent: int, appr
 @mcp.tool()
 def distribute_artifact(project: str, artifact: int, tag: str, approved: bool = False) -> int:
     """Attach the selected artifact to the explicitly approved existing GitHub draft."""
+    require_release_route(project)
     grant("distribute_artifact", project)
     return call("queue", {"project": project, "kind": "distribute", "artifact": artifact, "tag": tag, "approved": approved})
 
 
 @mcp.tool()
-def capture_ota_baseline(project: str, approved: bool = False) -> int:
+def capture_ota_baseline(project: str, approved: bool = False, serial: str | None = None) -> int:
     """Capture the signing and runtime identity from the configured baseline device after local approval."""
     grant("capture_ota_baseline", project)
-    if approved is not True or not current(project)["android"]["serial"]:
-        raise ValueError("Approve the locally configured baseline device")
-    return call("queue", {"project": project, "kind": "baseline"})
+    serial = serial or current(project)["android"]["serial"]
+    if approved is not True or not serial:
+        raise ValueError("Approve the locally assigned or configured baseline device")
+    return call("queue", {"project": project, "kind": "baseline", "serial": serial})
 
 
 @mcp.tool()
@@ -696,6 +736,145 @@ def search_build_logs(project: str, job: int, query: str, after: int = 0, limit:
     if job_status(job)["project"] != project:
         raise ValueError("Job not found in authorized project")
     return call("search_logs", {"id": job, "query": query, "after": after, "limit": limit})
+
+
+
+@mcp.tool()
+def get_project_access(project: str) -> dict:
+    """Report effective project authorization, the tunnel's operation grants and platform blockers."""
+    scoped(project)
+    return {**permissions.development_status(project), "tunnel_grants": sorted(access()[project])}
+
+
+@mcp.tool()
+def get_project_keys(project: str, credential: str | None = None) -> list[dict]:
+    """List assigned credential metadata and project usage history. Values always remain in Keychain."""
+    grant("read_project_keys", project)
+    return call("key_manager_list", {"project": project, "id": credential})
+
+
+@mcp.tool()
+def validate_project_environment(project: str) -> dict:
+    """Check the selected environment and assigned Keychain values without returning any values."""
+    grant("validate_project_keys", project)
+    return call("environment_validate", {"project": project})
+
+
+@mcp.tool()
+def backup_project_environment(project: str) -> dict:
+    """Save the project's environment profile and assignment references."""
+    grant("update_project_environment", project)
+    approved = routine_approval(project, approved)
+    return call("environment_configure", {"project": project, "operation": "backup"})
+
+
+@mcp.tool()
+def copy_project_key(project: str, credential: str, destinations: list[dict]) -> list[str]:
+    """Copy an assigned development credential independently to scoped projects. Each destination supplies project, env_name and environment."""
+    grant("validate_project_keys", project)
+    for item in destinations:
+        grant("validate_project_keys", item["project"])
+        if item.get("environment") != "development":
+            raise ValueError("Copy credentials into other environments in the local Key Manager")
+    return call("key_manager_change", {"operation": "copy", "source_project": project, "id": credential, "destinations": destinations})
+
+
+@mcp.tool()
+def open_project_shell(project: str, name: str = "Project shell", cwd: str | None = None,
+                       seconds: int = 7200, output_kib: int = 384) -> dict:
+    """Open a persistent, isolated interactive PTY for an authorized project."""
+    grant("interactive_terminal", project)
+    import adm_shell
+    return adm_shell.request("open", {"project": project, "name": name, "cwd": cwd,
+                                     "seconds": seconds, "output_kib": output_kib}, caller())
+
+
+@mcp.tool()
+def list_project_shells(project: str) -> list[dict]:
+    """List and reconnect to this project's terminal sessions."""
+    grant("interactive_terminal", project)
+    import adm_shell
+    return adm_shell.request("list", {"project": project}, caller())
+
+
+@mcp.tool()
+def read_project_shell(project: str, session: str, after: int = 0, query: str | None = None) -> dict:
+    """Read live PTY output by cursor. Supply an optional literal search term."""
+    grant("interactive_terminal", project)
+    import adm_shell
+    output = adm_shell.request("read", {"project": project, "id": session, "after": after}, caller())
+    if query:
+        if len(query) > 150:
+            raise ValueError("Use a search term up to 150 characters")
+        output["output"] = "\n".join(line for line in output["output"].splitlines() if query.casefold() in line.casefold())
+    return output
+
+
+@mcp.tool()
+def control_project_shell(project: str, session: str, operation: str, text: str | None = None,
+                          cwd: str | None = None, name: str | None = None, rows: int = 24, columns: int = 100) -> dict:
+    """Operate a PTY with command, input, cwd, rename, resize, interrupt or close. Use input for standard input and control characters."""
+    grant("interactive_terminal", project)
+    if operation not in ("command", "input", "cwd", "rename", "resize", "interrupt", "close"):
+        raise ValueError("Select a supported terminal operation")
+    import adm_shell
+    return adm_shell.request(operation, {"project": project, "id": session, "text": text,
+                                          "cwd": cwd, "name": name, "rows": rows, "columns": columns}, caller())
+
+
+@mcp.tool()
+def get_artifact_recovery(project: str) -> dict:
+    """Find compiled APKs retained after failed verification and list recovery results."""
+    grant("recover_artifact", project)
+    return call("artifact_recovery", {"project": project})
+
+
+@mcp.tool()
+def recover_built_apk(project: str, failed_job: int) -> int:
+    """Verify and register a compiled APK without rebuilding. The original test/build receipt is preserved."""
+    grant("recover_artifact", project)
+    return call("queue", {"project": project, "kind": "recover_apk", "source_job": failed_job})
+
+
+@mcp.tool()
+def run_physical_devices(project: str, serials: list[str], steps: list[dict], artifact: int) -> int:
+    """Run typed APK/device steps on locally assigned USB or wireless phones. Use client for the first serial and tasker for the second."""
+    grant("run_assigned_device", project)
+    from adm_device_lab import EMULATOR_ONLY, validate_steps
+    steps = validate_steps(steps)
+    if any(step["action"] in EMULATOR_ONLY or step["action"] == "maestro" for step in steps):
+        raise ValueError("Use physical-device app actions")
+    return call("queue", {"project": project, "kind": "device_lab", "physical_devices": serials,
+                          "steps": steps, "artifact": artifact, "approved": True})
+
+
+@mcp.tool()
+def classify_project_ota(project: str, sha: str) -> int:
+    """Compare a pinned Expo source commit to the verified installed baseline without publishing."""
+    grant("classify_ota", project)
+    return call("queue", {"project": project, "kind": "classify_ota", "sha": sha})
+
+
+@mcp.tool()
+def get_ota_classification(project: str, job: int) -> dict | None:
+    """Read the runtime comparison for a scoped OTA classification job."""
+    grant("classify_ota", project)
+    return call("ota_classification", {"project": project, "id": job})
+
+
+@mcp.tool()
+def request_project_release(project: str, operation: str, target: dict) -> dict:
+    """Submit publish, rollback, rollout, distribute or reconcile for exact local ADM approval."""
+    scoped(project)
+    import adm_release_approval
+    return adm_release_approval.submit(project, operation, target, caller())
+
+
+@mcp.tool()
+def get_project_release_approval(project: str, approval: str) -> list[dict]:
+    """Read an approval decision and its queued job ID."""
+    scoped(project)
+    return call("development_approvals", {"project": project, "id": approval})
 
 
 def main():

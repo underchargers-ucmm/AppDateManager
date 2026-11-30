@@ -3,13 +3,14 @@ import time
 from types import SimpleNamespace
 
 from adm_preflight import Blocked, file_environment
+from adm_keys import assigned
 from adm_store import database, encode, project_row, put_setting, revision, setting
 
 
 def status(project, env):
     with database() as db:
         current = project_row(db, project)
-        names = {row["name"] for row in db.execute("SELECT name FROM credentials WHERE project=?", (project,))}
+        names = {row["name"] for row in assigned(db, project)}
         backup = setting(db, "project_environment_backup:" + project, {})
     manifest = current.get("public_inputs", {})
     required = set(current.get("required_env", ()))
@@ -58,7 +59,7 @@ def update(project, expected_revision, changes, restore, approved):
             raise ValueError("Finish the ADM desktop update before editing the environment.")
         key = "project_environment_backup:" + project
         manifest = current.get("public_inputs", {})
-        registered = {row["name"] for row in db.execute("SELECT name FROM credentials WHERE project=?", (project,))}
+        registered = {row["name"] for row in assigned(db, project)}
         if restore is True:
             backup = setting(db, key, {})
             if backup.get("after") != expected_revision:

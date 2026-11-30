@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react';
 import {adm, type Project} from './adm';
 import {TestAccounts} from './test-accounts';
+import {PhysicalDevices} from './physical-devices';
 
 type Role = 'client' | 'tasker';
 type Pair = Record<Role, {avd: string; serial: string}>;
@@ -9,7 +10,7 @@ type Step = {role: Role; action: string; [key: string]: unknown};
 type Evidence = {id: number; kind: string; name: string; sha256: string; summary?: unknown};
 type Result = {job: Run; report: {steps: {number: number; role: Role; action: string; status: string; error?: string; result?: unknown}[]; simulated: boolean; cleanup: unknown[]} | null; evidence: Evidence[]};
 type Identity = Partial<Record<Role, {confirmed_at:number; serial:string}>>;
-type Inventory = {enabled: boolean; identities: Identity; network_recovery: Role[]; artifacts: {id: number; sha: string; sha256: string; version_code?: number}[]; runs: Run[]; devices: {serial: string; state: string; virtual: boolean}[]; avds: string[]; images: string[]; pair: Pair | null;
+type Inventory = {physical_devices: string[]; enabled: boolean; identities: Identity; network_recovery: Role[]; artifacts: {id: number; sha: string; sha256: string; version_code?: number}[]; runs: Run[]; devices: {serial: string; state: string; virtual: boolean}[]; avds: string[]; images: string[]; pair: Pair | null;
   verification: {name: string; status: string; detail: string}[]};
 const roles: Role[] = ['client', 'tasker'];
 const defaults: Pair = {client: {avd: '', serial: 'emulator-5554'}, tasker: {avd: '', serial: 'emulator-5556'}};
@@ -127,6 +128,7 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
       <small>Identity confirmation is local operator attestation, not verification by Google. Assignment changes clear confirmation and authorization.</small>
     </section>
     <TestAccounts project={project.id} paired={Boolean(inventory?.pair)&&!dirty} refreshDevices={refresh}/>
+    {inventory && <PhysicalDevices key={'physical-' + project.id} project={project} inventory={inventory} refresh={refresh}/>}
     <section className="panel"><h2>Connected devices</h2>
       {inventory?.devices.length ? inventory.devices.map(d => <div className="project-row" key={d.serial}><b>{d.serial}</b><small>{d.virtual ? 'Virtual' : 'Physical'} · {d.state}</small></div>) : <p>No devices detected.</p>}
       <small>Virtual GPS and offline simulation are never physical GPS or carrier-network evidence.</small>

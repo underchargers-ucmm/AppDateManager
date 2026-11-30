@@ -59,6 +59,33 @@ CREATE TABLE IF NOT EXISTS credentials(project TEXT NOT NULL REFERENCES projects
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
+DEVELOPMENT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS key_entries(
+ id TEXT PRIMARY KEY, slot TEXT NOT NULL, legacy_project TEXT, legacy_name TEXT,
+ label TEXT NOT NULL, provider TEXT NOT NULL, kind TEXT NOT NULL, env_name TEXT NOT NULL,
+ environment TEXT NOT NULL, description TEXT NOT NULL, expires REAL,
+ created REAL NOT NULL, updated REAL NOT NULL, validation TEXT NOT NULL DEFAULT 'unchecked',
+ validated REAL, last_used REAL
+);
+CREATE TABLE IF NOT EXISTS key_assignments(
+ credential TEXT NOT NULL REFERENCES key_entries(id) ON DELETE CASCADE,
+ project TEXT NOT NULL REFERENCES projects(id), env_name TEXT NOT NULL, environment TEXT NOT NULL,
+ terminal INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(credential,project), UNIQUE(project,environment,env_name)
+);
+CREATE TABLE IF NOT EXISTS key_history(
+ id INTEGER PRIMARY KEY, credential TEXT NOT NULL, project TEXT, operation TEXT NOT NULL,
+ related TEXT, created REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS key_history_entry ON key_history(credential,id);
+CREATE TABLE IF NOT EXISTS key_cleanup(project TEXT NOT NULL, slot TEXT NOT NULL, PRIMARY KEY(project,slot));
+CREATE TABLE IF NOT EXISTS development_approvals(
+ id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), kind TEXT NOT NULL,
+ request TEXT NOT NULL, revision TEXT NOT NULL, created REAL NOT NULL,
+ state TEXT NOT NULL DEFAULT 'pending', job INTEGER REFERENCES jobs(id)
+);
+"""
+
 def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
@@ -70,10 +97,10 @@ def database():
     with contextlib.closing(sqlite3.connect(ROOT / "jobs.sqlite", timeout=15)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+        if db.execute("PRAGMA user_version").fetchone()[0] < 2:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name='jobs'").fetchone():
                     db.execute("ALTER TABLE jobs RENAME TO legacy_jobs")
                 for statement in SCHEMA.split(";"):
@@ -81,6 +108,28 @@ def database():
                         db.execute(statement)
                 migrate_desktop(db)
                 db.execute("PRAGMA user_version=1")
+            if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+                for statement in DEVELOPMENT_SCHEMA.split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                # Point metadata at existing Keychain items. Migration never reads or changes a value.
+                for row in db.execute("SELECT * FROM credentials").fetchall():
+                    ident = uuid.uuid4().hex
+                    name = row["name"]
+                    provider, kind = {
+                        "EXPO_TOKEN": ("Expo", "access_token"),
+                        "GITHUB_TOKEN": ("GitHub", "access_token"),
+                        "ADM_STORE_PASSWORD": ("Android", "signing_password"),
+                        "ADM_KEY_PASSWORD": ("Android", "signing_password"),
+                    }.get(name, ("Custom", "environment_variable"))
+                    db.execute("""INSERT INTO key_entries
+                        (id,slot,legacy_project,legacy_name,label,provider,kind,env_name,environment,description,created,updated)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (ident, name, row["project"], name, name, provider, kind, name, "legacy", "", row["updated"], row["updated"]))
+                    db.execute("INSERT INTO key_assignments VALUES(?,?,?,?,0)", (ident, row["project"], name, "legacy"))
+                    db.execute("INSERT INTO key_history(credential,project,operation,created) VALUES(?,?,?,?)",
+                               (ident, row["project"], "migrated", time.time()))
+                db.execute("PRAGMA user_version=2")
             db.commit()
         with db:
             yield db
@@ -284,7 +333,7 @@ def normalize(data, project_id=None):
             raise ValueError("Set a numeric Android build tools or NDK version")
     if any(android[key] and not pathlib.Path(android[key]).is_absolute() for key in ("keystore", "bundletool")):
         raise ValueError("Keystore and bundletool paths must be absolute")
-    if any(android[key] and not NAME.fullmatch(android[key]) for key in ("avd", "serial")):
+    if (android["avd"] and not NAME.fullmatch(android["avd"])) or (android["serial"] and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", android["serial"])):
         raise ValueError("Invalid emulator name or ADB serial")
     release = data.get("ota", {})
     ota = {key: release.get(key, "").strip() for key in ("project", "channel", "environment", "profile")}
@@ -330,7 +379,7 @@ def save_project(db, data):
     return project
 
 def queue(db, project, kind, request=None):
-    request = request or {}
+    request = {"credential_environment": setting(db, "environment_profile:" + project["id"], "development"), **(request or {})}
     sha = request.get("sha")
     if sha is not None and not SHA.fullmatch(sha):
         raise ValueError("Use the full Git commit SHA")

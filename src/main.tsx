@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
+import {lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {createRoot} from 'react-dom/client';
 import {adm, active, androidAdapters, stamp, type Job, type Log, type Project, type Snapshot} from './adm';
@@ -14,10 +14,15 @@ import {RegressionGuard} from './regression-guard';
 import {CloudSync} from './cloud-sync';
 import {BrowserLab} from './browser-lab';
 import {Terminal} from './terminal';
+import {KeyManager} from './key-manager';
+import {DevelopmentAccess} from './development-access';
+import {ArtifactRecovery, ReleaseApprovals, OtaClassification} from './development-operations';
+
+const ProjectShell = lazy(() => import('./project-shell').then(module => ({default: module.ProjectShell})));
 
 const navigation = [
   ['Workspace', [['Dashboard', '◫'], ['Projects', '▱'], ['Development Files', '▤'], ['Terminal', '›_'], ['Build Queue', '≋'], ['Live Logs', '⌁'], ['Build History', '◷']]],
-  ['Release', [['Artifacts', '◇'], ['OTA Updates', '↗'], ['Credentials', '⚿']]],
+  ['Release', [['Artifacts', '◇'], ['OTA Updates', '↗'], ['Key Manager', '⚿']]],
   ['System', [['Device Lab', '▣'], ['Environment', '⊞'], ['Settings', '⚙']]],
 ] as const;
 type Page = typeof navigation[number][1][number][0];
@@ -154,6 +159,7 @@ function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [projectId, setProjectId] = useState('');
   const [editing, setEditing] = useState<Project | 'new'>();
+  const [projectTab, setProjectTab] = useState<'Overview' | 'Environment' | 'Access'>('Overview');
   const [logJob, setLogJob] = useState(0);
   const [logQuery, setLogQuery] = useState('');
   const [remoteEnabled, setRemoteEnabled] = useState(false);
@@ -164,8 +170,6 @@ function App() {
   const [error, setError] = useState('');
   const [confirm, setConfirm] = useState<Confirm>();
   const [diagnostics, setDiagnostics] = useState<Record<string, string | null>>();
-  const [secretName, setSecretName] = useState('EXPO_TOKEN');
-  const [secret, setSecret] = useState('');
   const [serial, setSerial] = useState('');
   const [group, setGroup] = useState('');
   const [percent, setPercent] = useState('');
@@ -203,7 +207,7 @@ function App() {
     setPage(target); setEditing(undefined); setNotice(''); setError(''); setConfirm(undefined);
   };
   const chooseProject = (value: string) => {
-    setProjectId(value); setLogJob(0); setLogQuery(''); setSerial(''); setGroup(''); setPercent(''); setTag(''); setSecret(''); setEditing(undefined); setDiagnostics(undefined); setArtifactInfo(undefined);
+    setProjectId(value); setProjectTab('Overview'); setLogJob(0); setLogQuery(''); setSerial(''); setGroup(''); setPercent(''); setTag(''); setEditing(undefined); setDiagnostics(undefined); setArtifactInfo(undefined);
   };
   async function perform(run: () => Promise<unknown>, message = '') {
     setBusy(true); setError(''); setNotice('');
@@ -386,7 +390,16 @@ function App() {
                 await refresh(); setProjectId(result.id); setEditing(undefined); setNotice('Project saved.');
               } finally {setBusy(false);}
             }}/>
-        : <section className="panel">
+        : <>
+          {selected && <div className="actions project-tabs" role="tablist" aria-label="Project sections">
+            {(['Overview', 'Environment', 'Access'] as const).map(tab => <button role="tab" aria-selected={projectTab === tab}
+              key={tab} onClick={() => setProjectTab(tab)}>{tab}</button>)}
+          </div>}
+          {projectTab === 'Environment' && selected && <ProjectEnvironment key={selected.id} project={selected} busy={busy}
+            restore={revision => setConfirm({text: `Restore the previous public values for ${selected.name}?`, label: 'Restore',
+              run: () => adm('update_project_environment', {project: selected.id, expected_revision: revision, restore: true, approved: true})})}/>}
+          {projectTab === 'Access' && selected && <DevelopmentAccess key={selected.id} project={selected}/>}
+          {(!selected || projectTab === 'Overview') && <section className="panel">
           {projects.filter(p => !projectId || p.id === projectId).map(p => <article key={p.id} className="project-row">
             <div className="project-identity"><b>{p.name}</b><small>{p.repo}</small><small>{p.branch} · {p.adapter} · {id(p.remote_sha)}</small>
               {p.poll_error && <small className="error">{p.poll_error}</small>}</div>
@@ -394,7 +407,7 @@ function App() {
               <button onClick={() => setEditing(p)}>Edit</button></div>
           </article>)}
           {snapshot && !projects.length && <Empty>Add a repository to configure its pipeline.</Empty>}
-        </section>)}
+        </section>}</>)}
 
       {snapshot && page === 'Build Queue' && <section className="panel">
         <div className="section-heading"><h2>{queued.length} active {queued.length === 1 ? 'job' : 'jobs'}</h2><button disabled={busy}
@@ -414,6 +427,11 @@ function App() {
         </select></div>{showJobs(finished.filter(job => !history || job.state === history))}
       </section>}
 
+      {snapshot && page === 'Artifacts' && selected && <>
+        <ArtifactRecovery key={selected.id} project={selected} queue={number => {setLogJob(number); go('Live Logs');}}/>
+        {selected.distribution === 'github-release' && <ReleaseApprovals key={'approve-' + selected.id} project={selected}
+          onJob={number => {setLogJob(number); go('Live Logs');}}/>}
+      </>}
       {snapshot && page === 'Artifacts' && <section className="panel">
         <div className="section-heading"><h2>Local files</h2>
           {selected?.distribution === 'github-release' && <input aria-label="GitHub draft tag" value={tag} placeholder="Existing GitHub draft tag" onChange={e => setTag(e.target.value)}/>}
@@ -462,6 +480,8 @@ function App() {
                 })}>Publish OTA</button>
             </div>
           </section>
+          <OtaClassification key={selected.id} project={selected} jobs={allJobs}/>
+          <ReleaseApprovals key={'approve-' + selected.id} project={selected} onJob={number => {setLogJob(number); go('Live Logs');}}/>
           <section className="panel"><div className="section-heading"><h2>Release history</h2>
             <div className="actions">
               <input aria-label="Optional Expo group UUID" placeholder="Group UUID for recovery (optional)" value={group} onChange={e => setGroup(e.target.value)}/>
@@ -480,36 +500,14 @@ function App() {
               })}>Advance rollout</button>}
               {release.state === 'published' && <button disabled={!selected.remote_sha || busy} onClick={() => setConfirm({
                 text: `Republish group ${release.remote_group} to ${selected.ota.channel}?`, label: 'Roll back',
-                run: () => jobAction(selected, 'rollback', {release: release.id, sha: selected.remote_sha, channel: selected.ota.channel, approved: true}),
+                run: () => jobAction(selected, 'rollback', {release: release.id, sha: release.sha, channel: selected.ota.channel, approved: true}),
               })}>Roll back to this update</button>}
             </article>)}
             {!snapshot.releases.some(r => r.project === selected.id) && <Empty>No Expo release receipts for this project.</Empty>}
           </section>
         </>)}
 
-      {snapshot && page === 'Credentials' && <section className="panel"><div className="section-heading"><h2>macOS Keychain</h2></div>
-        {!selected ? <Empty>Add a project before storing its credentials.</Empty> : <>
-          <p className="muted">Entries belong to {selected.name}. Values are masked and stored in the login Keychain.</p>
-          {snapshot.credentials.filter(x => x.project === selected.id).map(item => <article className="project-row" key={item.name}>
-            <div className="project-identity"><b className="mono">{item.name}</b><small>••••••••</small></div>
-            <button onClick={() => setSecretName(item.name)}>Replace</button><button className="danger" onClick={() => setConfirm({
-              text: `Remove ${item.name} for ${selected.name} from your login Keychain?`, label: 'Remove',
-              run: () => adm('credential', {project: selected.id, name: item.name, value: null}),
-            })}>Remove</button>
-          </article>)}
-          <form className="fields" onSubmit={e => {
-            e.preventDefault();
-            const value = secret;
-            setSecret('');
-            void perform(() => adm('credential', {project: selected.id, name: secretName, value}), 'Credential stored.');
-          }}>
-            <Field label="Environment variable"><input required list="credential-names" value={secretName} onChange={e => setSecretName(e.target.value)}/>
-              <datalist id="credential-names">{['EXPO_TOKEN', 'GITHUB_TOKEN', 'ADM_STORE_PASSWORD', 'ADM_KEY_PASSWORD'].map(s => <option key={s} value={s}/>)}</datalist></Field>
-            <Field label="Secret value"><input required type="password" value={secret} autoComplete="new-password" onChange={e => setSecret(e.target.value)}/></Field>
-            <div><button className="primary" disabled={busy}>Save in Keychain</button></div>
-          </form>
-        </>}
-      </section>}
+      {snapshot && page === 'Key Manager' && <KeyManager projects={projects} selected={projectId || undefined}/>}
 
       {page === 'Development Files' && (selected
         ? <><WorkspaceFiles key={selected.id} project={selected}
@@ -518,10 +516,10 @@ function App() {
         : <section className="panel"><Empty>Add a project to prepare a development checkout.</Empty></section>)}
 
       {page === 'Terminal' && (selected
-        ? <Terminal key={selected.id} project={selected}
+        ? <><Suspense fallback={<section className="panel">Loading terminal…</section>}><ProjectShell key={selected.id} project={selected}/></Suspense><Terminal key={'recipes-' + selected.id} project={selected}
           prepare={() => work(selected, 'prepare_workspace', {sha: selected.remote_sha ?? undefined})}
-          edit={() => {go('Projects'); setEditing(selected);}}/>
-        : <section className="panel"><Empty>Add a project to run terminal recipes.</Empty></section>)}
+          edit={() => {go('Projects'); setEditing(selected);}}/></>
+        : <section className="panel"><Empty>Add a project to open a terminal.</Empty></section>)}
 
       {page === 'Environment' && <>
       {selected && <BrowserLab key={selected.id} project={selected}/>}

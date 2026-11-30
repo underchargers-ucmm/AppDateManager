@@ -31,7 +31,7 @@ A paid Apple Developer account is unnecessary for this local build. The app is n
 
 1. Open **Environment** and run diagnostics. For Android, install Android Studio, the project-required JDK and SDK platform/build-tools, platform-tools, and Android SDK command-line tools. Add Android Emulator and an AVD for Maestro. Install Maestro separately and ensure it is on the worker's PATH.
 2. Use **Add project** or import a disabled example from **Settings**. Select the adapter, branch, application folder, and pipeline. Commands use one argument per line and run in the application folder. Artifact paths are relative to the repository root.
-3. Set up **Credentials** and Android signing pins before building a signed release. Configure at least one required test command. Fetch the branch and run tests/build from **Projects**. Use **Build Queue**, **Live Logs**, **Build History**, and **Artifacts** to check the result.
+3. Set up **Key Manager** and Android signing pins before building a signed release. Configure at least one required test command. Fetch the branch and run tests/build from **Projects**. Use **Build Queue**, **Live Logs**, **Build History**, and **Artifacts** to check the result.
 4. Enable watch mode after a manual build passes. Use **Settings → Start worker at login** for launchd. The worker continues after the window closes. The menu bar can reopen the window or pause and resume the queue.
 
 Use only trusted repositories and build/test commands. ADM executes them locally with your account's permissions and puts each checkout in its own working directory. The original checkout is kept intact. Keep keystores and private project inputs outside Git. See [release setup](docs/RELEASE.md) for Android, Expo OTA, and TSKR.
@@ -50,3 +50,19 @@ Use only trusted repositories and build/test commands. ADM executes them locally
 Workspaces retain ignored build caches such as `node_modules` and Gradle output. npm preparation can skip a completed `npm ci` when supported lockfiles and tool metadata match. Local `file:` dependencies use normal npm installation. The Gradle wrapper and Gradle home provide native dependency and compilation caching.
 
 Details for background migration, local CLI controls, and MCP are in [worker/README.md](worker/README.md).
+
+
+### Project development access
+
+Open **Projects → Access** and choose Read Only, Standard Development, or Full Development Access. Existing scoped MCP grants continue until you choose a project profile. Full Development Access enables the project PTY and routine tools for the projects already scoped to the tunnel. **Settings → MCP permissions** retains those project scopes and existing explicit grants. Restart the tunnel after installing the updated bundle to register the new tools.
+
+Prepare an independent checkout from **Development Files**. **Terminal** opens persistent project shells and keeps the existing recipes available. A shell session uses the scoped checkout and its own temporary home. Networked fetches, SDK installation, device control, signed builds, and releases use the corresponding ADM operations. The protected local shell injects explicitly assigned development credentials and keeps the checkout read-only. **Key Manager** and **Projects → Environment** manage assignments, validation, dotenv imports, and private local exports.
+
+**Artifacts → APK recovery** rechecks retained APKs from failed jobs before registering them. **Device Lab** supports individually assigned USB and wireless ADB phones and the existing emulator pair. Use **OTA Updates** to compare a source commit with an installed baseline. Approve an exact MCP publication, rollback, or rollout target from the release approvals panel.
+
+Run the worker and frontend checks from the repository root.
+
+```sh
+PYTHONPATH=worker python3 -m unittest discover -s worker/tests
+npm run build
+```

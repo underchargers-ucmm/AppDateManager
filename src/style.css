@@ -130,3 +130,16 @@ label.toggle, .fields > label.toggle { display: flex; gap: 8px; align-items: cen
 .workspace-editor textarea { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; line-height: 1.5; }
 .terminal-output { min-height: 12rem; max-height: 45vh; margin: 12px 0; padding: 14px; overflow: auto; background: #111827;
   color: #e5e7eb; border-radius: 8px; font: 0.84rem/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; }
+
+.project-tabs, .shell-tabs { margin: 8px 0 16px; }
+.project-tabs [aria-selected="true"], .shell-tabs [aria-selected="true"] { border-color: var(--accent, #4c78df); font-weight: 700; }
+.shell-surface { background: #121824; border-radius: 8px; padding: 10px; min-height: 280px; height: min(52vh, 560px); margin: 12px 0; }
+.shell-surface .xterm { height: 100%; }
+.shell-settings { margin: 12px 0; }
+.shell-settings label { display: flex; flex-direction: column; gap: 5px; }
+.key-editor { margin: 16px 0; padding: 16px; border: 1px solid var(--border, #3b4454); border-radius: 8px; }
+.key-editor h3 { grid-column: 1 / -1; }
+.key-row { flex-wrap: wrap; gap: 10px; }
+.key-assignments { display: grid; gap: 8px; width: 100%; }
+.physical-preview { display: block; max-width: min(100%, 360px); max-height: 560px; object-fit: contain; margin-top: 12px; }
+.device-receipt { max-height: 320px; overflow: auto; white-space: pre-wrap; }

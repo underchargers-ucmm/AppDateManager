@@ -33,7 +33,8 @@ def receipt(db, project):
 
 def credential_status(db, project):
     project_row(db, project)
-    names = {row["name"] for row in db.execute("SELECT name FROM credentials WHERE project=?", (project,))}
+    import adm_keys
+    names = {row["name"] for row in adm_keys.assigned(db, project)}
     return {name: {"registered": name in names} for name in CREDENTIALS}
 
 

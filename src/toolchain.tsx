@@ -86,13 +86,15 @@ export function AndroidSdk({project, busy, refreshCatalog, install}: {
 }
 
 type ProjectInputs = {
-  revision: string; can_restore: boolean; dotenv_problem: string | null;
-  inputs: Record<string, {required: boolean; source: keyof typeof inputSources}>;
+  revision: string; can_restore: boolean; dotenv_problem: string | null; environment: string; has_snapshot: boolean;
+  last_validation?: {ok: boolean; at: number; invalid: string[]; missing: string[]; duplicate: string[]};
+  inputs: Record<string, {required: boolean; source: keyof typeof inputSources; validation?: string; duplicate?: boolean; templates?: string[]}>;
 };
 
 const inputSources = {
   credential_registered: 'Credential registered',
-  project_environment: 'Environment',
+  key_manager: 'Key Manager',
+  project_environment: 'Project configuration',
   selected_dotenv: 'Local dotenv',
   missing: 'Missing',
 };
@@ -101,28 +103,82 @@ export function ProjectEnvironment({project, restore, busy}: {
   project: Project; restore: (revision: string) => void; busy: boolean;
 }) {
   const [state, setState] = useState<ProjectInputs>();
+  const [environment, setEnvironment] = useState('development');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [working, setWorking] = useState(false);
   useEffect(() => {
     let live = true;
     void adm<ProjectInputs>('project_environment', {project: project.id}).then(result => {
-      if (live) {setState(result); setError('');}
+      if (live) {setState(result); setEnvironment(result.environment); setError('');}
     }, reason => {
       if (live) setError(String(reason));
     });
     return () => {live = false;};
   }, [project.id, project.revision]);
+  const change = async (fn: () => Promise<string | void>) => {
+    setWorking(true); setError(''); setNotice('');
+    try {
+      const result = await fn();
+      const next = await adm<ProjectInputs>('project_environment', {project: project.id});
+      setState(next); setEnvironment(next.environment);
+      if (result) setNotice(result);
+    } catch (reason) {setError(String(reason));}
+    finally {setWorking(false);}
+  };
+  const configure = (operation: string) => void change(async () => {
+    await adm('environment_configure', {project: project.id, operation, environment});
+  });
+  const disabled = busy || working;
   const inputs = Object.entries(state?.inputs ?? {});
   return <section className="panel">
-    <div className="section-heading"><div><h2>Project inputs</h2><small>{project.name}</small></div>
-      {state?.can_restore && <button disabled={busy} onClick={() => restore(state.revision)}>Restore previous values</button>}
-    </div>
+    <div className="section-heading"><div><h2>Project environment</h2><small>{project.name} · {state?.environment}</small></div></div>
     {error && <p role="alert" className="error">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
     {state?.dotenv_problem && <p className="error">Review the dotenv file selected in Projects.</p>}
+    <div className="actions shell-settings">
+      <label>Environment<input value={environment} list="project-environments" onChange={e => setEnvironment(e.target.value)}/></label>
+      <datalist id="project-environments"><option>development</option><option>staging</option><option>production</option></datalist>
+      <button disabled={disabled || environment === state?.environment || !environment} onClick={() => configure('select')}>Select environment</button>
+      <button disabled={disabled} onClick={() => void change(async () => {
+        await adm('environment_validate', {project: project.id});
+      })}>Validate values</button>
+      <button disabled={disabled} onClick={() => configure('backup')}>Back up assignments</button>
+      {state?.has_snapshot && <button disabled={disabled} onClick={() => {
+        if (window.confirm('Restore the saved environment and credential assignments?')) configure('restore');
+      }}>Restore assignments</button>}
+      {state?.can_restore && <button disabled={disabled} onClick={() => restore(state.revision)}>Restore previous public values</button>}
+    </div>
+    <div className="actions shell-settings">
+      <label>Import .env or .env.local<input type="file" disabled={disabled} onChange={e => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        const target = state?.environment ?? 'development';
+        if (!window.confirm(`Import the values into Keychain for ${target}?`)) return;
+        void change(async () => {
+          if (file.size > 262144) throw new Error('Choose a dotenv file under 256 KiB.');
+          const result = await adm<{imported: string[]}>('environment_import', {project: project.id, text: await file.text(), filename: file.name, environment: target});
+          return `Imported ${result.imported.length} variables.`;
+        });
+      }}/></label>
+      <button disabled={disabled || !state} onClick={() => {
+        if (!window.confirm('Write the selected environment values to a private local file outside Git?')) return;
+        void change(async () => 'Local environment file saved at ' + await adm<string>('environment_export',
+          {project: project.id, environment: state?.environment}));
+      }}>Generate local environment file</button>
+    </div>
+    {state?.last_validation && <p role="status">{state.last_validation.ok ? 'Validation passed' : 'Review validation results'} · {new Date(state.last_validation.at * 1000).toLocaleString()}
+      {state.last_validation.invalid.length > 0 && <small>Invalid or unavailable {state.last_validation.invalid.join(', ')}</small>}
+      {state.last_validation.missing.length > 0 && <small>Missing {state.last_validation.missing.join(', ')}</small>}
+      {state.last_validation.duplicate.length > 0 && <small>Duplicates {state.last_validation.duplicate.join(', ')}</small>}</p>}
     {state && (inputs.length ? <div className="table-scroll">
-      <table><thead><tr><th>Input</th><th>Requirement</th><th>Source</th></tr></thead>
+      <table><thead><tr><th>Input</th><th>Requirement</th><th>Source</th><th>Validation</th></tr></thead>
         <tbody>{inputs.map(([name, value]) => <tr key={name}>
-          <td className="mono">{name}</td><td>{value.required ? 'Required' : 'Optional'}</td><td>{inputSources[value.source]}</td>
+          <td className="mono">{name}{value.templates?.length ? <small>{value.templates.join(', ')}</small> : null}</td>
+          <td>{value.required ? 'Required' : 'Optional'}</td><td>{inputSources[value.source]}</td>
+          <td>{[value.validation?.replaceAll('_', ' '), value.duplicate ? 'Duplicate' : undefined].filter(Boolean).join(' · ') || '—'}</td>
         </tr>)}</tbody></table>
-    </div> : <p className="muted">Set required inputs in Projects → Pipeline.</p>)}
+    </div> : <p className="muted">Set required inputs in Projects → Pipeline or add an environment template in the development checkout.</p>)}
   </section>;
 }

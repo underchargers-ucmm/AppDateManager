@@ -1,0 +1,47 @@
+import {useEffect, useState} from 'react';
+import {adm, type Project} from './adm';
+
+export type Access = {profile: string | null; revision: number; automatic: string[]; requires_separate_grant: string[];
+  consequential: string[]; interactive_platform: boolean};
+export const accessNames: Record<string, string> = {
+  read_only: 'Read Only', standard_development: 'Standard Development', full_development: 'Full Development Access',
+};
+export function DevelopmentAccess({project}: {project: Project}) {
+  const [status, setStatus] = useState<Access>();
+  const [selection, setSelection] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void adm<Access>('project_access', {project: project.id}).then(value => {
+      if (live) {setStatus(value); setSelection(value.profile ?? '');}
+    }).catch(reason => {if (live) setError(String(reason));});
+    return () => {live = false;};
+  }, [project.id]);
+  return <section className="panel">
+    <div className="section-heading"><div><h2>Project access</h2><small>{project.name}</small></div></div>
+    {error && <p className="error" role="alert">{error}</p>}
+    {status && <>
+      <p className="muted">Access applies to this project and to tunnel connections authorized for it. Production releases have a separate approval.</p>
+      <div className="actions">
+        <select aria-label="Project access profile" value={selection} onChange={e => setSelection(e.target.value)}>
+          <option value="">Existing permission grants</option>
+          {Object.entries(accessNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+        <button className="primary" disabled={busy || (selection || null) === status.profile} onClick={async () => {
+          if (!window.confirm(`Apply ${accessNames[selection] ?? 'existing permission grants'} to ${project.name}?`)) return;
+          setBusy(true); setError('');
+          try {setStatus(await adm<Access>('save_project_access', {project: project.id, profile: selection || null, revision: status.revision, confirmed: true}));}
+          catch (reason) {setError(String(reason));}
+          finally {setBusy(false);}
+        }}>Save access</button>
+      </div>
+      <small>{status.profile ? accessNames[status.profile] : 'Using existing tunnel grants'}</small>
+      {status.profile === 'full_development' && !status.interactive_platform && <p className="error">Interactive PTY requires the macOS sandbox runtime.</p>}
+      <details><summary>Permission diagnostics</summary>
+        <p><b>Profile operations</b> {status.automatic.map(name => name.replaceAll('_', ' ')).join(', ') || 'None'}</p>
+        <p><b>Separate grants and approvals</b> {status.requires_separate_grant.map(name => name.replaceAll('_', ' ')).join(', ')}</p>
+      </details>
+    </>}
+  </section>;
+}

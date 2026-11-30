@@ -3,3 +3,12 @@
 Settings → MCP permissions retains the existing local profile and scoped grants. New tool names are compared with the last reviewed operation catalog; they are not granted automatically. Select routine grants for one project, selected projects or all configured projects. Review the draft and Save reviewed grants. Sensitive grants are individually selected, with existing action-level approvals unchanged. Restart the tunnel after a new bundle installs to register new tool definitions. get_adm_capabilities reports the available catalog and missing scoped grants. No remote permission-grant tool is added.
 
 Browser Lab, cloud sync and multi-agent desktop tools must register actual scoped permissions when implemented. Do not add placeholder grants or use cloud sync to modify local authorization. The local user retains authority over permissions, signing, credentials and production operations.
+
+
+## Project profiles and migration
+
+Project Access is stored locally. Existing tunnel project scopes and explicit grants survive the SQLite migration. Read Only permits scoped reads. Standard Development covers repository fetches, workspace edits, tests, builds, and OTA classification. Full Development Access adds the interactive shell, managed SDK and Node operations, Key Manager diagnostics, APK recovery, and assigned-device testing. Changing a project profile invalidates queued MCP work and active PTY sessions issued under its prior revision.
+
+Credential migration records metadata pointing to the original macOS Keychain items. Validate the migrated entries in Key Manager before replacing or rotating anything. An independent copy gets a separate Keychain slot. A shared reference points to the same credential and follows its rotation. Local validation checks Keychain availability, expiration, and credential format. The consuming provider or signed-build validation confirms provider acceptance.
+
+For a full-access project, use `request_project_release` to submit the exact target for local approval. ADM queues the release only when the desktop owner approves that request. Existing manually enabled automatic OTA and legacy tunnel configuration retain their previously authorized behavior.
