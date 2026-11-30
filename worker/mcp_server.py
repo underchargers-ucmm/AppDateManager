@@ -25,7 +25,7 @@ PROFILE = None
 def access():
     if PROFILE:
         policy = permissions.grants(PROFILE)
-        return {project: set(ops) for project, ops in policy.get("projects", {}).items()}
+        return {project: set(ops) & WRITES for project, ops in policy.get("projects", {}).items()}
     return {project: ALLOWED for project in PROJECTS}
 
 
@@ -221,6 +221,11 @@ def get_adm_capabilities() -> dict:
             "granted_operations": sorted(set().union(*current_access.values())),
             "granted_projects": sorted(current_access),
             "project_grants": {project: sorted(ops) for project, ops in current_access.items()},
+            "available_operations": sorted(WRITES),
+            "routine_operations": sorted(permissions.ROUTINE),
+            "approval_operations": sorted(permissions.APPROVAL),
+            "permission_diagnostics": {project: permissions.operation_diagnostics(ops)
+                                       for project, ops in current_access.items()},
             "capabilities": ["release_config", "credential_status", "signing_preflight", "system_diagnostics",
                              "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
                              "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",

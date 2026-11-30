@@ -40,6 +40,20 @@ def grants(name):
         return setting(db, key(name), {})
 
 
+def operation_diagnostics(operations, known=None):
+    """Describe grants without modifying local authorization."""
+    granted = set(operations) & OPERATIONS
+    new = OPERATIONS - set(known if known is not None else OPERATIONS)
+    return {
+        "granted": sorted(granted),
+        "missing_routine": sorted(ROUTINE - granted),
+        "missing_approval": sorted(APPROVAL - granted),
+        "new_routine": sorted(new & ROUTINE),
+        "new_approval": sorted(new & APPROVAL),
+        "unsupported": sorted(set(operations) - OPERATIONS),
+    }
+
+
 def save(name, policy, expected, routine=False, selected=None):
     if type(expected) is not int:
         raise ValueError("Reload the permission profile before saving")
@@ -180,9 +194,14 @@ def status(name):
     with database() as db:
         recent = setting(db, "mcp_seen:" + name, None)
         updated = setting(db, "mcp_restarted:" + name, 0)
+    effective = policy.get("projects", {p: attach["legacy_operations"] for p in attach["legacy_projects"]})
+    known = policy.get("known_operations", attach["legacy_operations"])
     return {**attach, **policy, "revision": policy.get("revision", 0),
             "routine": sorted(ROUTINE), "approval": sorted(APPROVAL),
-            "new_operations": sorted(OPERATIONS - set(policy.get("known_operations", []))),
+            "new_operations": sorted(OPERATIONS - set(known)),
+            "new_routine": sorted(ROUTINE - set(known)),
+            "new_approval": sorted(APPROVAL - set(known)),
+            "project_diagnostics": {p: operation_diagnostics(ops, known) for p, ops in effective.items()},
             "service_running": service_running(), "last_mcp_response": recent,
             "verified_since_restart": bool(recent and recent["at"] >= updated and recent["protocol"] == PROTOCOL and updated)}
 

@@ -42,6 +42,34 @@ class PermissionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed"):
                 permissions.save("test", {}, 1)
 
+    def test_upgrade_diagnostics_preserve_grants_without_authorizing_new_tools(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(adm_store, "ROOT", pathlib.Path(temp)):
+            with adm_store.database() as db:
+                first = adm_store.save_project(db, {"name": "One", "repo": temp})["id"]
+                second = adm_store.save_project(db, {"name": "Two", "repo": temp})["id"]
+                adm_store.put_setting(db, permissions.key("test"), {
+                    "revision": 7, "projects": {first: ["fetch_repository", "publish_ota"]},
+                    "known_operations": ["fetch_repository", "publish_ota"],
+                })
+            before = permissions.status("test")
+            self.assertEqual(before["projects"][first], ["fetch_repository", "publish_ota"])
+            self.assertNotIn(second, before["project_diagnostics"])
+            self.assertIn("prepare_project_workspace", before["new_routine"])
+            self.assertIn("install_project_node", before["new_approval"])
+            self.assertIn("prepare_project_workspace", before["project_diagnostics"][first]["missing_routine"])
+            self.assertEqual(permissions.grants("test")["revision"], 7)
+            current = permissions.save("test", {first: ["fetch_repository", "publish_ota", "prepare_project_workspace"]}, 7)
+            self.assertEqual(current["revision"], 8)
+            self.assertNotIn("install_project_node", current["projects"][first])
+            self.assertEqual(permissions.status("test")["new_operations"], [])
+            self.assertNotIn(second, current["projects"])
+
+    def test_retired_grants_are_not_effective(self):
+        result = permissions.operation_diagnostics({"fetch_repository", "retired_operation"}, {"fetch_repository"})
+        self.assertEqual(result["granted"], ["fetch_repository"])
+        self.assertEqual(result["unsupported"], ["retired_operation"])
+        self.assertIn("install_project_node", result["missing_approval"])
+
 
 class DesktopUpdateTests(unittest.TestCase):
     def test_manual_bundle_upgrade_reloads_old_worker_at_next_claim(self):

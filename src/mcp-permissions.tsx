@@ -5,9 +5,11 @@ type Policy = Record<string, string[]>;
 type Access = {
   revision: number; available: boolean; attached: boolean; legacy_projects: string[]; legacy_operations: string[];
   projects?: Policy; routine: string[]; approval: string[]; new_operations: string[];
+  new_routine?: string[]; new_approval?: string[];
+  project_diagnostics?: Record<string, {granted: string[]; missing_routine: string[]; missing_approval: string[]; unsupported: string[]}>;
   service_running: boolean; verified_since_restart: boolean; last_mcp_response?: {at: number; version: string};
 };
-type Mode = 'load' | 'save' | 'routine' | 'attach';
+type Mode = 'load' | 'save' | 'attach';
 
 export function McpPermissions({projects}: {projects: Project[]}) {
   const [profile, setProfile] = useState('homebrew-arm');
@@ -20,7 +22,9 @@ export function McpPermissions({projects}: {projects: Project[]}) {
   const load = useCallback(async () => {
     const info = await adm<Access>('mcp_permissions_status', {profile});
     setAccess(info);
-    setPolicy(info.projects ?? Object.fromEntries(info.legacy_projects.map(id => [id, info.legacy_operations])));
+    const available = new Set([...info.routine, ...info.approval]);
+    const saved = info.projects ?? Object.fromEntries(info.legacy_projects.map(id => [id, info.legacy_operations]));
+    setPolicy(Object.fromEntries(Object.entries(saved).map(([id, grants]) => [id, grants.filter(op => available.has(op))])));
   }, [profile]);
 
   useEffect(() => {
@@ -37,7 +41,7 @@ export function McpPermissions({projects}: {projects: Project[]}) {
         setNotice('Tunnel restarted. Make an MCP request through the connector, then refresh to confirm connectivity.');
       } else if (mode !== 'load') {
         await adm('mcp_permissions_save', {profile, revision: access?.revision, projects: policy,
-          selected: Object.keys(policy), routine: mode === 'routine'});
+          selected: Object.keys(policy), routine: false});
         setNotice('Grants saved.');
       }
       await load();
@@ -46,6 +50,19 @@ export function McpPermissions({projects}: {projects: Project[]}) {
   };
 
   const selected = Object.keys(policy);
+  const selectRoutine = (ids: string[]) => {
+    if (!access) return;
+    setPolicy(previous => {
+      const next = {...previous};
+      for (const id of ids) next[id] = [...new Set([...(next[id] ?? []), ...access.routine])];
+      return next;
+    });
+    setNotice('Routine grants selected in draft. Review and save to authorize. Separate grants were not changed.');
+  };
+  const canonical = (value: Policy) => JSON.stringify(Object.entries(value)
+    .map(([id, ops]) => [id, [...ops].sort()]).sort());
+  const saved = access?.projects ?? Object.fromEntries((access?.legacy_projects ?? []).map(id => [id, access?.legacy_operations ?? []]));
+  const hasUnsaved = canonical(policy) !== canonical(saved);
   const toggleProject = (id: string, checked: boolean) => setPolicy(previous => {
     const next = {...previous};
     if (checked) next[id] = [];
@@ -69,23 +86,38 @@ export function McpPermissions({projects}: {projects: Project[]}) {
         {access.attached && (access.verified_since_restart ? ' MCP responded after the latest restart.' :
           access.service_running ? ' Service running. Awaiting an MCP response.' : ' Service status unavailable.')}</p>
       {access.last_mcp_response && <small>Latest MCP response {stamp(access.last_mcp_response.at)} · ADM {access.last_mcp_response.version ?? 'source'}</small>}
-      {!!access.revision && !!access.new_operations.length && <p>New operations to review · {access.new_operations.map(label).join(', ')}</p>}
+      {!!access.new_operations.length && <div className="setting-row"><div>
+        <strong>New operation permissions available</strong>
+        <p>Existing grants are preserved. Review new capabilities before enabling them.</p>
+        <p>New · {access.new_operations.map(label).join(', ')}</p>
+        {!!access.new_routine?.length && <p>Routine · {access.new_routine.map(label).join(', ')}</p>}
+        {!!access.new_approval?.length && <p>Separate authorization · {access.new_approval.map(label).join(', ')}</p>}
+      </div></div>}
+      <p>Routine operations can be selected together. Sensitive grants remain individually selectable; existing action-level approvals still apply.</p>
+      <div className="actions">
+        <button disabled={busy || !selected.length} onClick={() => selectRoutine(selected)}>Select all routine · selected projects</button>
+        <button disabled={busy || !projects.length} onClick={() => selectRoutine(projects.map(project => project.id))}>Select routine · all configured projects</button>
+      </div>
       {projects.map(project => <div className="setting-row" key={project.id}>
         <div>
           <label className="toggle"><input type="checkbox" checked={Object.hasOwn(policy, project.id)}
-            onChange={e => toggleProject(project.id, e.target.checked)}/>{project.name}</label>
-          {policy[project.id] && <details><summary>Operation grants</summary>
+            disabled={busy} onChange={e => toggleProject(project.id, e.target.checked)}/>{project.name}</label>
+          {policy[project.id] && <>
+            <p>{policy[project.id].filter(op => access.routine.includes(op)).length}/{access.routine.length} routine · {policy[project.id].filter(op => access.approval.includes(op)).length}/{access.approval.length} separately authorized</p>
+            {!!access.project_diagnostics?.[project.id]?.unsupported.length && <p>Retired grants will be removed when saved: {access.project_diagnostics?.[project.id]?.unsupported.map(label).join(', ')}</p>}
+            <button disabled={busy} onClick={() => selectRoutine([project.id])}>Select all routine for this project</button>
+            <details><summary>Operation grants</summary>
             <div className="actions">{[...access.routine, ...access.approval].map(op => <label className="toggle" key={op}>
               <input type="checkbox" checked={policy[project.id].includes(op)}
-                onChange={e => toggleGrant(project.id, op, e.target.checked)}/>{label(op)}{access.approval.includes(op) ? ' (approval required)' : ''}
+                disabled={busy} onChange={e => toggleGrant(project.id, op, e.target.checked)}/>{label(op)}{access.approval.includes(op) ? ' (separate authorization)' : ''}
             </label>)}</div>
-          </details>}
+          </details></>}
         </div>
       </div>)}
+      {hasUnsaved && <p role="status">Unsaved permission changes. Save before connecting or restarting.</p>}
       <div className="actions editor-footer">
-        <button disabled={busy} onClick={() => void update('save')}>Save grants</button>
-        <button className="primary" disabled={busy || !selected.length} onClick={() => void update('routine')}>Authorize routine operations</button>
-        <button disabled={busy || !access.available || !access.revision} onClick={() => void update('attach')}>
+        <button className="primary" disabled={busy} onClick={() => void update('save')}>Save reviewed grants</button>
+        <button disabled={busy || hasUnsaved || !access.available || !access.revision} onClick={() => void update('attach')}>
           {access.attached ? 'Restart tunnel' : 'Connect and restart tunnel'}
         </button>
       </div>
