@@ -114,7 +114,7 @@ fn call(app: &AppHandle, action: &str, data: Value) -> Result<Value, String> {
 #[tauri::command]
 async fn adm(app: AppHandle, action: String, mut data: Value) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if action.starts_with("self_update_") || action == "desktop_start" {
+        if (action.starts_with("self_update_") && action != "self_update_status") || action == "desktop_start" {
             return Err("Use the native update controls.".into());
         }
         if action == "ui_control_capture" {
@@ -200,12 +200,31 @@ async fn adm_update_install(app: AppHandle, expected: String) -> Result<(), Stri
     let current = app.package_info().version.to_string();
     let a = app.clone();
     let target = expected.clone();
-    tauri::async_runtime::spawn_blocking(move || call(&a, "self_update_begin", json!({"current":current,"target":target})))
+    tauri::async_runtime::spawn_blocking(move || call(&a, "self_update_prepare", json!({"current":current,"target":target})))
         .await.map_err(|e| e.to_string())??;
     // Fail closed if the installer fails: the on-disk bundle may have changed.
     update.install(bytes).map_err(|e| format!("Install failed; queue remains held. See self-update recovery instructions: {e}"))?;
     app.restart();
 }
+
+#[tauri::command]
+async fn adm_update_resume(app: AppHandle) -> Result<(), String> {
+    if INSTALLING.swap(true, Ordering::AcqRel) {
+        return Err("An update is already running.".into());
+    }
+    let _guard = InstallGuard;
+    let version = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        if call(&app, "desktop_start", json!({ "current": version }))? == Value::Bool(true) {
+            Ok(())
+        } else {
+            Err("Install the prepared ADM version before resuming the health check.".into())
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -263,7 +282,7 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![adm, adm_update_check, adm_update_install])
+        .invoke_handler(tauri::generate_handler![adm, adm_update_check, adm_update_install, adm_update_resume])
         .build(tauri::generate_context!())
         .expect("Unable to initialize AppDateManager")
         .run(|_app, _event| {

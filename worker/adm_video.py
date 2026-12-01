@@ -418,6 +418,7 @@ def serve(payload):
     deadline=time.monotonic()+payload["seconds"]
     expires=time.time()+payload["seconds"]
     last_input=None
+    active_input=None
     input_thread=None
     input_result=[]
     def apply(pending):

@@ -655,8 +655,26 @@ class LabRun:
     def require_device(self, role):
         row = self.pair[role]
         base = self.device(role)
-        if self.text(base + ["get-state"], "Check selected device") != "device":
-            raise ValueError("Assigned device is offline or unauthorized")
+        try:
+            online = self.text(base + ["get-state"], "Check selected device") == "device"
+        except Failed:
+            online = False
+        if not online:
+            if row["avd"]:
+                raise ValueError("Assigned emulator is offline or unauthorized")
+            self.verified.discard(role)
+            serial = row["serial"]
+            # Recover only the selected assigned wireless endpoint. USB devices
+            # must be reattached and unlocked by the local operator.
+            host, separator, port = serial.rpartition(":")
+            if separator and port.isdecimal():
+                try:
+                    wireless(self.runner.env, "connect", host.strip("[]"), int(port))
+                    online = self.text(base + ["get-state"], "Recheck assigned wireless device") == "device"
+                except (Failed, ValueError, OSError, subprocess.TimeoutExpired):
+                    online = False
+            if not online:
+                raise ValueError("Assigned phone is offline or unauthorized. Reconnect it, approve USB or wireless debugging, then retry the failed scenario.")
         if row["avd"] and not avd_matches(row["avd"], self.text(base + ["emu", "avd", "name"], "Verify AVD identity")):
             raise ValueError("Assigned serial is not running the selected AVD")
         if self.text(base + ["shell", "getprop", "sys.boot_completed"], "Check Android boot") != "1":

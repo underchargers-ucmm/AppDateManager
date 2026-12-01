@@ -1,5 +1,6 @@
 """Local, revision-checked feature/subfeature contracts and managed file write protection."""
 import contextlib
+import json
 import re
 import time
 import uuid
@@ -9,6 +10,7 @@ from adm_store import SHA, database, project_row, setting, put_setting, workspac
 MAX_FEATURES = 500
 LEVELS = {"unlocked", "protected", "locked"}
 ID = re.compile(r"[a-f0-9]{32}")
+TEST_KINDS = ("unit", "integration", "ui")
 
 
 def key(project):
@@ -26,7 +28,11 @@ def snapshot(db, project):
 def status(project):
     with database() as db:
         data = snapshot(db, project)
-        return {**data, "baseline": setting(db, "regression_baseline:" + project, None)}
+        recent = db.execute("""SELECT value FROM settings WHERE key LIKE ?
+                            ORDER BY json_extract(value,'$.at') DESC LIMIT 30""",
+                            ("regression_history:" + project + ":%",))
+        return {**data, "baseline": setting(db, "regression_baseline:" + project, None),
+                "history": [json.loads(row["value"]) for row in recent]}
 
 
 def pin_baseline(project, sha, expected, approved):
@@ -40,16 +46,62 @@ def pin_baseline(project, sha, expected, approved):
             raise ValueError("Regression registry changed; reload before pinning")
         if current.get("remote_sha") != sha:
             raise ValueError("Fetch the project head and review its full commit before pinning")
+        required = required_checks(data)
+        if required:
+            evidence = setting(db, evidence_key(project, sha, expected), None)
+            if (not evidence or evidence["configuration"] != current["revision"]
+                    or not required <= set(evidence["checks"])
+                    or not db.execute("SELECT 1 FROM jobs WHERE id=? AND state='success'", (evidence["job"],)).fetchone()):
+                raise ValueError("Run the reviewed head validation and pass its required checks before pinning.")
         value = {"sha": sha, "revision": expected, "repo": current["repo"], "branch": current["branch"]}
         put_setting(db, "regression_baseline:" + project, value)
+        record_history(db, project, "baseline", value)
         return value
+
+
+
+def record_history(db, project, operation, fields):
+    put_setting(db, f"regression_history:{project}:{uuid.uuid4().hex}",
+                {"operation": operation, "at": time.time(), **fields})
+
+
+def evidence_key(project, sha, revision):
+    return f"regression_evidence:{project}:{sha}:{revision}"
+
+
+def required_checks(data):
+    records = {item["id"]: item for item in data["features"]}
+    return {check for item in records.values()
+            if any(parent["protection"] != "unlocked" for parent in chain(records, item))
+            for check in item.get("checks", ())}
+
+
+def review_target(db, project, sha, expected, approved):
+    if approved is not True or type(expected) is not int or not isinstance(sha, str) or not SHA.fullmatch(sha):
+        raise ValueError("Approve validation of the exact fetched head and current feature registry")
+    data = snapshot(db, project["id"])
+    if project["remote_sha"] != sha or data["revision"] != expected:
+        raise ValueError("The fetched head or feature registry changed. Review the target again.")
+    checks = required_checks(data)
+    if not checks or any(not project["commands"].get(check) for check in checks):
+        raise ValueError("Configure an ADM test command for every required feature check.")
+    return {"revision": expected, "checks": [check for check in TEST_KINDS if check in checks], "configuration": project["revision"]}
+
+
+def record_validation(db, project, job, review):
+    current = project_row(db, project)
+    if review_target(db, current, job["sha"], review["revision"], True) != review:
+        raise ValueError("The approved regression validation target changed.")
+    value = {"operation": "validation", "at": time.time(), "sha": job["sha"], "job": job["id"], **review}
+    put_setting(db, evidence_key(project, job["sha"], review["revision"]), value)
+    record_history(db, project, "validation", value)
 
 
 def protected_rules(data):
     records = {item["id"]: item for item in data["features"]}
     return sorted({rule for item in records.values()
                    if any(x["protection"] != "unlocked" for x in chain(records, item))
-                   for rule in item["paths"]})
+                   for rule in (*item["paths"], *item.get("dependencies", ()))})
 
 
 def check_commit(runner, checkout, project, sha, git, ensure_commit):
@@ -70,12 +122,14 @@ def check_commit(runner, checkout, project, sha, git, ensure_commit):
     ensure_commit(base)
     # Use literal Git pathspecs, including descendant files for folder rules.
     # Comparing trees also detects additions, removals, mode changes and renames.
-    for path in paths:
+    for start in range(0, len(paths), 128):
         runner.check()
         diff = git(runner, checkout, ["--literal-pathspecs", "diff", "--name-only", "--no-renames",
-                   base, sha, "--", path.rstrip("/")], "Check protected source paths")
+                   base, sha, "--", *(path.rstrip("/") for path in paths[start:start + 128])], "Check protected source paths")
         if diff:
-            raise ValueError("Regression Guard: protected source changed relative to the reviewed baseline; review locally")
+            affected = sorted({feature["name"] for path in diff.splitlines() for feature in blockers(data, path)})
+            suffix = (" Affected features: " + ", ".join(affected[:12]) + ".") if affected else ""
+            raise ValueError("Regression Guard: protected source changed relative to the reviewed baseline; review locally." + suffix)
     runner.log("Regression Guard: protected paths match reviewed source baseline")
 
 
@@ -153,18 +207,25 @@ def save(project, expected, feature, approved, local=False):
                 raise ValueError("Enable feature protection locally")
             if parent and any(x["protection"] != "unlocked" for x in chain(records, records[parent])):
                 raise ValueError("Protected feature hierarchy can only be changed locally")
+        tests = feature.get("checks", old.get("checks", []) if old else [])
+        if not isinstance(tests, list) or any(not isinstance(test, str) or test not in TEST_KINDS for test in tests):
+            raise ValueError("Select configured unit, integration or UI checks")
+        if not local and (tests or feature.get("dependencies")):
+            raise ValueError("Configure feature dependencies and required tests locally")
         item = {"id": ident, "parent_id": parent,
                 "name": text_field(feature.get("name"), "feature name", 160),
                 "contract": text_field(feature.get("contract"), "feature contract", 16000),
                 "protection": level, "paths": rules(feature.get("paths", [])),
-                "updated": time.time()}
+                "dependencies": rules(feature.get("dependencies", old.get("dependencies", []) if old else [])),
+                "checks": sorted(set(tests)), "updated": time.time()}
         records[ident] = item
         list(chain(records, item))
         # Protect the exact record paths and all descendants' registered paths.
-        if level != "unlocked" and not item["paths"] and not any(x["parent_id"] == ident for x in records.values()):
+        if level != "unlocked" and not (item["paths"] or item["dependencies"]) and not any(x["parent_id"] == ident for x in records.values()):
             raise ValueError("Register protected file paths or child features before locking")
         result = {"revision": expected + 1, "repo": current["repo"], "features": list(records.values())}
         put_setting(db, key(project), result)
+        record_history(db, project, "feature", {"revision": result["revision"], "before": old, "after": item})
         return result
 
 
@@ -172,7 +233,7 @@ def blockers(data, path):
     records = {item["id"]: item for item in data["features"]}
     result = []
     for item in records.values():
-        if not any(path == rule or (rule.endswith("/") and path.startswith(rule)) for rule in item["paths"]):
+        if not any(path == rule or (rule.endswith("/") and path.startswith(rule)) for rule in (*item["paths"], *item.get("dependencies", ()))):
             continue
         protected = next((x for x in chain(records, item) if x["protection"] != "unlocked"), None)
         if protected:
@@ -209,9 +270,12 @@ def merge_cloud_feature(db, project, row, expected):
         raise ValueError("Feature registry limit reached")
     item = {"id":ident,"parent_id":parent,"name":text_field(row["name"],"feature name",160),
             "contract":text_field(row["contract"],"feature contract",16000),
-            "protection":"unlocked","paths":old["paths"] if old else [],"updated":time.time()}
+            "protection":"unlocked","paths":old["paths"] if old else [],
+            "dependencies":old.get("dependencies", []) if old else [], "checks":old.get("checks", []) if old else [],
+            "updated":time.time()}
     records[ident] = item
     list(chain(records,item))
     result = {**data,"revision":expected+1,"features":list(records.values())}
     put_setting(db,key(project),result)
+    record_history(db, project, "feature", {"revision": result["revision"], "before": old, "after": item})
     return result

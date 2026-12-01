@@ -1,0 +1,61 @@
+"""Exercise the actual MCP stdio transport against isolated state."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import adm_permissions as permissions
+import adm_store as store
+
+try:
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+except ImportError:
+    ClientSession = None
+
+
+@unittest.skipUnless(ClientSession is not None, "MCP package is not installed")
+class McpStdioTests(unittest.IsolatedAsyncioTestCase):
+    def unpack(self, reply):
+        self.assertFalse(reply.isError, str(reply.content))
+        return reply.structuredContent if reply.structuredContent is not None else json.loads(reply.content[0].text)
+
+    async def test_full_profile_refresh_and_local_release_boundary(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "ROOT", Path(folder).resolve()):
+            with store.database() as db:
+                project = store.save_project(db, {"name": "Authorized", "repo": folder,
+                                                  "ota": {"channel": "preview"}})["id"]
+                other = store.save_project(db, {"name": "Other", "repo": folder})["id"]
+            server = Path(__file__).resolve().parents[1] / "mcp_server.py"
+            configuration = StdioServerParameters(
+                command=sys.executable, args=[str(server), "--project", project, "--allow", "publish_ota"],
+                env={"ADM_DATA_DIR": folder, "PYTHONPATH": os.environ.get("PYTHONPATH", "")},
+            )
+            async with stdio_client(configuration) as (receive, send), ClientSession(receive, send) as session:
+                await session.initialize()
+                tools = {entry.name for entry in (await session.list_tools()).tools}
+                self.assertTrue({"classify_project_ota", "open_project_shell", "get_project_keys",
+                                 "recover_built_apk", "run_physical_devices",
+                                 "validate_project_environment", "request_project_release"} <= tools)
+                info = self.unpack(await session.call_tool("get_adm_capabilities"))
+                self.assertEqual(info["protocol_revision"], 6)
+                self.assertNotIn("recover_artifact", info["project_grants"][project])
+                target = {"sha": "a" * 40, "channel": "preview"}
+                direct = await session.call_tool("publish_ota", {"project": project, **target, "approved": True})
+                self.assertTrue(direct.isError)
+
+                permissions.set_development(project, "full_development", 0, True)
+                info = self.unpack(await session.call_tool("get_adm_capabilities"))
+                self.assertEqual(info["granted_projects"], [project])
+                self.assertTrue({"classify_ota", "interactive_terminal", "read_project_keys", "recover_artifact",
+                                 "run_assigned_device", "validate_project_keys"} <= set(info["project_grants"][project]))
+                self.assertTrue((await session.call_tool("get_project_keys", {"project": other})).isError)
+                self.assertFalse((await session.call_tool("backup_project_environment", {"project": project})).isError)
+                proposed = await session.call_tool("request_project_release",
+                                                   {"project": project, "operation": "publish", "target": target})
+                self.assertEqual(self.unpack(proposed)["state"], "pending")
+                with store.database() as db:
+                    self.assertIsNone(db.execute("SELECT 1 FROM jobs").fetchone())

@@ -9,7 +9,7 @@ import time
 from mcp.server.fastmcp import FastMCP, Image
 
 from adm_store import ACTIVE, database, integer, project_row, setting
-from adm_worker import bundle_version, call as worker_call, configured_env, project_environment, worker_active
+from adm_worker import bundle_version, call as worker_call, project_environment, worker_active
 import adm_android
 import adm_remote
 import adm_permissions as permissions
@@ -23,6 +23,8 @@ PROFILE = None
 
 
 def access():
+    if bundle_version() != START_VERSION:
+        raise ValueError("ADM was updated. Restart the configured MCP tunnel service.")
     policy = permissions.grants(PROFILE).get("projects", {}) if PROFILE else {project: ALLOWED for project in PROJECTS}
     with database() as db:
         return {project: permissions.effective(db, project, ops) for project, ops in policy.items()}
@@ -45,9 +47,8 @@ def routine_approval(project, approved):
 
 
 def require_release_route(project):
-    with database() as db:
-        if permissions.development(db, project)["profile"] is not None:
-            raise ValueError("Request the exact release through request_project_release for local approval")
+    scoped(project)
+    raise ValueError("Request the exact release through request_project_release for local approval")
 
 
 START_VERSION = bundle_version()
@@ -227,8 +228,9 @@ def rollback_release(project: str, release: int, sha: str, channel: str, approve
                           "release": release, "approved": approved})
 
 def scoped(project):
-    if bundle_version() != START_VERSION:
-        raise ValueError("ADM was updated. Restart the configured MCP tunnel service.")
+    with database() as db:
+        if setting(db, "self_update_pending", None):
+            raise ValueError("ADM is updating. Retry when the installed worker has passed its health checks.")
     if project not in access():
         raise ValueError("Grant this project scope locally before using the MCP tool")
     permissions.seen(PROFILE, START_VERSION)
@@ -237,10 +239,15 @@ def scoped(project):
 @mcp.tool()
 def get_adm_capabilities() -> dict:
     """Report this MCP process version and explicit local operation grants."""
+    installed = bundle_version()
+    if installed != START_VERSION:
+        return {"protocol_revision": permissions.PROTOCOL, "bundle_version": START_VERSION,
+                "installed_version": installed, "restart_required": True,
+                "granted_operations": [], "granted_projects": [], "project_grants": {}}
     current_access = access()
     permissions.seen(PROFILE, START_VERSION)
     return {"protocol_revision": permissions.PROTOCOL, "bundle_version": START_VERSION,
-            "installed_version": bundle_version(), "restart_required": bundle_version() != START_VERSION,
+            "installed_version": installed, "restart_required": False,
             "granted_operations": sorted(set().union(*current_access.values())),
             "granted_projects": sorted(current_access),
             "project_grants": {project: sorted(ops) for project, ops in current_access.items()},
@@ -500,7 +507,6 @@ def read_project_terminal(project: str, job: int, after: int = 0, limit: int = 1
 def send_project_terminal_input(project: str, job: int, answer: str) -> bool:
     """Send a locally permitted Enter, Yes or No answer to the project's active session."""
     grant("start_project_terminal", project)
-    approved = routine_approval(project, approved)
     return call("terminal_input", {"project": project, "job": job, "answer": answer})
 
 
@@ -593,7 +599,6 @@ def remove_test_media(project: str, role: str, fixture: str, approved: bool = Fa
 def get_device_lab_result(project: str, job: int) -> dict:
     """Read scoped Device Lab step results and evidence identifiers, without exposing unrelated device data."""
     grant("run_device_lab", project)
-    approved = routine_approval(project, approved)
     with database() as db:
         if setting(db, "device_lab_enabled:" + project, False) is not True:
             raise ValueError("Local Device Lab evidence sharing is disabled")
@@ -626,7 +631,6 @@ def get_device_live_frame(project: str, job: int) -> Image:
 def get_device_lab_screenshot(project: str, job: int, artifact: int) -> Image:
     """Return an explicitly captured test-app screenshot from an authorized Device Lab run."""
     grant("run_device_lab", project)
-    approved = routine_approval(project, approved)
     data = call("device_lab_screen", {"project": project, "job": job, "artifact": artifact})
     return Image(data=base64.b64decode(data, validate=True), format="png")
 
@@ -764,19 +768,7 @@ def validate_project_environment(project: str) -> dict:
 def backup_project_environment(project: str) -> dict:
     """Save the project's environment profile and assignment references."""
     grant("update_project_environment", project)
-    approved = routine_approval(project, approved)
     return call("environment_configure", {"project": project, "operation": "backup"})
-
-
-@mcp.tool()
-def copy_project_key(project: str, credential: str, destinations: list[dict]) -> list[str]:
-    """Copy an assigned development credential independently to scoped projects. Each destination supplies project, env_name and environment."""
-    grant("validate_project_keys", project)
-    for item in destinations:
-        grant("validate_project_keys", item["project"])
-        if item.get("environment") != "development":
-            raise ValueError("Copy credentials into other environments in the local Key Manager")
-    return call("key_manager_change", {"operation": "copy", "source_project": project, "id": credential, "destinations": destinations})
 
 
 @mcp.tool()
@@ -842,8 +834,10 @@ def run_physical_devices(project: str, serials: list[str], steps: list[dict], ar
     grant("run_assigned_device", project)
     from adm_device_lab import EMULATOR_ONLY, validate_steps
     steps = validate_steps(steps)
-    if any(step["action"] in EMULATOR_ONLY or step["action"] == "maestro" for step in steps):
-        raise ValueError("Use physical-device app actions")
+    if any(step["action"] in EMULATOR_ONLY or step["action"] in {"maestro", "gallery_remove"} for step in steps):
+        raise ValueError("Use physical-device app actions. Remove test media from the locally approved Device Lab workflow.")
+    if any(step["action"] == "remote_preview" for step in steps):
+        grant("view_device_live_frames", project)
     return call("queue", {"project": project, "kind": "device_lab", "physical_devices": serials,
                           "steps": steps, "artifact": artifact, "approved": True})
 

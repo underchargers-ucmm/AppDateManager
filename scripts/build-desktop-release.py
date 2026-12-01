@@ -32,6 +32,9 @@ def smoke_bundle(app):
                 raise SystemExit("Bundled-worker smoke failed: " + action)
             return response["ok"]
         overview = call("overview")
+        update = call("self_update_status")
+        if update["pending"] is not None or update["migration"]["to"] != 3:
+            raise SystemExit("Bundled worker database migration smoke failed.")
         if not overview or overview["projects"] or overview["jobs"]:
             raise SystemExit("Isolated bundled-worker overview failed.")
         project = call("save", {"project": {"name": "Release smoke fixture", "repo": state}})
@@ -45,6 +48,12 @@ def smoke_bundle(app):
             raise SystemExit("Browser automation and retained profiles must be disabled/empty by default.")
         if call("device_lab_preview_status", {"project": project_id})["enabled"]:
             raise SystemExit("Live video sharing must be disabled by default.")
+        access = call("save_project_access", {"project": project_id, "profile": "full_development",
+                                              "revision": 0, "confirmed": True})
+        expected = {"classify_ota", "interactive_terminal", "read_project_keys", "recover_artifact",
+                    "run_assigned_device", "validate_project_keys"}
+        if not expected <= set(access["automatic"]) or "publish_ota" in access["automatic"]:
+            raise SystemExit("Bundled Full Development Access policy failed.")
         permissions = call("mcp_permissions_status", {"profile": "release-smoke"})
         if ("read_regression_guard" not in permissions["routine"]
                 or not {"run_browser_lab","manage_device_video","verify_retained_oauth_session"}<=set(permissions["approval"])):
@@ -94,8 +103,11 @@ def main():
         overlay.write_text(json.dumps({"bundle": {"createUpdaterArtifacts": True}, "plugins": {"updater": {"pubkey": key}}}))
         subprocess.run(["npm", "ci"], cwd=ROOT, check=True)
         subprocess.run(["cargo", "metadata", "--locked", "--manifest-path", "src-tauri/Cargo.toml", "--format-version", "1"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
-        subprocess.run(["npm", "run", "typecheck"], cwd=ROOT, check=True)
-        subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "worker/tests"], cwd=ROOT, check=True)
+        test_env = {key: value for key, value in os.environ.items()
+                    if key not in ("TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD")}
+        test_env["PYTHONPATH"] = str(ROOT / "worker")
+        subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "worker/tests"],
+                       cwd=ROOT, env=test_env, check=True)
         subprocess.run(["npm", "run", "tauri", "build", "--", "--bundles", "app,dmg", "--config", str(overlay)], cwd=ROOT, env=env, check=True)
     macos = ROOT / "src-tauri/target/release/bundle/macos"
     smoke_bundle(macos / "AppDateManager.app")

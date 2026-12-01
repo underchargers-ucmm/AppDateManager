@@ -209,6 +209,72 @@ class DevelopmentTests(unittest.TestCase):
             recovery.run(runner, project, attempt, {"sha": failed["sha"], "source_job": number}, dest,
                          mock.Mock(), worker.version_guard, worker.record_artifact)
 
+    def test_interrupted_build_keeps_retained_apk_for_independent_validation(self):
+        with store.database() as db:
+            project = store.project_row(db, self.a)
+            number = store.queue(db, project, "build", {"sha": "a" * 40})
+            db.execute("UPDATE jobs SET state='running',attempt=1,started=1 WHERE id=?", (number,))
+            running = dict(db.execute("SELECT * FROM jobs WHERE id=?", (number,)).fetchone())
+        work = self.root / "artifacts" / str(number)
+        apk = self.root / "release.apk"
+        apk.write_bytes(b"fixture APK bytes")
+        staged = recovery.stage(running, project, apk, work)
+        runner = mock.Mock()
+        runner.redact.side_effect = lambda value: value
+        with recovery.stage_receipt(runner, running, "compilation", ["gradlew", "assembleRelease"]):
+            pass
+        worker.recover()
+        with store.database() as db:
+            row = db.execute("SELECT * FROM jobs WHERE id=?", (number,)).fetchone()
+            self.assertEqual(row["state"], "failed")
+        self.assertEqual(worker.call("job_diagnostic", {"id": number})["recovery"], "recover_compiled_apk")
+        self.assertEqual(recovery.inventory(self.a)["candidates"][0]["job"], number)
+        self.assertEqual(staged.read_bytes(), apk.read_bytes())
+
+    def test_required_regression_checks_are_bound_to_reviewed_head(self):
+        import adm_regression as guard
+        sha = "a" * 40
+        with store.database() as db:
+            project = store.project_row(db, self.a)
+            store.save_project(db, {**project, "commands": {"unit": ["true"]}})
+            db.execute("UPDATE projects SET remote_sha=? WHERE id=?", (sha, self.a))
+        record = guard.save(self.a, 0, {"name": "Login", "contract": "Preserve successful login",
+            "paths": ["src/login.ts"], "dependencies": ["src/auth/"], "checks": ["unit"],
+            "protection": "protected"}, True, local=True)
+        self.assertEqual(guard.blockers(record, "src/auth/session.ts")[0]["name"], "Login")
+        with self.assertRaisesRegex(ValueError, "required checks"):
+            guard.pin_baseline(self.a, sha, record["revision"], True)
+        with store.database() as db:
+            current = store.project_row(db, self.a)
+            review = guard.review_target(db, current, sha, record["revision"], True)
+            number = store.queue(db, current, "tests", {"sha": sha, "regression_review": review})
+            db.execute("UPDATE jobs SET state='success' WHERE id=?", (number,))
+            guard.record_validation(db, self.a, {"id": number, "sha": sha}, review)
+        self.assertEqual(guard.pin_baseline(self.a, sha, record["revision"], True)["sha"], sha)
+        self.assertEqual({entry["operation"] for entry in guard.status(self.a)["history"]},
+                         {"baseline", "feature", "validation"})
+
+    def test_ota_classification_reports_missing_baseline_and_channel_mismatch(self):
+        import adm_expo as expo
+        with store.database() as db:
+            project = store.project_row(db, self.a)
+            store.save_project(db, {**project, "adapter": "expo", "ota": {
+                "project": "49d6e004-86de-4f62-97e0-9594aed71b28", "profile": "preview",
+                "channel": "preview", "environment": "development"}})
+            project = store.project_row(db, self.a)
+        runner = mock.Mock()
+        self.assertEqual(expo.classify(runner, self.root, project)["classification"], "baseline_required")
+        actual = {"channel": "preview", "runtime": "a" * 40, "sha1": "b" * 40, "sha256": "c" * 64}
+        with mock.patch.object(expo, "candidate", return_value=actual):
+            with store.database() as db:
+                db.execute("INSERT INTO baselines VALUES(?,?)", (self.a, store.encode({**actual, "source": "adb", "channel": "old"})))
+            receipt = expo.classify(runner, self.root, project)
+            self.assertEqual(receipt["classification"], "native_rebuild_required")
+            self.assertEqual(receipt["mismatches"], ["channel"])
+            with store.database() as db:
+                db.execute("UPDATE baselines SET metadata=?", (store.encode({**actual, "source": "adb"}),))
+            self.assertEqual(expo.classify(runner, self.root, project)["classification"], "ota_compatible")
+
     def test_real_pty_prompt_and_command_input(self):
         root = files.directory(self.a)
         root.mkdir(parents=True)

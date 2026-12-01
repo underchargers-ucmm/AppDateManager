@@ -1,19 +1,25 @@
 """SQLite state and validated configuration shared by desktop, worker and MCP."""
 import configparser
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import pathlib
 import re
 import sqlite3
+import subprocess
+import sys
 import time
+import tempfile
 import uuid
 
+SCHEMA_VERSION = 3
 APP_ID = "com.underchargers.appdatemanager"
 # Canonicalize the trusted state root once (Darwin /var -> /private/var).
 # Keep strict symlink checks for repository-controlled artifact paths.
-ROOT = pathlib.Path(os.environ.get("ADM_DATA_DIR", pathlib.Path.home() / "Library/Application Support" / APP_ID)).expanduser().resolve()
+DEFAULT_ROOT = (pathlib.Path.home() / "Library/Application Support" / APP_ID).resolve()
+ROOT = pathlib.Path(os.environ.get("ADM_DATA_DIR", DEFAULT_ROOT)).expanduser().resolve()
 SHA = re.compile(r"[a-f0-9]{40}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -89,48 +95,203 @@ CREATE TABLE IF NOT EXISTS development_approvals(
 def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
+class MigrationError(ValueError):
+    """An actionable, credential-free database diagnostic."""
+
+
+def schema_version(db):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if not 0 <= version <= SCHEMA_VERSION:
+        raise MigrationError(f"Database schema {version} is unsupported by this ADM (maximum {SCHEMA_VERSION}). "
+                             "Install a compatible ADM version before opening this database.")
+    return version
+
+
+def check_integrity(db):
+    if [row[0] for row in db.execute("PRAGMA integrity_check")] != ["ok"]:
+        raise MigrationError("SQLite integrity check failed. Preserve the database and its WAL for recovery.")
+    if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise MigrationError("SQLite foreign-key check failed. Preserve the database and its WAL for recovery.")
+
+
+def backup_database(path):
+    """Snapshot committed state, including WAL pages, under the caller's write reservation."""
+    directory = path.parent / "database-backups"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    if directory.resolve() != directory:
+        raise MigrationError("Database backup directory must be a local directory inside ADM state.")
+    fd, name = tempfile.mkstemp(prefix=".backup-", dir=directory)
+    os.close(fd)
+    staged = pathlib.Path(name)
+    destination = directory / f"jobs-{time.time_ns()}.sqlite"
+    try:
+        with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=15)) as source:
+            with contextlib.closing(sqlite3.connect(staged)) as copy:
+                source.backup(copy)
+                check_integrity(copy)
+        with staged.open("rb") as stream:
+            os.fsync(stream.fileno())
+        staged.rename(destination)
+        dir_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+        return destination.name
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def tables(db):
+    return {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def columns(db, table):
+    return tuple(row[1] for row in db.execute("SELECT * FROM pragma_table_info(?)", (table,)))
+
+
+JOB_COLUMNS = ("id", "project", "kind", "sha", "state", "detail", "snapshot", "request", "attempt",
+               "cancel", "queued", "available", "started", "finished")
+EXPERIMENTAL_JOB_COLUMNS = ("id", "project", "sha", "kind", "state", "detail")
+
+
+def repair_job_table(db, existing):
+    if "legacy_jobs" not in existing or columns(db, "legacy_jobs") != JOB_COLUMNS:
+        return False
+    if "jobs" not in existing or columns(db, "jobs") != JOB_COLUMNS:
+        raise MigrationError("Found an unexpected jobs table beside ADM's archived job records. Review the backup.")
+    if db.execute("SELECT 1 FROM jobs LIMIT 1").fetchone():
+        raise MigrationError("Both jobs tables contain live records. Preserve both tables and reconcile their IDs from the backup.")
+    # The 0.4.x downgrade renamed the authoritative table and created an empty
+    # replacement. SQLite redirected the existing child references to the old table.
+    for child in ("logs", "artifacts", "releases", "development_approvals"):
+        if child not in existing:
+            continue
+        targets = [row["table"] for row in db.execute("SELECT * FROM pragma_foreign_key_list(?)", (child,))
+                   if row["from"] == "job"]
+        if targets != ["legacy_jobs"]:
+            raise MigrationError("The archived jobs table has ambiguous references. Review the verified backup.")
+    db.execute("DROP TABLE jobs")
+    db.execute("ALTER TABLE legacy_jobs RENAME TO jobs")
+    return True
+
+
+def migrate_keychain(db):
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS key_legacy_identity
+                  ON key_entries(legacy_project,legacy_name) WHERE legacy_project IS NOT NULL""")
+    for row in db.execute("SELECT * FROM credentials").fetchall():
+        project, name, updated = row["project"], row["name"], row["updated"]
+        entry = db.execute("SELECT id FROM key_entries WHERE legacy_project=? AND legacy_name=?", (project, name)).fetchone()
+        if entry:
+            # A user may have moved, replaced or removed an old assignment since
+            # migration. Never overwrite their current Key Manager configuration.
+            continue
+        if db.execute("SELECT 1 FROM key_assignments WHERE project=? AND environment='legacy' AND env_name=?",
+                      (project, name)).fetchone():
+            raise MigrationError("An existing Key Manager assignment conflicts with legacy credential metadata. "
+                                 "Review the assignments locally. Keychain values are unchanged.")
+        ident = uuid.uuid4().hex
+        provider, kind = {
+            "EXPO_TOKEN": ("Expo", "access_token"),
+            "GITHUB_TOKEN": ("GitHub", "access_token"),
+            "ADM_STORE_PASSWORD": ("Android", "signing_password"),
+            "ADM_KEY_PASSWORD": ("Android", "signing_password"),
+        }.get(name, ("Custom", "environment_variable"))
+        db.execute("""INSERT INTO key_entries
+            (id,slot,legacy_project,legacy_name,label,provider,kind,env_name,environment,description,created,updated)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   (ident, name, project, name, name, provider, kind, name, "legacy", "", updated, updated))
+        db.execute("INSERT INTO key_assignments VALUES(?,?,?,?,0)", (ident, project, name, "legacy"))
+        db.execute("INSERT INTO key_history(credential,project,operation,created) VALUES(?,?,?,?)",
+                   (ident, project, "migrated", time.time()))
+
+
+@contextlib.contextmanager
+def migration_worker_lock():
+    # Older supported schedulers also take this lock and pass it to their child
+    # supervisor. Hold it across the snapshot and the committed migration.
+    with (ROOT / "worker.lock").open("a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise MigrationError("An ADM worker or supervised command is active. Stop the worker and unload "
+                                 "its launch agent before restarting this upgrade.") from None
+        yield
+
+
+
+def verify_migration_agents():
+    if sys.platform != "darwin" or ROOT != DEFAULT_ROOT:
+        return
+    prefix = f"gui/{os.getuid()}/"
+    script = str(pathlib.Path(__file__).resolve().with_name("adm_worker.py")).encode()
+    for label in ("com.underchargers.adm.worker", APP_ID + ".worker"):
+        try:
+            status = subprocess.run(["/bin/launchctl", "print", prefix + label], capture_output=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            raise MigrationError("Could not verify ADM login agents. Check launchd before upgrading.") from None
+        if status.returncode == 0 and (label != APP_ID + ".worker" or script not in status.stdout):
+            raise MigrationError(f"Outdated login agent {label} is loaded. Stop it before upgrading the database.")
+
+def migrate(db, path):
+    backup = None
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            version = schema_version(db)
+            if version == SCHEMA_VERSION:
+                return
+            with migration_worker_lock():
+                verify_migration_agents()
+                existing = tables(db)
+                if existing:
+                    backup = backup_database(path)
+                repaired = repair_job_table(db, existing)
+                if version == 0 and "jobs" in existing and not repaired:
+                    old = columns(db, "jobs")
+                    if old == EXPERIMENTAL_JOB_COLUMNS and "legacy_jobs" not in existing:
+                        db.execute("ALTER TABLE jobs RENAME TO legacy_jobs")
+                    elif old != JOB_COLUMNS:
+                        raise MigrationError("Unrecognized ADM jobs table. Inspect the verified backup before migration.")
+                elif version != 0 and not repaired and columns(db, "jobs") != JOB_COLUMNS:
+                    raise MigrationError("The authoritative jobs table does not match this schema.")
+                for statement in (SCHEMA + DEVELOPMENT_SCHEMA).split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                if version == 0 and "projects" not in existing:
+                    migrate_desktop(db)
+                # A database already on schema 2 may intentionally have removed
+                # migrated entries. Only import legacy metadata on older schemas.
+                if version < 2:
+                    migrate_keychain(db)
+                else:
+                    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS key_legacy_identity
+                                  ON key_entries(legacy_project,legacy_name) WHERE legacy_project IS NOT NULL""")
+                check_integrity(db)
+                put_setting(db, "schema_migration", {"from": version, "to": SCHEMA_VERSION, "backup": backup,
+                                                     "recovered_jobs": repaired, "finished": time.time()})
+                db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                db.commit()
+    except (MigrationError, OSError, sqlite3.Error) as error:
+        detail = str(error) if isinstance(error, MigrationError) else (
+            "The migration could not be committed. Check available disk space, database permissions and duplicate legacy metadata.")
+        if backup:
+            detail += f" Verified pre-upgrade backup: database-backups/{backup}."
+        raise MigrationError(detail) from None
+
+
 @contextlib.contextmanager
 def database():
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd = os.open(ROOT / "jobs.sqlite", os.O_CREAT | os.O_RDONLY, 0o600)
-    os.close(fd)
-    with contextlib.closing(sqlite3.connect(ROOT / "jobs.sqlite", timeout=15)) as db:
+    path = ROOT / "jobs.sqlite"
+    if not path.exists():
+        fd = os.open(path, os.O_CREAT | os.O_RDONLY, 0o600)
+        os.close(fd)
+    with contextlib.closing(sqlite3.connect(path, timeout=15)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if db.execute("PRAGMA user_version").fetchone()[0] < 2:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("BEGIN IMMEDIATE")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
-                if db.execute("SELECT 1 FROM sqlite_master WHERE name='jobs'").fetchone():
-                    db.execute("ALTER TABLE jobs RENAME TO legacy_jobs")
-                for statement in SCHEMA.split(";"):
-                    if statement.strip():
-                        db.execute(statement)
-                migrate_desktop(db)
-                db.execute("PRAGMA user_version=1")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 1:
-                for statement in DEVELOPMENT_SCHEMA.split(";"):
-                    if statement.strip():
-                        db.execute(statement)
-                # Point metadata at existing Keychain items. Migration never reads or changes a value.
-                for row in db.execute("SELECT * FROM credentials").fetchall():
-                    ident = uuid.uuid4().hex
-                    name = row["name"]
-                    provider, kind = {
-                        "EXPO_TOKEN": ("Expo", "access_token"),
-                        "GITHUB_TOKEN": ("GitHub", "access_token"),
-                        "ADM_STORE_PASSWORD": ("Android", "signing_password"),
-                        "ADM_KEY_PASSWORD": ("Android", "signing_password"),
-                    }.get(name, ("Custom", "environment_variable"))
-                    db.execute("""INSERT INTO key_entries
-                        (id,slot,legacy_project,legacy_name,label,provider,kind,env_name,environment,description,created,updated)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-                        (ident, name, row["project"], name, name, provider, kind, name, "legacy", "", row["updated"], row["updated"]))
-                    db.execute("INSERT INTO key_assignments VALUES(?,?,?,?,0)", (ident, row["project"], name, "legacy"))
-                    db.execute("INSERT INTO key_history(credential,project,operation,created) VALUES(?,?,?,?)",
-                               (ident, row["project"], "migrated", time.time()))
-                db.execute("PRAGMA user_version=2")
-            db.commit()
+        if schema_version(db) != SCHEMA_VERSION:
+            migrate(db, path)
         with db:
             yield db
 
@@ -379,6 +540,8 @@ def save_project(db, data):
     return project
 
 def queue(db, project, kind, request=None):
+    if setting(db, "self_update_pending", None):
+        raise ValueError("ADM self-update is holding the queue. Finish the installed update before queuing work.")
     request = {"credential_environment": setting(db, "environment_profile:" + project["id"], "development"), **(request or {})}
     sha = request.get("sha")
     if sha is not None and not SHA.fullmatch(sha):

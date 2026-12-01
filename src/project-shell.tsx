@@ -31,7 +31,7 @@ export function ProjectShell({project}: {project: Project}) {
         setAccess(permission);
         if (permission.profile === 'full_development' && permission.interactive_platform) {
           const items = await ask<Session[]>('list');
-          if (live) {setSessions(items); setSelected(id => id || items.find(item => item.status === 'running')?.id || '');}
+          if (live) {setSessions(items); setSelected(id => items.some(item => item.id === id) ? id : items.find(item => item.status === 'running')?.id ?? '');}
         }
       } catch (reason) {if (live) setError(String(reason));}
       finally {if (live) timer = setTimeout(poll, 2200);}

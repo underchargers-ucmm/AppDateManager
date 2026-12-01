@@ -4,6 +4,8 @@ ADM runs local build, validation, and release pipelines for multiple projects. A
 
 ## Install on macOS
 
+For the signed v0.5.1 build, a safe upgrade from v0.5.0, and the local acceptance steps, follow the [v0.5.1 release procedure](docs/RELEASE_0_5_1.md). The commands below build an unsigned local app for a fresh development setup.
+
 Requires macOS 12 or later, Xcode Command Line Tools, Homebrew, Rust, Node, and Python 3.11 or later. Install Homebrew from [brew.sh](https://brew.sh) first if needed. Run each line from Terminal. Complete the Xcode Command Line Tools prompt before proceeding.
 
 ```sh
@@ -58,7 +60,7 @@ Open **Projects → Access** and choose Read Only, Standard Development, or Full
 
 Prepare an independent checkout from **Development Files**. **Terminal** opens persistent project shells and keeps the existing recipes available. A shell session uses the scoped checkout and its own temporary home. Networked fetches, SDK installation, device control, signed builds, and releases use the corresponding ADM operations. The protected local shell injects explicitly assigned development credentials and keeps the checkout read-only. **Key Manager** and **Projects → Environment** manage assignments, validation, dotenv imports, and private local exports.
 
-**Artifacts → APK recovery** rechecks retained APKs from failed jobs before registering them. **Device Lab** supports individually assigned USB and wireless ADB phones and the existing emulator pair. Use **OTA Updates** to compare a source commit with an installed baseline. Approve an exact MCP publication, rollback, or rollout target from the release approvals panel.
+**Artifacts → APK recovery** rechecks retained APKs from failed jobs before registering them. **Live Logs** shows separate receipts for compilation, retention, validation, device checks and registration. **Device Lab** supports individually assigned USB and wireless ADB phones and the existing emulator pair. Use **OTA Updates** to compare a source commit with an installed baseline. Approve an exact MCP publication, rollback, or rollout target from the release approvals panel.
 
 Run the worker and frontend checks from the repository root.
 

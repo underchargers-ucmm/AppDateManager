@@ -61,7 +61,7 @@ def candidate(runner, cwd, project):
     return {**actual, "runtime": runtime, "fingerprint": runtime, "channel": project["ota"]["channel"],
             "sha1": project["android"]["sha1"], "sha256": project["android"]["sha256"]}
 
-def compatible(runner, cwd, project):
+def classify(runner, cwd, project):
     require_config(project)
     with database() as db:
         row = db.execute("SELECT metadata FROM baselines WHERE project=?", (project["id"],)).fetchone()
@@ -71,13 +71,26 @@ def compatible(runner, cwd, project):
             raise ValueError("Resolve the legacy worker's uncertain OTA in Expo before authorizing this project")
     if row is None:
         runner.log("No installed APK baseline is recorded")
-        return None
+        return {"classification": "baseline_required", "reason": "installed_apk_missing", "candidate": None}
     baseline = json.loads(row["metadata"])
+    if baseline.get("source") != "adb":
+        return {"classification": "baseline_required", "reason": "installed_apk_unverified", "candidate": None}
     actual = candidate(runner, cwd, project)
-    if actual and baseline["source"] == "adb" and all(baseline.get(key) == value for key, value in actual.items()):
-        return actual
-    runner.log("Installed APK fingerprint or release identity did not match this commit")
-    return None
+    if not actual:
+        return {"classification": "native_rebuild_required", "reason": "candidate_identity_unverified", "candidate": None}
+    mismatches = sorted(key for key, value in actual.items() if baseline.get(key) != value)
+    if mismatches:
+        runner.log("Installed APK fingerprint or release identity did not match this commit")
+        return {"classification": "native_rebuild_required", "reason": "installed_apk_mismatch",
+                "mismatches": mismatches, "candidate": actual}
+    if not actual["sha1"] or not actual["sha256"]:
+        raise ValueError("Pin both trusted Android signing certificate fingerprints before classifying OTA.")
+    return {"classification": "ota_compatible", "reason": "installed_apk_verified", "candidate": actual}
+
+
+def compatible(runner, cwd, project):
+    result = classify(runner, cwd, project)
+    return result["candidate"] if result["classification"] == "ota_compatible" else None
 
 def eas_cli(runner):
     node = android.tool(runner.env, "node")

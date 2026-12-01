@@ -7,3 +7,9 @@ This is a first-stage guard, not a GitHub branch rule, semantic regression detec
 ## Pipeline source protection
 
 A locally reviewed, exact fetched commit can be pinned for a specific registry revision. Build/test/preflight/OTA jobs compare protected literal Git paths against that baseline, including changes introduced externally through GitHub. A changed registry requires renewed local review. ADM refuses terminal recipes while any protected paths are registered because arbitrary approved shell programs cannot be securely confined by a file-path list. Protection is not a GitHub server-side branch rule or an OS sandbox; external edits can still happen, but guarded ADM pipelines will refuse changed protected source. No silent baseline advance.
+
+## v0.5.1 review and validation
+
+A feature can name dependency paths and required ADM unit, integration or UI checks. A protected parent covers its recorded descendants. Managed writes and ordinary pipelines check the registered paths and dependencies. A candidate pipeline reports affected feature names when registered dependencies change.
+
+Review and fetch the proposed head, then run **Validate reviewed head** against the exact commit. This local action runs only the required configured test commands. It stores the source commit, registry revision, project configuration revision, successful job and checks in SQLite. **Pin reviewed head** requires matching evidence for protected contracts with configured checks. Review older contracts and add check requirements where needed. The history records feature edits, validation receipts and pinned baselines.

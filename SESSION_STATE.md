@@ -1,5 +1,14 @@
 # ADM session state
 
+## v0.5.1 stabilization
+
+- Started at `673b167a6c56f2b0118314673024c71386dae1a9`. Package, npm lockfile, Rust and Tauri manifests now declare 0.5.1. MCP remains protocol 6.
+- Schema 3 uses an atomic SQLite upgrade guarded by the existing worker lock. The regression fixture replays the 0.4.x downgrade and duplicate assignment failure with 46 jobs and four Keychain metadata records. Backups, integrity and foreign keys, version rejection, concurrent access, and ambiguous recovery have test coverage.
+- Native signed upgrades retain the queue reservation through worker shutdown, backup, installation and the new bundle's local health checks. Login agent reconciliation and Homebrew tunnel restart require Mac acceptance.
+- Full Development Access remains local per project. A stdio protocol fixture checks the six grants, cross-project isolation, capability refresh and the exact local release boundary. Legacy direct remote publication calls require the exact approval route.
+- The known Job #43 source is `0d712a2c228f44144ed29277a8d35f21b5c6520d`. The live 0.5.0 tunnel showed a failed job and no registered APK. It later became unavailable. Recovery and actual certificate/access verification remain pending on the Mac.
+- See the [v0.5.1 release procedure](docs/RELEASE_0_5_1.md) for one native app and DMG build, migration verification, and Mac acceptance. Keep the actual devices and provider targets separate from fixture results.
+
 ## v0.4.1 development on main
 
 ### Consolidated release candidate integration

@@ -1,4 +1,5 @@
 """Private local PTY broker. Session output and input stay in memory."""
+import base64
 import codecs
 import contextlib
 import errno
@@ -20,6 +21,7 @@ import sys
 import termios
 import time
 import uuid
+import urllib.parse
 from collections import deque
 
 import adm_cloud
@@ -114,6 +116,7 @@ class Session:
         self.history = deque(maxlen=100)
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.pending = ""
+        self.secret_tail = ""
         self.root = root = files.verified_workspace(self.project)[0]
         cwd = contained(root, data.get("cwd") or project["directory"])
         if not cwd.is_dir():
@@ -130,6 +133,9 @@ class Session:
                 for row in entries:
                     self.secrets[row["name"]] = keys.working_value(row)
                     self.key_ids[row["name"]] = (row["id"], row["slot"])
+        self.redactions = sorted({variant for secret in self.secrets.values() for variant in
+                                  (secret, urllib.parse.quote(secret, safe=""), base64.b64encode(secret.encode()).decode(),
+                                   *secret.splitlines()) if variant}, key=len, reverse=True)
         home = ROOT / "terminal-home" / self.project / self.id
         if home.resolve() != home:
             raise ValueError("Invalid terminal home")
@@ -212,7 +218,8 @@ class Session:
     def summary(self):
         return {"id": self.id, "project": self.project, "name": self.name, "status": self.status,
                 "cwd": self.cwd, "protected": self.protected, "created": self.created,
-                "exit_code": self.exit_code, "command_exit": self.command_exit}
+                "exit_code": self.exit_code, "command_exit": self.command_exit,
+                "command_count": len(self.history)}
 
     def receive(self, chunk):
         self.pending += self.decoder.decode(chunk)
@@ -234,6 +241,22 @@ class Session:
                 if text.endswith(marker[:length]):
                     self.pending, text = text[-length:], text[:-length]
                     break
+        text = self.secret_tail + text
+        self.secret_tail = ""
+        for secret in self.redactions:
+            text = text.replace(secret, "[REDACTED]")
+        # Do not emit an incomplete suffix that might be a credential split
+        # between adjacent PTY reads.
+        boundary = len(text)
+        for secret in self.redactions:
+            position = text.find(secret[0], max(0, len(text) - len(secret) + 1))
+            while 0 <= position < boundary:
+                if secret.startswith(text[position:]):
+                    boundary = position
+                    break
+                position = text.find(secret[0], position + 1)
+        self.secret_tail, text = text[boundary:], text[:boundary]
+        text = files.PRIVATE_TEXT.sub("[REDACTED]", text)
         if text:
             self.cursor += 1
             self.size += len(text.encode())
@@ -254,6 +277,8 @@ class Session:
         os.close(self.latch)
         self.secrets.clear()
         self.key_ids.clear()
+        self.redactions.clear()
+        self.secret_tail = ""
         shutil.rmtree(self.home, ignore_errors=True)
         self.save()
 
@@ -379,6 +404,10 @@ def handle(sessions, watch, actor, action, data):
 
 
 def serve():
+    from adm_worker import START_WORKER_VERSION, bundle_version
+    with database() as db:
+        if setting(db, "self_update_pending", None) or bundle_version() != START_WORKER_VERSION:
+            return
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.umask(0o077)
     with (ROOT / "tty.lock").open("a") as lock, socket.socket(socket.AF_UNIX) as server, selectors.DefaultSelector() as watch:
@@ -429,6 +458,9 @@ def serve():
                 now = time.monotonic()
                 if now - last_check >= 1:
                     last_check = now
+                    with database() as db:
+                        if setting(db, "self_update_pending", None) or bundle_version() != START_WORKER_VERSION:
+                            return
                     for session in list(sessions.values()):
                         if session.status != "running":
                             if time.time() - session.touched > 900:

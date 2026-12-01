@@ -59,6 +59,11 @@ function Jobs({items, names, pick, cancel, retry}: {
   </table></div>;
 }
 
+type JobDiagnostic = {
+  code?: string; stage?: string; recovery?: string;
+  stages?: {attempt: number; stage: string; status: string; executable?: string; detail?: string}[];
+};
+
 function LiveLogs({job, jobs, choose, names, query, setQuery}: {
   job?: Job; jobs: Job[]; choose: (id: number) => void; names: Record<string, string>;
   query: string; setQuery: (value: string) => void;
@@ -66,13 +71,13 @@ function LiveLogs({job, jobs, choose, names, query, setQuery}: {
   const [lines, setLines] = useState<Log[]>([]);
   const [error, setError] = useState('');
   const [follow, setFollow] = useState(true);
-  const [diagnostic, setDiagnostic] = useState<{code: string; recovery?: string}>();
+  const [diagnostic, setDiagnostic] = useState<JobDiagnostic>();
   const output = useRef<HTMLPreElement>(null);
   const jobId = job?.id;
   useEffect(() => {
     if (!jobId) return;
     let mounted = true;
-    void adm<{code: string; recovery?: string} | null>('job_diagnostic', {id: jobId})
+    void adm<JobDiagnostic | null>('job_diagnostic', {id: jobId})
       .then(value => {if (mounted) setDiagnostic(value ?? undefined);})
       .catch(() => {});
     return () => {mounted = false;};
@@ -112,8 +117,16 @@ function LiveLogs({job, jobs, choose, names, query, setQuery}: {
       <label className="toggle"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)}/> Follow output</label>
     </div>
     {error && <p className="error">{error}</p>}
-    {diagnostic && <p className="muted">{diagnostic.code.replaceAll('_', ' ')}
-      {diagnostic.recovery === 'retry_scheduled' ? ' · retry scheduled' : ''}</p>}
+    {diagnostic?.code && <p className="muted">{diagnostic.code.replaceAll('_', ' ')}
+      {diagnostic.stage && ' · ' + diagnostic.stage.replaceAll('_', ' ')}
+      {diagnostic.recovery === 'retry_scheduled' && ' · retry scheduled'}
+      {diagnostic.recovery === 'recover_compiled_apk' && ' · Check Recover APK in the project settings.'}</p>}
+    {!!diagnostic?.stages?.length && <details><summary>Build stages</summary>
+      <ul>{diagnostic.stages.map(stage => <li key={stage.attempt + ':' + stage.stage}>
+        Attempt {stage.attempt} · {stage.stage.replaceAll('_', ' ')} · {stage.status}
+        {stage.executable && ' · ' + stage.executable}{stage.detail && ' · ' + stage.detail}
+      </li>)}</ul>
+    </details>}
     <pre ref={output} className="terminal">{lines.map(line => line.message).join('\n') ||
       (query ? 'No matches in persisted logs.' : job?.detail || (jobId ? 'Waiting for output…' : 'Select a job to inspect its output.'))}</pre>
   </section>;
@@ -121,8 +134,26 @@ function LiveLogs({job, jobs, choose, names, query, setQuery}: {
 
 type UpdateInfo = {current: string; configured: boolean; update: {version: string; notes: string | null} | null};
 
+type UpdateStatus = {
+  pending: {target: string; phase?: string; error?: string; backup?: string} | null;
+  health: {version: string; schema: number; tunnel_restarted: boolean} | null;
+  migration: {from: number; to: number; backup?: string; recovered_jobs: boolean} | null;
+};
+const updatePhases: Record<string, string> = {
+  reserved: 'Queue paused',
+  stopping_worker: 'Stopping the worker',
+  backing_up: 'Verifying the database backup',
+  ready_to_install: 'Installing the verified update',
+  preparation_failed: 'Update preparation failed',
+  checking_database: 'Checking database integrity',
+  starting_worker: 'Verifying the new worker',
+  restarting_tunnel: 'Restarting the MCP tunnel',
+  health_check_failed: 'Post-install health check failed',
+};
+
 function AppUpdates({blocked}: {blocked: boolean}) {
   const [info, setInfo] = useState<UpdateInfo>();
+  const [status, setStatus] = useState<UpdateStatus>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function check() {
@@ -138,17 +169,44 @@ function AppUpdates({blocked}: {blocked: boolean}) {
     catch (err) { setError(explain(err)); }
     finally { setBusy(false); }
   }
+  async function resume() {
+    setBusy(true); setError('');
+    try { await invoke('adm_update_resume'); }
+    catch (err) { setError(explain(err)); }
+    finally { setBusy(false); }
+  }
   useEffect(() => { void check(); }, []);
+  useEffect(() => {
+    let live = true;
+    const refresh = async () => {
+      try {
+        const next = await adm<UpdateStatus>('self_update_status');
+        if (live) setStatus(next);
+      } catch (err) {
+        if (live) setError(explain(err));
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 2000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, []);
+  const pending = status?.pending;
   return <section className="panel">
     <div className="section-heading"><h2>AppDateManager updates</h2></div>
     <p className="muted">{info ? 'Installed version ' + info.current : 'Signed desktop releases'}</p>
     {info && !info.configured && <p>Install the signed bootstrap build to enable updates.</p>}
     {info?.configured && !info.update && <p>No newer release found.</p>}
     {info?.update && <><h3>Version {info.update.version}</h3><p style={{whiteSpace:'pre-wrap'}}>{info.update.notes || 'No release notes.'}</p></>}
+    {pending && <p role="status">ADM {pending.target} · {updatePhases[pending.phase ?? 'reserved']}</p>}
+    {pending?.error && <p className="error" role="alert">{pending.error}</p>}
+    {status?.migration?.backup && <p className="muted">Database schema {status.migration.from} → {status.migration.to}. Verified backup {status.migration.backup}.</p>}
+    {status?.migration?.recovered_jobs && <p>Restored job history from the archived jobs table.</p>}
+    {status?.health && !pending && <p>ADM {status.health.version} worker and database passed the post-install checks.</p>}
     {blocked && <p>Finish or cancel all jobs before installing.</p>}
     {error && <p className="error" role="alert">{error}</p>}
     <div className="actions">
       <button disabled={busy} onClick={() => void check()}>Check for updates</button>
+      {pending?.phase === 'health_check_failed' && <button disabled={busy} onClick={() => void resume()}>Retry health check</button>}
       {info?.update && <button className="primary" disabled={busy || blocked} onClick={() => void install()}>{busy ? 'Working…' : 'Install and restart'}</button>}
     </div>
   </section>;

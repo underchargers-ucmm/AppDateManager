@@ -2,6 +2,7 @@
 """The single local scheduler and execution engine for AppDateManager."""
 import argparse
 import base64
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -30,7 +31,8 @@ import adm_toolchain as toolchain
 import adm_workflow as workflow
 from adm_preflight import Blocked as ConfigurationBlocked
 from adm_process import Cancelled, Failed, Runner
-from adm_store import (ACTIVE, APP_ID, ROOT, SHA, contained, database, digest_file, encode,
+from adm_store import (ACTIVE, APP_ID, ROOT, SHA, SCHEMA_VERSION, MigrationError, backup_database, check_integrity,
+                       contained, database, digest_file, encode,
                        integer, project_row, put_setting, queue, save_project, setting)
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -185,8 +187,7 @@ def prepare(runner, checkout, cwd, project):
     if key:
         stamp.write_text(key)
 
-def run_tests(runner, checkout, cwd, project, sha):
-    steps = ("unit", "integration", "ui")
+def run_tests(runner, checkout, cwd, project, sha, steps=("unit", "integration", "ui")):
     commands = project["commands"]
     if not any(commands[key] for key in steps):
         raise ValueError("Configure at least one required test command before running a pipeline")
@@ -313,75 +314,84 @@ def record_artifact(db, job, path, kind, metadata):
 
 def build(runner, checkout, cwd, project, job, kind, work, *, validate_only=False, expected=None):
     is_android = project["adapter"] in adapters.ANDROID
+    import adm_recovery as recovery
     previous = runner.env
-    runner.env = {**previous, **secrets_for(runner, project, {"ADM_STORE_PASSWORD", "ADM_KEY_PASSWORD"})}
-    if is_android:
-        prepare_android(runner, checkout, cwd, project, job["sha"])
-    output_dir, command, outputs = adapters.build_plan(runner, checkout, cwd, project, kind)
-    paths = [checkout / output for output in outputs]
-    for path in paths:
-        if path.resolve() != path:
-            raise ValueError("Artifact output paths cannot use symlinks")
-    for raw, path in zip(outputs, paths):
-        if path.is_file():
-            path.unlink()
-        elif path.is_dir():
-            if git(runner, checkout, ["ls-files", "--", raw], "Check artifact output directory"):
-                raise ValueError("Generated artifact directory must not contain tracked files")
-            shutil.rmtree(path)
-    runner.run(output_dir, command, "Compile local " + ("Android " + kind.upper() if is_android else "artifact"))
-    runner.env = previous
-    clean_tracked(runner, checkout, job["sha"])
-    import adm_recovery
-    staged = {path: adm_recovery.stage(job, project, path, work) for path in paths
-              if not validate_only and path.suffix == ".apk" and path.is_file() and path.resolve() == path}
+    try:
+        with recovery.stage_receipt(runner, job, "build_preparation"):
+            runner.env = {**previous, **secrets_for(runner, project, {"ADM_STORE_PASSWORD", "ADM_KEY_PASSWORD"})}
+            if is_android:
+                prepare_android(runner, checkout, cwd, project, job["sha"])
+            output_dir, command, outputs = adapters.build_plan(runner, checkout, cwd, project, kind)
+            paths = [checkout / output for output in outputs]
+            for raw, path in zip(outputs, paths):
+                if path.resolve() != path:
+                    raise ValueError("Artifact output paths cannot use symlinks")
+                if path.is_file():
+                    path.unlink()
+                elif path.is_dir():
+                    if git(runner, checkout, ["ls-files", "--", raw], "Check artifact output directory"):
+                        raise ValueError("Generated artifact directory must not contain tracked files")
+                    shutil.rmtree(path)
+        with recovery.stage_receipt(runner, job, "compilation", command):
+            runner.run(output_dir, command, "Compile local " + ("Android " + kind.upper() if is_android else "artifact"))
+    finally:
+        runner.env = previous
+    staged = {}
+    with recovery.stage_receipt(runner, job, "retain_outputs"):
+        clean_tracked(runner, checkout, job["sha"])
+        apk_paths = [path for path in paths if path.suffix == ".apk" and path.is_file() and path.resolve() == path]
+        if not validate_only and apk_paths:
+            staged = dict(zip(apk_paths, recovery.retain(job, project, apk_paths, work)))
     artifacts = []
-    for path in paths:
-        runner.check()
-        if not path.exists() or path.resolve() != path:
-            raise Failed("Configured artifact was not generated")
-        if path.suffix.lower() in (".jks", ".keystore", ".p12", ".pem", ".key") or path.name.startswith(".env"):
-            raise ValueError("Credential files cannot be collected as artifacts")
-        artifact_kind = path.suffix.lstrip(".") if path.suffix in (".apk", ".aab") else "file"
-        source = staged.get(path, path)
-        if artifact_kind in ("apk", "aab"):
-            info, _ = android.inspect(runner, cwd, source, project["android"])
-        else:
-            info = {}
-        dest = work / (str(len(artifacts) + 1) + "-" + path.name)
-        if path.is_dir():
-            dest = dest.with_suffix(".zip")
-            archive_tree(path, dest)
-        else:
-            shutil.copyfile(source, dest)
-        artifacts.append((dest, artifact_kind, info))
+    with recovery.stage_receipt(runner, job, "artifact_validation"):
+        for path in paths:
+            runner.check()
+            if not path.exists() or path.resolve() != path:
+                raise Failed("Configured artifact was not generated")
+            if path.suffix.lower() in (".jks", ".keystore", ".p12", ".pem", ".key") or path.name.startswith(".env"):
+                raise ValueError("Credential files cannot be collected as artifacts")
+            artifact_kind = path.suffix.lstrip(".") if path.suffix in (".apk", ".aab") else "file"
+            source = staged.get(path, path)
+            if artifact_kind in ("apk", "aab"):
+                info, _ = android.inspect(runner, cwd, source, project["android"])
+            else:
+                info = {}
+            dest = work / (str(len(artifacts) + 1) + "-" + path.name)
+            if path.is_dir():
+                dest = dest.with_suffix(".zip")
+                archive_tree(path, dest)
+            else:
+                shutil.copyfile(source, dest)
+                if artifact_kind in ("apk", "aab") and digest_file(dest) != digest_file(source):
+                    raise ValueError("The verified Android artifact changed while copying.")
+            artifacts.append((dest, artifact_kind, info))
+        if is_android and not any(output_kind == kind for _, output_kind, _ in artifacts):
+            raise Failed("Expected signed Android artifact wasn't generated")
     installable = next((path for path, output_kind, _ in artifacts if output_kind == "apk"), None)
-    if is_android and not any(output_kind == kind for _, output_kind, _ in artifacts):
-        raise Failed("Expected signed Android artifact wasn't generated")
     if is_android and project["android"]["maestro"]:
-        if not installable:
-            raise Failed("Maestro is required. Build both a signed APK and AAB in the same pipeline or select APK.")
-        if expected:
-            binary = android.expo_apk(runner, cwd, installable, project)
-            if any(binary.get(key) != value for key, value in expected.items()):
-                raise Failed("The Maestro APK does not match the installed Expo release runtime")
-        test_reports(runner, checkout, project, job, installable)
+        with recovery.stage_receipt(runner, job, "android_device_tests"):
+            if not installable:
+                raise Failed("Maestro is required. Build both a signed APK and AAB in the same pipeline or select APK.")
+            if expected:
+                binary = android.expo_apk(runner, cwd, installable, project)
+                if any(binary.get(key) != value for key, value in expected.items()):
+                    raise Failed("The Maestro APK does not match the installed Expo release runtime")
+            test_reports(runner, checkout, project, job, installable)
     if validate_only:
         for path, _, _ in artifacts:
             path.unlink()
         return "Android emulator validation passed"
     runner.check()
-    with database() as db:
-        db.execute("BEGIN IMMEDIATE")
-        if db.execute("SELECT cancel FROM jobs WHERE id=?", (job["id"],)).fetchone()["cancel"]:
-            raise Cancelled("Cancelled")
-        version_guard(db, project, job["sha"], [info for _, _, info in artifacts])
-        for path, kind, info in artifacts:
-            record_artifact(db, job, path, kind, info)
-        detail = f"Local build and configured validation passed. {len(artifacts)} artifact(s) verified."
-        db.execute("UPDATE jobs SET state='success',detail=?,finished=? WHERE id=?", (detail, time.time(), job["id"]))
-    if staged:
-        shutil.rmtree(work / "compiled", ignore_errors=True)
+    with recovery.stage_receipt(runner, job, "artifact_registration"):
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT cancel FROM jobs WHERE id=?", (job["id"],)).fetchone()["cancel"]:
+                raise Cancelled("Cancelled")
+            version_guard(db, project, job["sha"], [info for _, _, info in artifacts])
+            for path, kind, info in artifacts:
+                record_artifact(db, job, path, kind, info)
+            detail = f"Local build and configured validation passed. {len(artifacts)} artifact(s) verified."
+            db.execute("UPDATE jobs SET state='success',detail=?,finished=? WHERE id=?", (detail, time.time(), job["id"]))
     return detail
 
 def test_reports(runner, checkout, project, job, apk):
@@ -463,15 +473,16 @@ def execute(job, runner, project, request):
     runner.check()
     kind = job["kind"]
     work = ROOT / "artifacts" / str(job["id"])
-    if work.exists():
-        shutil.rmtree(work)
+    # A retry must preserve evidence and binary outputs from earlier attempts.
+    work = work / ("attempt-" + str(job["attempt"])) if job["attempt"] > 1 else work
     work.mkdir(parents=True, exist_ok=True, mode=0o700)
     if kind == "export_artifacts":
         import adm_artifacts
         return adm_artifacts.export(runner, project["id"], job["id"], request, work, recorder(job))
     if kind == "recover_apk":
         import adm_recovery
-        return adm_recovery.run(runner, project, job, request, work, clean_tracked, version_guard, record_artifact)
+        with adm_recovery.stage_receipt(runner, job, "artifact_recovery"):
+            return adm_recovery.run(runner, project, job, request, work, clean_tracked, version_guard, record_artifact)
     if kind == "install_project_node":
         return toolchain.run(runner, work, job, request)
     if kind in sdk.SDK_JOB_KINDS:
@@ -508,7 +519,14 @@ def execute(job, runner, project, request):
     job["sha"] = sha
     if kind == "fetch":
         return f"Fetched {sha}"
-    if kind in ("auto", "build", "tests", "preflight", "publish", "rollback"):
+    review = request.get("regression_review") if kind == "tests" else None
+    if review:
+        import adm_regression as regression
+        with database() as db:
+            current = project_row(db, project["id"])
+            if regression.review_target(db, current, sha, review["revision"], True) != review:
+                raise ValueError("The approved regression validation target changed.")
+    if not review and kind in ("auto", "build", "tests", "preflight", "publish", "rollback"):
         import adm_regression as regression
         def ensure_baseline(commit):
             try:
@@ -551,10 +569,9 @@ def execute(job, runner, project, request):
     if kind == "classify_ota":
         preflight.requirements(runner, cwd, project)
         prepare(runner, checkout, cwd, project)
-        expected = expo.compatible(runner, cwd, project)
+        classification = expo.classify(runner, cwd, project)
         clean_tracked(runner, checkout, sha)
-        receipt = {"source_sha": sha, "classification": "ota_compatible" if expected else "native_rebuild_required",
-                   "candidate": expected}
+        receipt = {"source_sha": sha, **classification}
         with database() as db:
             put_setting(db, "ota_classification:" + str(job["id"]), receipt)
         return receipt["classification"].replace("_", " ")
@@ -576,6 +593,18 @@ def execute(job, runner, project, request):
             finally:
                 runner.env = base
         return "Project environment and available toolchain passed preflight"
+    if review:
+        run_tests(runner, checkout, cwd, project, sha, steps=review["checks"])
+        runner.check()
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT cancel FROM jobs WHERE id=?", (job["id"],)).fetchone()["cancel"]:
+                raise Cancelled("Cancelled")
+            regression.record_validation(db, project["id"], job, review)
+            detail = "Required Regression Guard checks passed for the reviewed commit"
+            db.execute("UPDATE jobs SET state='success',detail=?,finished=? WHERE id=?",
+                       (detail, time.time(), job["id"]))
+        return detail
     run_tests(runner, checkout, cwd, project, sha)
     if kind == "tests":
         if project["android"]["maestro"]:
@@ -626,6 +655,13 @@ def process(job, lock_fd):
         state = "skipped" if detail == "Commit already processed" else "success"
     except Exception as error:
         diagnostic = preflight.failure(error)
+        with database() as db:
+            stages = setting(db, "build_stages:" + str(job["id"]), [])
+        if stages and stages[-1]["attempt"] == job["attempt"] and stages[-1]["status"] == "failed":
+            stage = stages[-1]["stage"]
+            diagnostic["stage"] = stage
+            if stage in ("artifact_validation", "artifact_registration"):
+                diagnostic.update(retryable=False, recovery="recover_compiled_apk")
         state = "cancelled" if isinstance(error, Cancelled) else "failed"
         if isinstance(error, (ValueError, Cancelled, Failed)) and not isinstance(error, (json.JSONDecodeError, UnicodeError)):
             detail = runner.redact(str(error))
@@ -673,7 +709,8 @@ def claim(once=False):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         if not once:
-            put_setting(db, "worker", {"pid": os.getpid(), "updated": now, "bundle_version": START_WORKER_VERSION})
+            put_setting(db, "worker", {"pid": os.getpid(), "updated": now, "bundle_version": START_WORKER_VERSION,
+                                       "script": str(HERE / "adm_worker.py"), "schema": SCHEMA_VERSION})
         if setting(db, "self_update_pending", None):
             return None
         if setting(db, "restart_requested", False):
@@ -711,6 +748,15 @@ def recover():
         db.execute("UPDATE releases SET state='uncertain' WHERE state='submitting'")
         db.execute("UPDATE jobs SET state='uncertain',detail='Worker interrupted during Expo publication. Reconcile the receipt.',finished=? WHERE state='publishing'",
                    (time.time(),))
+        import adm_recovery
+        for row in db.execute("SELECT * FROM jobs WHERE state='running' AND kind IN ('build','auto') AND cancel=0").fetchall():
+            if adm_recovery.retained(db, row):
+                diagnostic = {"code": "validation_interrupted", "stage": "artifact_validation",
+                              "retryable": False, "recovery": "recover_compiled_apk"}
+                put_setting(db, "job_diagnostic:" + str(row["id"]), diagnostic)
+                db.execute("""UPDATE jobs SET state='failed', finished=?,
+                            detail='Compilation was retained. Recover and verify the APK without rebuilding.' WHERE id=?""",
+                           (time.time(), row["id"]))
         placeholders = ",".join("?" for _ in NON_REPLAYABLE)
         db.execute(f"""UPDATE jobs SET state=CASE WHEN cancel=1 THEN 'cancelled' WHEN kind IN ({placeholders}) THEN 'failed'
                     WHEN attempt>json_extract(snapshot,'$.retries') THEN 'failed' ELSE 'queued' END,
@@ -736,6 +782,23 @@ def recover_device_network():
             continue
 
 def run_worker(once=False, wait_lock=False):
+    if bundle_version() != START_WORKER_VERSION:
+        raise ValueError("Start the worker from the currently installed ADM bundle.")
+    # The migrator takes the same lock as the scheduler. Open the database
+    # before acquiring that lock and before recovering or claiming any job.
+    if worker_active() and not wait_lock:
+        return
+    while not STOP:
+        try:
+            with database():
+                pass
+            break
+        except MigrationError:
+            if not wait_lock or not worker_active():
+                raise
+            time.sleep(2)
+    if STOP:
+        return
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(ROOT / "worker.lock", os.O_CREAT | os.O_RDWR, 0o600)
     cloud_stop = threading.Event()
@@ -775,7 +838,11 @@ def run_worker(once=False, wait_lock=False):
             cloud_thread.join(timeout=2)
         os.close(fd)
 
-def ensure_worker():
+def ensure_worker(*, allow_update=False):
+    if not allow_update:
+        with database() as db:
+            if setting(db, "self_update_pending", None):
+                return
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (ROOT / "worker.lock").open("a+") as lock:
         try:
@@ -787,41 +854,210 @@ def ensure_worker():
         subprocess.Popen([sys.executable, str(HERE / "adm_worker.py"), "worker"], stdin=subprocess.DEVNULL,
                          stdout=output, stderr=output, start_new_session=True, env={**os.environ, "ADM_DATA_DIR": str(ROOT)})
 
-def worker_active():
-    if not (ROOT / "worker.lock").exists():
-        return False
-    with (ROOT / "worker.lock").open("r") as lock:
-        try:
+def lock_held(path):
+    try:
+        with path.open("r") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        return False
     return False
 
-def launch_agent(enable):
+
+def worker_active():
+    return lock_held(ROOT / "worker.lock")
+
+def launch_agent_path():
+    return pathlib.Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
+
+
+def launchctl(*args):
+    return subprocess.run(["/bin/launchctl", *args], capture_output=True, timeout=10, check=False)
+
+
+def launch_agent(enable, *, remove=True):
     if sys.platform != "darwin":
         raise ValueError("Login automation requires macOS launchd")
-    directory = pathlib.Path.home() / "Library/LaunchAgents"
-    directory.mkdir(exist_ok=True, parents=True)
-    path = directory / (LABEL + ".plist")
+    path = launch_agent_path()
     target = f"gui/{os.getuid()}"
+    service = target + "/" + LABEL
+    loaded = launchctl("print", service)
     if not enable:
-        subprocess.run(["/bin/launchctl", "bootout", target + "/" + LABEL], capture_output=True)
-        path.unlink(missing_ok=True)
+        if loaded.returncode == 0 and launchctl("bootout", service).returncode:
+            raise ValueError("Could not unload ADM's login agent in the current macOS user session.")
+        if remove:
+            path.unlink(missing_ok=True)
         return
-    if path.exists():
-        existing = subprocess.run(["/bin/launchctl", "print", target + "/" + LABEL], capture_output=True)
-        if existing.returncode == 0:
-            return
     data = {
         "Label": LABEL, "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
         "ProgramArguments": [sys.executable, str(HERE / "adm_worker.py"), "worker", "--wait-lock"],
         "EnvironmentVariables": {"PATH": configured_env()["PATH"], "ADM_DATA_DIR": str(ROOT)},
     }
-    path.write_bytes(plistlib.dumps(data))
-    result = subprocess.run(["/bin/launchctl", "bootstrap", target, str(path)], capture_output=True)
-    if result.returncode:
-        path.unlink(missing_ok=True)
-        raise ValueError("launchd could not load the login agent in this macOS user session")
+    if path.is_file() and loaded.returncode == 0:
+        try:
+            current = plistlib.loads(path.read_bytes())
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            current = {}
+        arguments_match = current.get("ProgramArguments") == data["ProgramArguments"]
+        state_matches = current.get("EnvironmentVariables", {}).get("ADM_DATA_DIR") == str(ROOT)
+        # launchd may still be using stale arguments after a plist was edited.
+        if arguments_match and state_matches and all(arg.encode() in loaded.stdout for arg in data["ProgramArguments"][:2]):
+            return
+        launch_agent(False, remove=False)
+    path.parent.mkdir(exist_ok=True, parents=True)
+    staged = path.with_suffix(".plist.new")
+    try:
+        staged.write_bytes(plistlib.dumps(data))
+        os.replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
+    if launchctl("bootstrap", target, str(path)).returncode:
+        raise ValueError("launchd could not load ADM's login agent. Check its status before resuming the queue.")
+
+
+def worker_identity(record):
+    pid = record.get("pid")
+    if type(pid) is not int or pid <= 1:
+        return False
+    proc = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "uid=", "-o", "command="],
+                          text=True, capture_output=True, timeout=5, check=False)
+    fields = proc.stdout.strip().split(maxsplit=1)
+    script = str(HERE / "adm_worker.py")
+    return (proc.returncode == 0 and len(fields) == 2 and fields[0] == str(os.getuid())
+            and script + " worker" in fields[1])
+
+
+def shutdown_worker(heartbeat):
+    if not worker_active():
+        return
+    if worker_identity(heartbeat):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(heartbeat["pid"], signal.SIGTERM)
+    deadline = time.monotonic() + 12
+    while worker_active() and time.monotonic() < deadline:
+        time.sleep(0.15)
+    if worker_active():
+        raise ValueError("ADM worker lock is still held. Stop the old worker and its supervised commands before retrying.")
+
+
+def installed_tunnel():
+    import adm_permissions as permissions
+    if not permissions.service_running():
+        return None
+    script = str(HERE / "mcp_server.py").encode()
+    for name in permissions.PREFIXES:
+        try:
+            source, _ = permissions.read_config(permissions.tunnel_file(name))
+            permissions.edit_config(source, name)
+            if any(script in line and not line.lstrip().startswith(b"#") for line in source.encode().splitlines()):
+                return name
+        except (OSError, ValueError):
+            continue
+    raise ValueError("The running Homebrew tunnel does not identify the installed ADM stdio script. Review its local configuration.")
+
+
+def update_progress(target, phase, **fields):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        pending = setting(db, "self_update_pending", None)
+        if not pending or pending["target"] != target:
+            raise ValueError("The ADM update reservation changed.")
+        put_setting(db, "self_update_pending", {**pending, "phase": phase, "error": None, **fields})
+
+
+def prepare_update(data):
+    if data.get("current") != START_WORKER_VERSION or not START_WORKER_VERSION:
+        raise ValueError("Prepare the update from the running signed ADM bundle.")
+    target = data["target"]
+    with database() as db:
+        pending = setting(db, "self_update_pending", None)
+    if not pending:
+        call("self_update_begin", data)
+    elif pending["target"] != target or pending["current"] != START_WORKER_VERSION:
+        raise ValueError("A different ADM update is already reserved.")
+    try:
+        tunnel = installed_tunnel()
+        agent = launch_agent_path().is_file() or launchctl("print", f"gui/{os.getuid()}/{LABEL}").returncode == 0
+        update_progress(target, "stopping_worker", login_agent=agent, tunnel=tunnel)
+        with database() as db:
+            heartbeat = setting(db, "worker", {})
+        if agent:
+            launch_agent(False, remove=False)
+        shutdown_worker(heartbeat)
+        deadline = time.monotonic() + 12
+        while lock_held(ROOT / "tty.lock") and time.monotonic() < deadline:
+            time.sleep(0.15)
+        if lock_held(ROOT / "tty.lock"):
+            raise ValueError("The interactive terminal broker did not stop. Close ADM terminal sessions and retry.")
+        update_progress(target, "backing_up")
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            backup = backup_database(ROOT / "jobs.sqlite")
+        update_progress(target, "ready_to_install", backup=backup)
+    except (ValueError, OSError, sqlite3.Error, subprocess.TimeoutExpired) as error:
+        reason = str(error) if isinstance(error, ValueError) else "Could not stop the worker or back up its database."
+        update_progress(target, "preparation_failed", error=reason)
+        raise ValueError(reason) from None
+    return True
+
+
+@contextlib.contextmanager
+def update_lock():
+    with (ROOT / "self-update.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Another ADM update check is in progress.") from None
+        yield
+
+
+def finish_update(version, pending):
+    import adm_permissions as permissions
+    target = pending["target"]
+    try:
+        update_progress(target, "checking_database")
+        with database() as db:
+            check_integrity(db)
+        update_progress(target, "starting_worker")
+        if pending.get("login_agent", launch_agent_path().is_file()):
+            launch_agent(True)
+        ensure_worker(allow_update=True)
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            with database() as db:
+                heartbeat = setting(db, "worker", {})
+            if (heartbeat.get("bundle_version") == version and heartbeat.get("schema") == SCHEMA_VERSION
+                    and worker_active() and worker_identity(heartbeat)):
+                break
+            time.sleep(0.2)
+        else:
+            raise ValueError("The new ADM worker did not report a matching version and schema.")
+        if pending.get("tunnel"):
+            update_progress(target, "restarting_tunnel")
+            name = pending["tunnel"]
+            if name != installed_tunnel():
+                raise ValueError("Start the configured ADM tunnel service and retry the health check.")
+            started = time.time()
+            if not permissions.restart(name) or not permissions.service_running():
+                raise ValueError("Homebrew could not restart the configured ADM tunnel service.")
+            with database() as db:
+                put_setting(db, "mcp_restarted:" + name, started)
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = setting(db, "self_update_pending", None)
+            if not current or current["target"] != version:
+                raise ValueError("The ADM update reservation changed.")
+            put_setting(db, "paused", current["was_paused"])
+            put_setting(db, "restart_requested", False)
+            put_setting(db, "self_update_pending", None)
+            put_setting(db, "self_update_health", {"version": version, "schema": SCHEMA_VERSION,
+                                                   "tunnel_restarted": bool(current.get("tunnel")), "finished": time.time()})
+    except (ValueError, OSError, sqlite3.Error, subprocess.TimeoutExpired) as error:
+        reason = str(error) if isinstance(error, ValueError) else "The post-install health check could not complete."
+        update_progress(target, "health_check_failed", error=reason)
+        raise ValueError(reason) from None
+
 
 def diagnostics(project):
     env = project_environment(project) if project else configured_env()
@@ -1256,9 +1492,29 @@ def call(action, data):
             return dict(row)
     if action == "job_diagnostic":
         return preflight.job_diagnostic(data["id"])
+    if action == "self_update_prepare":
+        with database():
+            pass
+        with update_lock():
+            return prepare_update(data)
+    if action == "self_update_status":
+        with database() as db:
+            return {"pending": setting(db, "self_update_pending", None),
+                    "health": setting(db, "self_update_health", None),
+                    "migration": setting(db, "schema_migration", None)}
     if action == "desktop_start":
         version = data["current"]
-        call("self_update_complete", {"current": version})
+        with database() as db:
+            pending = setting(db, "self_update_pending", None)
+        if sys.platform == "darwin" and START_WORKER_VERSION == version:
+            if pending and pending["target"] == version:
+                with update_lock():
+                    finish_update(version, pending)
+                return True
+            if pending:
+                return False
+            if launch_agent_path().is_file():
+                launch_agent(True)
         if START_WORKER_VERSION and START_WORKER_VERSION == version:
             with database() as db:
                 db.execute("BEGIN IMMEDIATE")
@@ -1303,7 +1559,7 @@ def call(action, data):
                 raise ValueError("Only stable release versions are supported")
             if tuple(map(int, target.split("."))) <= tuple(map(int, current.split("."))):
                 raise ValueError("The update must be newer than the installed version")
-            put_setting(db, "self_update_pending", {"current": current, "target": target, "was_paused": setting(db, "paused", False)})
+            put_setting(db, "self_update_pending", {"current": current, "target": target, "was_paused": setting(db, "paused", False), "phase": "reserved"})
             put_setting(db, "paused", True)
             return True
         if action == "self_update_complete":
@@ -1374,7 +1630,7 @@ def call(action, data):
             old = db.execute("SELECT * FROM jobs WHERE id=?", (data["id"],)).fetchone()
             if old is None or old["state"] not in ("failed", "cancelled") or old["kind"] not in ("auto", "build", "tests", "fetch", "preflight"):
                 raise ValueError("This job cannot be retried. Release jobs require a fresh approval or reconciliation.")
-            db.execute("UPDATE jobs SET state='queued',cancel=0,attempt=0,available=?,finished=NULL,detail='' WHERE id=?",
+            db.execute("UPDATE jobs SET state='queued',cancel=0,available=?,finished=NULL,detail='' WHERE id=?",
                        (time.time(), data["id"]))
             db.commit()
             ensure_worker()
@@ -1385,6 +1641,14 @@ def call(action, data):
             db.commit()
             ensure_worker()
             return receipt
+        if action == "regression_validate_head":
+            import adm_regression as regression
+            project = project_row(db, data["project"])
+            review = regression.review_target(db, project, data["sha"], data["expected_revision"], data.get("approved"))
+            number = queue(db, project, "tests", {"sha": data["sha"], "regression_review": review})
+            db.commit()
+            ensure_worker()
+            return number
         if action != "queue":
             raise ValueError("Unknown ADM operation")
         project = project_row(db, data["project"])
@@ -1514,12 +1778,16 @@ def main():
             request = json.load(sys.stdin)
             print(encode({"ok": call(request["action"], request.get("data") or {})}))
         except (ValueError, TypeError, KeyError, OSError, sqlite3.Error) as error:
-            detail = str(error) if type(error) is ValueError else f"{type(error).__name__}. Check the ADM configuration and local permissions."
+            detail = str(error) if isinstance(error, MigrationError) or type(error) is ValueError else f"{type(error).__name__}. Check the ADM configuration and local permissions."
             print(encode({"error": detail}))
     else:
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
-        run_worker(args.once, args.wait_lock)
+        try:
+            run_worker(args.once, args.wait_lock)
+        except MigrationError as error:
+            print(str(error), file=sys.stderr)
+            sys.exit(1)
 
 if __name__ == "__main__":
     main()

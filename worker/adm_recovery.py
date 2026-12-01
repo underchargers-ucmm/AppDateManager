@@ -1,5 +1,7 @@
 """Retain compiler outputs before verification and recover them without recompiling."""
+import contextlib
 import hashlib
+import os
 import json
 import pathlib
 import shutil
@@ -9,21 +11,61 @@ import adm_android as android
 from adm_store import ROOT, SHA, database, digest_file, integer, project_row, put_setting, setting
 
 
-def stage(job, project, apk, work):
-    """Copy only expected outputs after the compiler exited successfully."""
-    folder = work / "compiled"
-    folder.mkdir(mode=0o700, exist_ok=True)
-    target = folder / (str(len(list(folder.iterdir())) + 1) + ".apk")
-    shutil.copyfile(apk, target)
-    receipt = {"path": str(target), "sha256": digest_file(target), "name": apk.name}
+@contextlib.contextmanager
+def stage_receipt(runner, job, name, command=None):
+    def record(status, **fields):
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            key = "build_stages:" + str(job["id"])
+            rows = setting(db, key, [])
+            receipt.update(status=status, **fields)
+            put_setting(db, key, [row for row in rows if (row["attempt"], row["stage"]) !=
+                                  (receipt["attempt"], name)][-49:] + [receipt])
+
+    receipt = {"attempt": job["attempt"], "stage": name, "started": time.time()}
+    if command:
+        receipt["executable"] = runner.redact(pathlib.Path(command[0]).name)
+    record("running")
+    try:
+        yield
+    except Exception as error:
+        from adm_process import Cancelled, Failed
+        detail = runner.redact(str(error))[:500] if isinstance(error, (ValueError, Failed, Cancelled)) else type(error).__name__
+        record("cancelled" if isinstance(error, Cancelled) else "failed", finished=time.time(), detail=detail)
+        raise
+    else:
+        record("passed", finished=time.time())
+
+
+def retain(job, project, apks, work):
+    """Register one complete receipt after every artifact copy is committed."""
+    folder = work / "compiled" / str(job["attempt"])
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    files = []
+    for index, apk in enumerate(apks, 1):
+        target = folder / f"{index}.apk"
+        temporary = target.with_suffix(".tmp")
+        with apk.open("rb") as source, temporary.open("wb") as destination:
+            shutil.copyfileobj(source, destination)
+            destination.flush()
+            os.fsync(destination.fileno())
+        temporary.replace(target)
+        files.append({"path": str(target), "sha256": digest_file(target), "name": apk.name})
     with database() as db:
-        key = "compiled_apks:" + str(job["id"])
-        state = setting(db, key)
-        if not state or state["attempt"] != job["attempt"]:
-            state = {"attempt": job["attempt"], "sha": job["sha"], "revision": project.get("revision"), "files": []}
-        state["files"].append(receipt)
-        put_setting(db, key, state)
-    return target
+        put_setting(db, "compiled_apks:" + str(job["id"]),
+                    {"attempt": job["attempt"], "sha": job["sha"], "revision": project.get("revision"), "files": files})
+    return [pathlib.Path(item["path"]) for item in files]
+
+
+def stage(job, project, apk, work):
+    return retain(job, project, [apk], work)[0]
+
+
+def retained(db, job):
+    evidence = setting(db, "compiled_apks:" + str(job["id"]))
+    if evidence and evidence["attempt"] == job["attempt"] and evidence["sha"] == job["sha"]:
+        return evidence["files"]
+    return []
 
 
 def checkout(project):
@@ -31,14 +73,16 @@ def checkout(project):
 
 
 def candidates(db, project, job):
-    evidence = setting(db, "compiled_apks:" + str(job["id"]))
-    if evidence and evidence["attempt"] == job["attempt"] and evidence["sha"] == job["sha"]:
-        return [{**item, "source": "compile_receipt"} for item in evidence["files"]]
+    evidence = retained(db, job)
+    if evidence:
+        return [{**item, "source": "compile_receipt"} for item in evidence]
+    if not job["started"] or not job["finished"]:
+        return []
     # Old workers had no compiled receipt. Require a successful Gradle marker,
     # no later job on this checkout, and validate the live checkout and file time again.
-    if not db.execute("SELECT 1 FROM logs WHERE job=? AND message LIKE 'BUILD SUCCESSFUL%' LIMIT 1", (job["id"],)).fetchone():
+    if not db.execute("SELECT 1 FROM logs WHERE job=? AND ltrim(message) LIKE 'BUILD SUCCESSFUL%' LIMIT 1", (job["id"],)).fetchone():
         return []
-    if db.execute("SELECT 1 FROM jobs WHERE project=? AND started>? AND kind IN ('auto','build','tests','preflight','publish','rollback')",
+    if db.execute("SELECT 1 FROM jobs WHERE project=? AND started>? AND kind IN ('auto','build','tests','preflight','publish','rollback','rollout','reconcile','classify_ota','device_lab')",
                   (project["id"], job["started"])).fetchone():
         return []
     outputs = project["artifacts"]
@@ -98,8 +142,9 @@ def run(runner, project, job, request, work, clean, version_guard, record):
     for index, item in enumerate(options, 1):
         runner.check()
         path = pathlib.Path(item["path"])
-        root = checkout(current) if item["source"] == "legacy_gradle_output" else ROOT / "artifacts" / str(old["id"]) / "compiled"
-        if not path.is_file() or path.resolve() != path or not path.is_relative_to(root):
+        root = checkout(current) if item["source"] == "legacy_gradle_output" else ROOT / "artifacts" / str(old["id"])
+        if (not path.is_file() or path.resolve() != path or not path.is_relative_to(root)
+                or (item["source"] == "compile_receipt" and "compiled" not in path.relative_to(root).parts[:-1])):
             raise ValueError("Compiled APK path is missing or linked")
         if item["source"] == "legacy_gradle_output":
             clean(runner, root, old["sha"])
@@ -112,6 +157,8 @@ def run(runner, project, job, request, work, clean, version_guard, record):
             info = android.expo_apk(runner, work, dest, current)
         else:
             info, _ = android.inspect(runner, work, dest, current["android"])
+        if not info["version_name"]:
+            raise ValueError("The signed APK does not contain a supported Android version name")
         if digest_file(dest) != digest:
             raise ValueError("APK changed during verification")
         records.append((dest, {**info, "recovered_from": old["id"], "compiled_source": item["source"],
@@ -126,6 +173,6 @@ def run(runner, project, job, request, work, clean, version_guard, record):
         version_guard(db, current, old["sha"], [info for _, info in records])
         for path, info in records:
             record(db, job, path, "apk", info)
-        detail = f"Verified {len(records)} recovered APK(s) from job #{old['id']}. Build tests retain their original status."
+        detail = f"Verified {len(records)} recovered APK(s) from job #{old['id']} without recompiling. Review the original test receipt."
         db.execute("UPDATE jobs SET state='success',detail=?,finished=? WHERE id=?", (detail, time.time(), job["id"]))
     return detail

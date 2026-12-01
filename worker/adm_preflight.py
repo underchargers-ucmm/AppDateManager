@@ -168,4 +168,6 @@ def failure(error):
 
 def job_diagnostic(job):
     with database() as db:
-        return setting(db, "job_diagnostic:" + str(job), None)
+        diagnostic = setting(db, "job_diagnostic:" + str(job), None)
+        stages = setting(db, "build_stages:" + str(job), [])
+        return {**(diagnostic or {}), "stages": stages} if stages else diagnostic

@@ -2,7 +2,7 @@ import {useEffect, useState} from 'react';
 import {adm, type Project} from './adm';
 
 export type Access = {profile: string | null; revision: number; automatic: string[]; requires_separate_grant: string[];
-  consequential: string[]; interactive_platform: boolean};
+  consequential: string[]; profile_operations: Record<string, string[]>; interactive_platform: boolean};
 export const accessNames: Record<string, string> = {
   read_only: 'Read Only', standard_development: 'Standard Development', full_development: 'Full Development Access',
 };
@@ -29,7 +29,9 @@ export function DevelopmentAccess({project}: {project: Project}) {
           {Object.entries(accessNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
         <button className="primary" disabled={busy || (selection || null) === status.profile} onClick={async () => {
-          if (!window.confirm(`Apply ${accessNames[selection] ?? 'existing permission grants'} to ${project.name}?`)) return;
+          const added = (status.profile_operations[selection] ?? []).filter(name => !status.automatic.includes(name));
+          const changes = added.length ? '\n\nAdds ' + added.map(name => name.replaceAll('_', ' ')).join(', ') : '';
+          if (!window.confirm(`Apply ${accessNames[selection] ?? 'existing permission grants'} to ${project.name}?` + changes)) return;
           setBusy(true); setError('');
           try {setStatus(await adm<Access>('save_project_access', {project: project.id, profile: selection || null, revision: status.revision, confirmed: true}));}
           catch (reason) {setError(String(reason));}

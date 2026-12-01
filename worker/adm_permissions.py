@@ -196,15 +196,17 @@ def status(name):
     with database() as db:
         recent = setting(db, "mcp_seen:" + name, None)
         updated = setting(db, "mcp_restarted:" + name, 0)
-    effective = policy.get("projects", {p: attach["legacy_operations"] for p in attach["legacy_projects"]})
+    configured = policy.get("projects", {p: attach["legacy_operations"] for p in attach["legacy_projects"]})
     known = policy.get("known_operations", attach["legacy_operations"])
+    with database() as db:
+        actual = {project: effective(db, project, ops) for project, ops in configured.items()}
     return {**attach, **policy, "revision": policy.get("revision", 0),
             "routine": sorted(ROUTINE), "approval": sorted(APPROVAL),
             "new_operations": sorted(OPERATIONS - set(known)),
             "new_routine": sorted(ROUTINE - set(known)),
             "new_approval": sorted(APPROVAL - set(known)),
-            "project_diagnostics": {p: operation_diagnostics(ops, known) for p, ops in effective.items()},
-            "development_profiles": {p: development_status(p) for p in effective},
+            "project_diagnostics": {p: operation_diagnostics(ops, known) for p, ops in actual.items()},
+            "development_profiles": {p: development_status(p) for p in configured},
             "service_running": service_running(), "last_mcp_response": recent,
             "verified_since_restart": bool(recent and recent["at"] >= updated and recent["protocol"] == PROTOCOL and updated)}
 
@@ -258,8 +260,7 @@ def development(db, project):
     return setting(db, "development_access:" + project, {"profile": None, "revision": 0})
 
 
-def effective(db, project, legacy):
-    profile = development(db, project)["profile"]
+def profile_operations(profile, legacy=()):
     if profile is None:
         return set(legacy) & OPERATIONS
     if profile == "read_only":
@@ -267,6 +268,10 @@ def effective(db, project, legacy):
     if profile == "standard_development":
         return set(STANDARD)
     return set(FULL) | (set(legacy) & (OPERATIONS - FULL))
+
+
+def effective(db, project, legacy):
+    return profile_operations(development(db, project)["profile"], legacy)
 
 
 def development_status(project):
@@ -277,6 +282,7 @@ def development_status(project):
     return {**record, "profiles": list(PROFILES), "automatic": sorted(available),
             "requires_separate_grant": sorted(OPERATIONS - available),
             "consequential": sorted(CONSEQUENTIAL),
+            "profile_operations": {name: sorted(profile_operations(name)) for name in PROFILES},
             "interactive_platform": sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK)}
 
 

@@ -17,6 +17,12 @@ printf '%s\n' '{"action":"overview"}' | python3 worker/adm_worker.py call
 python3 worker/adm_worker.py worker
 ```
 
+## Database and worker compatibility
+
+Schema 3 uses the existing `jobs.sqlite`. SQLite serializes schema changes and ADM holds the worker lock during the backup and transaction. A private, integrity-checked backup is created under `database-backups`. The migrator repairs the specific 0.4.x downgrade where the canonical jobs were renamed, the replacement table is empty, and the child foreign keys reference the archived table. An ambiguous repair leaves both sets of records intact and names the backup in the diagnostic. Keychain metadata migration reuses the legacy account identity and does not read or rewrite credential values.
+
+Use the [v0.5.1 release procedure](../docs/RELEASE_0_5_1.md) to stop old worker, broker and tunnel processes before installing. See [Desktop updates](../docs/DESKTOP_UPDATES.md) for the update state machine and recovery.
+
 ## MCP
 
 Use Python 3.11+ and a virtual environment. Point the MCP client to the absolute paths of the environment's Python and `worker/mcp_server.py`. In an installed app, the script is under `/Applications/AppDateManager.app/Contents/Resources/worker/`.
