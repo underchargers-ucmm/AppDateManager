@@ -1,3 +1,4 @@
+import {ModuleTitle} from './module-guide';
 import {useEffect,useState} from 'react';
 import {adm} from './adm';
 type Entitlement={key:string;has_access:boolean;enabled:boolean;value?:number;unit?:string;unlimited?:boolean;choices?:string[]};
@@ -20,7 +21,7 @@ export function ProviderBilling(){
   const open=(page:string)=>void adm('cloud_billing_dashboard',{page}).catch(e=>setError(String(e)));
   const change=(id:string,field:'used'|'limit',value:string)=>setValues(old=>({...old,[id]:{...{used:'',limit:''},...old[id],[field]:value}}));
   return <div className="setting-row"><div style={{width:'100%'}}>
-    <h3>Supabase plan and billing usage</h3>
+    <ModuleTitle topic="Provider usage" icon="Cloud" level={3}>Supabase plan and usage</ModuleTitle>
     <p>ADM organization only. Live read-only plan and feature entitlements use the official Management API. Billing-cycle usage is separately recorded from the official dashboard; no undocumented billing endpoint or inferred invoice amounts.</p>
     <div className="actions"><button onClick={()=>open('usage')}>Official usage dashboard</button><button onClick={()=>open('billing')}>Official billing dashboard</button><button onClick={()=>open('tokens')}>Scoped token settings</button></div>
     {error&&<p className="error" role="alert">{error}</p>}

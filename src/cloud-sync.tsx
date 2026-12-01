@@ -1,3 +1,4 @@
+import {ModuleTitle} from './module-guide';
 import {useEffect,useState} from 'react';
 import {adm,type Project} from './adm';
 import {ProviderBilling} from './provider-billing';
@@ -35,7 +36,7 @@ export function CloudSync({projects}:{projects:Project[]}) {
     finally{setBusy(false);setPassword('');}
   };
   return <section className="panel">
-    <div className="section-heading"><div><h2>ADM Cloud</h2><small>Optional metadata synchronization · separate from application backends</small></div>
+    <div className="section-heading"><div><ModuleTitle topic="ADM Cloud" icon="Cloud"/><small>Optional metadata synchronization · separate from application backends</small></div>
       <button disabled={busy} onClick={()=>void refresh().catch(e=>setError(String(e)))}>Refresh</button></div>
     <p>Local builds and permissions remain independent. Cloud data never runs commands or changes local locks.</p>
     {error && <p role="alert" className="error">{error}</p>}

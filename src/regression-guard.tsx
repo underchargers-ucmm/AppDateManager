@@ -1,3 +1,4 @@
+import {ModuleTitle} from './module-guide';
 import {useEffect, useState} from 'react';
 import {adm, type Project} from './adm';
 
@@ -36,7 +37,7 @@ export function RegressionGuard({project}: {project: Project}) {
     finally{setBusy(false);}
   };
   return <section className="panel">
-    <div className="section-heading"><div><h2>Regression Guard</h2><small>{project.name} · Feature and subfeature contracts</small></div>
+    <div className="section-heading"><div><ModuleTitle topic="Regression Guard" icon="Shield"/><small>{project.name} · Feature and subfeature contracts</small></div>
       <button disabled={busy} onClick={()=>void load().catch(e=>setError(String(e)))}>Refresh</button></div>
     <p>Build and release jobs compare protected paths and dependencies with the reviewed Git baseline. Approve the exact fetched head to run its required checks before pinning it.</p>
     {registry && <div className="setting-row"><div><b>Reviewed source baseline</b><p>{registry.baseline?.sha ?? 'Not pinned'} {registry.baseline && registry.baseline.revision!==registry.revision ? ' · Review required after registry change' : ''}</p>

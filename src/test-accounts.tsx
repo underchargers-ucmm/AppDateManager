@@ -1,3 +1,4 @@
+import {ModuleTitle} from './module-guide';
 import {useEffect,useState} from 'react';
 import {adm} from './adm';
 
@@ -40,7 +41,7 @@ export function TestAccounts({project,paired,refreshDevices}:{project:string;pai
     if(await perform('copy',{account:account.id,field,approved:true},false))setNotice(field==='password'?'Password copied locally. Paste into Google sign-in, then replace the clipboard.':'Email copied locally.');
   };
   return <section className="panel">
-    <div className="section-heading"><div><h2>Test Account Manager</h2><small>Local dedicated Google accounts · macOS Keychain</small></div></div>
+    <div className="section-heading"><div><ModuleTitle topic="Test accounts" icon="Users">Test accounts</ModuleTitle><small>Local dedicated Google accounts · macOS Keychain</small></div></div>
     <p>Save existing test accounts, assign each to one device, then sign in through Google's actual sign-in screen. Passwords are never returned to the UI or made available to MCP. Google account creation, MFA and CAPTCHA remain manual.</p>
     {error&&<p className="error" role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     <div className="fields">

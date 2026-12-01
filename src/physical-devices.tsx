@@ -1,3 +1,4 @@
+import {ModuleTitle} from './module-guide';
 import {useEffect, useState} from 'react';
 import {adm, active, type Project} from './adm';
 
@@ -46,7 +47,7 @@ export function PhysicalDevices({project, inventory, refresh}: {project: Project
     setJob(await adm<number>('queue', {project: project.id, kind: 'device_lab', physical_devices: targets, artifact, steps, approved: true}));
   });
   return <section className="panel">
-    <div className="section-heading"><div><h2>Physical Android devices</h2><small>{project.name}</small></div>
+    <div className="section-heading"><div><ModuleTitle topic="Physical devices" icon="Phone">Physical Android devices</ModuleTitle><small>{project.name}</small></div>
       <button disabled={busy} onClick={() => void change(refresh)}>Refresh devices</button></div>
     {error && <p className="error" role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}

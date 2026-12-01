@@ -1,3 +1,4 @@
+import {ModuleTitle} from './module-guide';
 import {useEffect, useState} from 'react';
 import {adm, type Project} from './adm';
 
@@ -25,7 +26,7 @@ export function NodeToolchain({project, choose, busy}: {
     return () => {live = false;};
   }, [id, node_version, refresh]);
   return <section className="panel">
-    <div className="section-heading"><div><h2>Project Node.js</h2><small>{project.name}</small></div>
+    <div className="section-heading"><div><ModuleTitle topic="Managed Node" icon="Terminal">Project Node.js</ModuleTitle><small>{project.name}</small></div>
       <button disabled={busy} onClick={() => setRefresh(value => value + 1)}>Refresh</button></div>
     {error && <p role="alert" className="error">{error}</p>}
     {status && <>
@@ -63,7 +64,7 @@ export function AndroidSdk({project, busy, refreshCatalog, install}: {
   const required = status?.required.filter(name => available.includes(name)) ?? [];
   const images = available.filter(name => name.startsWith('system-images;'));
   return <section className="panel">
-    <div className="section-heading"><div><h2>Android SDK</h2><small>{project.name}</small></div>
+    <div className="section-heading"><div><ModuleTitle topic="Android SDK" icon="Device Lab"/><small>{project.name}</small></div>
       <button disabled={busy || !status?.manager_ready} onClick={refreshCatalog}>Refresh SDK catalog</button></div>
     {error && <p role="alert" className="error">{error}</p>}
     {status && <>
@@ -132,7 +133,7 @@ export function ProjectEnvironment({project, restore, busy}: {
   const disabled = busy || working;
   const inputs = Object.entries(state?.inputs ?? {});
   return <section className="panel">
-    <div className="section-heading"><div><h2>Project environment</h2><small>{project.name} · {state?.environment}</small></div></div>
+    <div className="section-heading"><div><ModuleTitle topic="Project inputs" icon="Environment">Project environment</ModuleTitle><small>{project.name} · {state?.environment}</small></div></div>
     {error && <p role="alert" className="error">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {state?.dotenv_problem && <p className="error">Review the dotenv file selected in Projects.</p>}

@@ -1,3 +1,5 @@
+import {ModuleTitle} from './module-guide';
+import {NavIcon} from './nav-icon';
 import {useEffect, useState, type FormEvent} from 'react';
 import {adm, stamp, type Project} from './adm';
 import {Field} from './project';
@@ -45,14 +47,16 @@ export function KeyManager({projects, selected}: {projects: Project[]; selected?
   const visible = list.filter(item => (!selected || item.assignments.some(a => a.project === selected)) &&
     (!filter || item.kind === filter) && [item.label, item.provider, item.env_name, item.environment].some(text => text.toLowerCase().includes(query.trim().toLowerCase())));
   return <section className="panel">
-    <div className="section-heading"><div><h2>Key Manager</h2><small>Values are stored in your macOS Keychain.</small></div>
+    <div className="section-heading"><div><ModuleTitle topic="Key Manager" icon="Key Manager">Credentials</ModuleTitle><small>Stored in macOS Keychain</small></div>
       <div className="actions">{(['add', 'import', 'generate'] as const).map(mode =>
         <button className={mode === 'add' ? 'primary' : ''} key={mode} disabled={busy} onClick={() => setEditor({mode})}>
+          {mode === 'add' && <NavIcon label="Plus" size={15}/>}
           {{add: 'Add credential', import: 'Import credential', generate: 'Generate secret'}[mode]}
         </button>)}</div>
     </div>
     <div className="actions">
-      <input aria-label="Search credentials" placeholder="Search name, provider or variable" value={query} onChange={e => setQuery(e.target.value)}/>
+      <div className="icon-input"><NavIcon label="Search" size={16}/><input aria-label="Search credentials"
+        placeholder="Search name, provider or variable" value={query} onChange={e => setQuery(e.target.value)}/></div>
       <select aria-label="Credential type" value={filter} onChange={e => setFilter(e.target.value)}><option value="">All credential types</option>
         {Object.entries(types).map(([id, label]) => <option value={id} key={id}>{label}</option>)}</select>
     </div>
@@ -146,7 +150,9 @@ function KeyForm({mode, entry, projects, selected, busy, submit, cancel}: {
     } catch (reason) {setError(String(reason));}
   };
   return <form className="fields key-editor" onSubmit={event => void run(event)}>
-    <h3>{mode === 'copy' ? 'Copy to projects' : mode === 'assign' ? 'Share this Keychain reference' : `${mode[0].toUpperCase() + mode.slice(1)} credential`}</h3>
+    <ModuleTitle topic="Credential editor" icon="Key Manager" level={3}>
+      {mode === 'copy' ? 'Copy to projects' : mode === 'assign' ? 'Share this Keychain reference' : `${mode[0].toUpperCase() + mode.slice(1)} credential`}
+    </ModuleTitle>
     {error && <p role="alert" className="error">{error}</p>}
     {metadata && <>
       <Field label="Display name"><input name="label" defaultValue={entry?.label} maxLength={120} required/></Field>

@@ -1,5 +1,6 @@
 import {useState, type ReactNode} from 'react';
 import {androidAdapters, blank, commandNames, type Project} from './adm';
+import {ModuleInfo, type Guide} from './module-guide';
 
 export function Field({label, children, wide = false}: {label: string; children: ReactNode; wide?: boolean}) {
   return <label className={wide ? 'wide' : ''}>{label}{children}</label>;
@@ -10,6 +11,9 @@ const adapters = {
   ios: 'Native iOS · configured command', flutter: 'Flutter for Android', web: 'React, Vite, or Next.js',
   rust: 'Rust or Tauri', electron: 'Electron',
 };
+const editorGuides = {General: 'Project configuration', Pipeline: 'Project pipeline', Android: 'Android configuration',
+  'Expo Updates': 'Expo configuration'} satisfies Record<string, Guide>;
+type EditorTab = keyof typeof editorGuides;
 const stepTitles = {prepare: 'Prepare dependencies', unit: 'Unit tests', integration: 'Integration tests',
   ui: 'UI tests', build: 'Build override'};
 const androidNames = {package: 'Application identifier', sha1: 'Release certificate SHA-1', sha256: 'Release certificate SHA-256',
@@ -29,9 +33,9 @@ export function ProjectEditor({initial, save, cancel, busy}: {
   const [workspacePaths, setWorkspacePaths] = useState((project.workspace_paths ?? []).join('\n'));
   const [recipes, setRecipes] = useState(JSON.stringify(project.terminal_recipes ?? {}, null, 2));
   const [problem, setProblem] = useState('');
-  const [tab, setTab] = useState('General');
-  const tabs = ['General', 'Pipeline', ...(androidAdapters.has(project.adapter) ? ['Android'] : []),
-    ...(project.adapter === 'expo' ? ['Expo Updates'] : [])];
+  const [tab, setTab] = useState<EditorTab>('General');
+  const tabs: EditorTab[] = ['General', 'Pipeline', ...(androidAdapters.has(project.adapter) ? ['Android' as const] : []),
+    ...(project.adapter === 'expo' ? ['Expo Updates' as const] : [])];
   const set = <K extends keyof Project>(key: K, value: Project[K]) => setProject(previous => ({...previous, [key]: value}));
   return <form className="panel editor" onSubmit={async event => {
     event.preventDefault();
@@ -45,7 +49,9 @@ export function ProjectEditor({initial, save, cancel, busy}: {
     } catch (error) { setProblem(String(error)); }
   }}>
     <div className="tabs" aria-label="Project settings">
-      {tabs.map(item => <button key={item} type="button" className={tab === item ? 'selected' : ''} onClick={() => setTab(item)}>{item}</button>)}
+      {tabs.map(item => <button key={item} type="button" className={tab === item ? 'selected' : ''} aria-pressed={tab === item}
+        onClick={() => setTab(item)}>{item}</button>)}
+      <ModuleInfo topic={editorGuides[tab]} icon={tab === 'Android' ? 'Device Lab' : tab === 'Expo Updates' ? 'OTA Updates' : 'Projects'}/>
     </div>
     {tab === 'General' && <div className="fields">
       <Field label="Project name"><input required value={project.name} onChange={e => set('name', e.target.value)}/></Field>
@@ -109,7 +115,7 @@ export function ProjectEditor({initial, save, cancel, busy}: {
         onChange={e => set('android', {...project.android, build_tools: e.target.value})}/></Field>
       <Field label="NDK version (optional)"><input value={project.android.ndk ?? ''}
         onChange={e => set('android', {...project.android, ndk: e.target.value})}/></Field>
-      <p className="muted wide">Use the existing signing key. Store its passwords in Credentials as ADM_STORE_PASSWORD and ADM_KEY_PASSWORD.</p>
+      <p className="muted wide">Use the existing signing key. Store its passwords in Key Manager as ADM_STORE_PASSWORD and ADM_KEY_PASSWORD.</p>
     </div>}
     {tab === 'Expo Updates' && <div className="fields">
       {Object.entries(otaNames).map(([key, name]) => <Field key={key} label={name}>

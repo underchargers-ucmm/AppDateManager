@@ -1,3 +1,4 @@
+import {ModuleTitle} from './module-guide';
 import {useEffect, useState} from 'react';
 import {adm, type Project} from './adm';
 
@@ -19,7 +20,7 @@ export function DevelopmentAccess({project}: {project: Project}) {
     return () => {live = false;};
   }, [project.id]);
   return <section className="panel">
-    <div className="section-heading"><div><h2>Project access</h2><small>{project.name}</small></div></div>
+    <div className="section-heading"><div><ModuleTitle topic="Project access" icon="Shield"/><small>{project.name}</small></div></div>
     {error && <p className="error" role="alert">{error}</p>}
     {status && <>
       <p className="muted">Access applies to this project and to tunnel connections authorized for it. Production releases have a separate approval.</p>

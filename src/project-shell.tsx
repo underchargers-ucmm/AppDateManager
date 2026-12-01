@@ -1,3 +1,4 @@
+import {ModuleTitle} from './module-guide';
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {Terminal as Xterm} from '@xterm/xterm';
 import {FitAddon} from '@xterm/addon-fit';
@@ -49,7 +50,7 @@ export function ProjectShell({project}: {project: Project}) {
   };
   const current = sessions.find(item => item.id === selected);
   return <section className="panel">
-    <div className="section-heading"><h2>Interactive terminal</h2></div>
+    <div className="section-heading"><ModuleTitle topic="Interactive terminal" icon="Terminal"/></div>
     {error && <p className="error" role="alert">{error}</p>}
     {access?.profile !== 'full_development' ? <p className="muted">Enable Full Development Access in this project's Access tab.</p>
       : !access.interactive_platform ? <p className="muted">Interactive sessions require ADM's macOS sandbox runtime.</p>

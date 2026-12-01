@@ -1,3 +1,4 @@
+import {ModuleTitle} from './module-guide';
 import {useCallback, useEffect, useState} from 'react';
 import {adm, stamp, type Project} from './adm';
 
@@ -74,7 +75,7 @@ export function McpPermissions({projects}: {projects: Project[]}) {
   }));
 
   return <section className="panel">
-    <div className="section-heading"><h2>MCP permissions</h2>
+    <div className="section-heading"><ModuleTitle topic="MCP permissions" icon="Shield"/>
       <button disabled={busy} onClick={() => void update('load')}>Refresh status</button></div>
     <label>Tunnel profile<select value={profile} disabled={busy} onChange={e => setProfile(e.target.value)}>
       <option value="homebrew-arm">Homebrew · Apple silicon</option><option value="homebrew-intel">Homebrew · Intel</option>

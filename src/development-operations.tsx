@@ -1,3 +1,4 @@
+import {ModuleTitle} from './module-guide';
 import {useEffect, useState} from 'react';
 import {adm, active, stamp, type Job, type Project} from './adm';
 
@@ -18,7 +19,7 @@ export function ArtifactRecovery({project, queue}: {project: Project; queue: (jo
     return () => {live = false; clearTimeout(timer);};
   }, [project.id]);
   return <section className="panel">
-    <div className="section-heading"><h2>APK recovery</h2></div>
+    <div className="section-heading"><ModuleTitle topic="APK recovery" icon="Refresh"/></div>
     {error && <p className="error" role="alert">{error}</p>}
     {info?.candidates.map(item => <article className="project-row" key={item.job}>
       <div className="project-identity"><b>{item.files.join(', ')}</b><small>Failed job #{item.job} · {item.sha.slice(0, 8)}</small></div>
@@ -57,7 +58,7 @@ export function ReleaseApprovals({project, onJob}: {project: Project; onJob: (jo
     } catch (reason) {setError(String(reason));}
   };
   return <section className="panel">
-    <div className="section-heading"><h2>Release approvals</h2></div>
+    <div className="section-heading"><ModuleTitle topic="Release approvals" icon="Shield"/></div>
     {error && <p className="error" role="alert">{error}</p>}
     {!requests.length && <p className="muted">No release approvals requested through MCP.</p>}
     {requests.map(item => <article className="project-row" key={item.id}>
@@ -88,7 +89,7 @@ export function OtaClassification({project, jobs}: {project: Project; jobs: Job[
     return () => {live = false;};
   }, [state, selected, project.id]);
   return <section className="panel">
-    <div className="section-heading"><h2>OTA compatibility</h2></div>
+    <div className="section-heading"><ModuleTitle topic="OTA compatibility" icon="OTA Updates"/></div>
     <div className="actions">
       <input aria-label="OTA source commit" placeholder="Full source commit SHA" value={sha} onChange={e => setSha(e.target.value)}/>
       <button disabled={!project.remote_sha} onClick={() => setSha(project.remote_sha ?? '')}>Use latest fetched commit</button>

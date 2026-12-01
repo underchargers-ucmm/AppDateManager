@@ -1,3 +1,4 @@
+import {ModuleTitle} from './module-guide';
 import {useEffect, useState} from 'react';
 import {active, adm, type Log, type Project} from './adm';
 
@@ -67,7 +68,7 @@ export function Terminal({project, prepare, edit}: {project: Project; prepare: (
   const prompt = (answer: string) => act(async () => {await adm('terminal_input', {project: id, job, answer});});
 
   return <section className="panel">
-    <div className="section-heading"><div><h2>Project terminal</h2><small>{project.name}</small></div>
+    <div className="section-heading"><div><ModuleTitle topic="Terminal recipes" icon="Terminal">Terminal recipes</ModuleTitle><small>{project.name}</small></div>
       <button onClick={edit}>Project settings</button></div>
     {error && <p role="alert" className="error">{error}</p>}
     {inventory && !inventory.workspace_ready && <button className="primary" onClick={prepare}>Prepare development checkout</button>}

@@ -2,6 +2,8 @@ import {useEffect, useState} from 'react';
 import {adm, type Project} from './adm';
 import {TestAccounts} from './test-accounts';
 import {PhysicalDevices} from './physical-devices';
+import {ModuleSections, ModuleTitle} from './module-guide';
+import {NavIcon} from './nav-icon';
 
 type Role = 'client' | 'tasker';
 type Pair = Record<Role, {avd: string; serial: string}>;
@@ -87,11 +89,10 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
     try {const saved = await adm<Pair>('device_lab_save_pair', {project: project.id, pair}); setPair(saved); setInventory(await adm<Inventory>('device_lab_inventory', {project: project.id})); setMessage('Assignments saved locally.');}
     catch (err) {setError(String(err));} finally {setBusy(false);}
   };
-  return <>
+  const overview = <>
     <section className="panel">
-      <div className="section-heading"><div><h2>Android verification</h2><small>{project.name} · Current fetched source and local build receipts</small></div>
+      <div className="section-heading"><div><ModuleTitle topic="Android verification" icon="Shield"/><small>{project.name} · Current fetched source and local build receipts</small></div>
         <div className="actions"><button onClick={edit}>Project settings</button><button disabled={busy} onClick={() => void refresh()}>Refresh checks</button></div></div>
-      {error && <p className="error" role="alert">{error}</p>}
       {busy && <p role="status">Checking local Android tools…</p>}
       <div className="table-scroll"><table><thead><tr><th>Requirement</th><th>Status</th><th>Evidence / next action</th></tr></thead><tbody>
         {inventory?.verification.map(row => <tr key={row.name}><td>{row.name}</td><td><span className={'status ' + (row.status === 'passed' ? 'success' : row.status === 'blocked' ? 'failed' : 'uncertain')}><i/>{row.status}</span></td><td>{row.detail}</td></tr>)}
@@ -99,10 +100,15 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
       <small>Passed artifact checks refer to recorded successful builds of the fetched SHA, not a new inspection of the APK file. Backend verification remains independent.</small>
       <div className="setting-row"><div><b>Production signing preflight</b><small>Compare the existing local keystore alias to the independently verified release certificate pins; passwords stay in Keychain.</small>{signing&&<small role="status">{signing.status}: {signing.detail}</small>}</div><button disabled={busy} onClick={()=>void checkSigning()}>Check local keystore</button></div>
     </section>
-    <section className="panel"><h2>Two-device test identities</h2>
-      <p>Assign two dedicated Android test devices. Install a compatible image in Environment, then create the Client and Tasker AVDs below, or connect authorized test phones. Sign in with dedicated test accounts.</p>
-      {message && <p role="status">{message}</p>}
-      {inventory && !inventory.pair && <div className="actions">
+    <section className="panel"><ModuleTitle topic="Connected devices" icon="Phone"/>
+      {inventory?.devices.length ? inventory.devices.map(d => <div className="project-row" key={d.serial}><b>{d.serial}</b><small>{d.virtual ? 'Virtual' : 'Physical'} · {d.state}</small></div>) : <p>No devices detected.</p>}
+      <small>Virtual GPS and offline simulation are never physical GPS or carrier-network evidence.</small>
+    </section>
+  </>;
+  const pairedDevices = <>
+    <section className="panel"><ModuleTitle topic="Emulator pair" icon="Device Lab"/>
+      <p>Use an installed system image to create a pair, or assign existing test devices below.</p>
+      {inventory && !inventory.pair && <div className="actions device-pair-controls">
         <label>Installed Android image<select value={image} onChange={e => setImage(e.target.value)}>
           <option value="">Choose system image</option>{inventory.images.map(item => <option key={item}>{item}</option>)}
         </select></label>
@@ -115,7 +121,8 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
       <div className="lab-grid">{roles.map(role => {
         const device = inventory?.devices.find(d => d.serial === pair[role].serial);
         return <div className="lab-device" key={role}>
-          <h2>{role === 'client' ? 'Client · Device 01' : 'Tasker · Device 02'}</h2>
+          <div className="device-title"><span className="item-icon"><NavIcon label="Phone" size={17}/></span>
+            <h3>{role === 'client' ? 'Client' : 'Tasker'}</h3></div>
           <small>{device?.state ?? 'Not detected'} · {pair[role].serial}</small>
           <label>Virtual device<select value={pair[role].avd} disabled={busy} onChange={e => setPair(p => ({...p, [role]: {...p[role], avd: e.target.value}}))}>
             <option value="">Physical test phone (no AVD)</option>{Array.from(new Set([...(inventory?.avds ?? []), ...(pair[role].avd ? [pair[role].avd] : [])])).map(avd => <option key={avd}>{avd}</option>)}
@@ -127,13 +134,21 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
       <button className="primary" disabled={busy || !inventory || !pair.client.serial || !pair.tasker.serial} onClick={() => void save()}>Save assignments</button>
       <small>Identity confirmation is local operator attestation, not verification by Google. Assignment changes clear confirmation and authorization.</small>
     </section>
-    <TestAccounts project={project.id} paired={Boolean(inventory?.pair)&&!dirty} refreshDevices={refresh}/>
-    {inventory && <PhysicalDevices key={'physical-' + project.id} project={project} inventory={inventory} refresh={refresh}/>}
-    <section className="panel"><h2>Connected devices</h2>
-      {inventory?.devices.length ? inventory.devices.map(d => <div className="project-row" key={d.serial}><b>{d.serial}</b><small>{d.virtual ? 'Virtual' : 'Physical'} · {d.state}</small></div>) : <p>No devices detected.</p>}
-      <small>Virtual GPS and offline simulation are never physical GPS or carrier-network evidence.</small>
-    </section>
-    {inventory && <AutomationPanel key={project.id} project={project} inventory={inventory} refresh={refresh} dirty={dirty}/> }
+    {inventory && <AutomationPanel project={project} inventory={inventory} refresh={refresh} dirty={dirty}/>}
+  </>;
+
+  return <>
+    {error && <p className="banner error" role="alert">{error}</p>}
+    {message && <p className="banner notice" role="status">{message}</p>}
+    <ModuleSections label="Device Lab sections" sections={[
+      {label: 'Overview', icon: 'Shield', content: overview},
+      {label: 'Emulators', icon: 'Device Lab', content: pairedDevices},
+      {label: 'Physical devices', icon: 'Phone', content: inventory
+        ? <PhysicalDevices project={project} inventory={inventory} refresh={refresh}/>
+        : <section className="panel"><p>Refresh Android verification to discover connected devices.</p></section>},
+      {label: 'Test accounts', icon: 'Users', content:
+        <TestAccounts project={project.id} paired={Boolean(inventory?.pair) && !dirty} refreshDevices={refresh}/>},
+    ]}/>
   </>;
 }
 
@@ -206,7 +221,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
     catch(err){setError(String(err));}
   };
   return <section className="panel lab-automation">
-    <div className="section-heading"><div><h2>Device Lab · Local automation</h2><small>One durable queue for both devices and both MCP tunnels.</small></div>
+    <div className="section-heading"><div><ModuleTitle topic="Device automation" icon="Device Lab"/><small>{project.name}</small></div>
       <button disabled={busy||running||dirty||!inventory.pair} onClick={()=>void authorize(!inventory.enabled)}>{inventory.enabled?'Disable automation':'Authorize test devices'}</button></div>
     {!inventory.enabled&&<p>Pair and authorize dedicated devices locally before running any device action. Remote tools cannot grant themselves access.</p>}
     {inventory.network_recovery.length>0&&<p className="error">Network recovery required on {inventory.network_recovery.join(', ')}. Boot the original AVD if needed and use Restore network before other tests.</p>}
@@ -215,12 +230,15 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
       <option value="">Select recorded APK</option>{inventory.artifacts.map(a=><option value={a.id} key={a.id}>#{a.id} · {a.sha.slice(0,12)} · v{a.version_code??'?'}</option>)}
     </select></label>
     {!inventory.artifacts.length&&<small>No verified APK is recorded for this project. Boot/device checks work now; app tests require an existing signed artifact.</small>}
-    <div className="actions">
+    <div className="control-group"><h3>Both devices</h3><div className="actions">
       {['boot','install','launch','screenshot','crashes','stop'].map(action=><button key={action} disabled={disabled||(['boot','stop'].includes(action)&&!!inventory.pair&&roles.some(r=>!inventory.pair?.[r].avd))} onClick={()=>pairAction(action)}>{action==='boot'?'Start both AVDs':action==='stop'?'Stop both AVDs':action[0].toUpperCase()+action.slice(1)+' both'}</button>)}
-    </div>
-    <label>Control target<select value={role} onChange={e=>setRole(e.target.value as Role)} disabled={running}><option value="client">Client · Device 01</option><option value="tasker">Tasker · Device 02</option></select></label>
+    </div></div>
+    <div className="control-group"><label>Control target<select value={role} onChange={e=>setRole(e.target.value as Role)} disabled={running}><option value="client">Client · Device 01</option><option value="tasker">Tasker · Device 02</option></select></label>
     <div className="actions">
-      {['boot','stop','restart','install','launch','relaunch','assert_app_foreground','back','screenshot','hierarchy','crashes','maestro'].map(action=><button key={action} disabled={disabled||(['boot','stop','restart'].includes(action)&&!inventory.pair?.[role].avd)} onClick={()=>one(action)}>{action}</button>)}
+      {['boot','stop','restart','install','launch','relaunch','assert_app_foreground','back','screenshot','hierarchy','crashes','maestro'].map(action=><button key={action} disabled={disabled||(['boot','stop','restart'].includes(action)&&!inventory.pair?.[role].avd)} onClick={()=>one(action)}>{action === 'assert_app_foreground' ? 'Check foreground app' : action === 'maestro' ? 'Run Maestro' : action[0].toUpperCase() + action.slice(1)}</button>)}
+    </div></div>
+    <details className="control-section"><summary>Network, rotation, and test media</summary>
+    <div className="actions">
       <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>void submit([{role,action:'offline'},{role,action:'wait',seconds:5},{role,action:'online'}])}>5s offline test</button>
       <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>one('online')}>Restore network</button>
       <button disabled={disabled} onClick={()=>one('logcat',{limit:100,level:'W'})}>Collect app warnings</button>
@@ -228,7 +246,8 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
       <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>one('rotate',{orientation:'auto'})}>Automatic rotation</button>
       <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>one('gallery_add',{fixture:'color-bars'})}>Add gallery fixture</button>
       <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>one('gallery_list')}>List gallery fixtures</button>
-    </div>
+    </div></details>
+    <details className="control-section"><summary>UI interaction and simulated GPS</summary>
     <div className="lab-grid">
       <div className="lab-device"><label>Exact view label / ID<input value={selector} onChange={e=>setSelector(e.target.value)} maxLength={160}/></label>
         <div className="actions"><button disabled={disabled||!selector} onClick={()=>one('find',{selector})}>Assert view</button><button disabled={disabled||!selector} onClick={()=>one('tap_view',{selector})}>Tap view</button>
@@ -242,8 +261,10 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
         <button disabled={disabled||!inventory.pair?.[role].avd||!lat.trim()||!lng.trim()} onClick={()=>one('gps',{latitude:Number(lat),longitude:Number(lng)})}>Set emulator GPS</button>
         <small>Simulated coordinates are test inputs only, not physical evidence.</small>
       </div>
-    </div>
-    <h3>Continuous local video</h3>
+    </div></details>
+    <details className="control-section"><summary>Screen previews</summary>
+    <div className="control-group">
+    <ModuleTitle topic="Screen previews" icon="Monitor" level={3}>Screen previews</ModuleTitle>
     <p>Open a 60-second read-only scrcpy window for the selected dedicated emulator. It is local-only, shows the whole emulator, and is not recorded or sent to MCP. Install scrcpy with Homebrew if it is missing.</p>
     <button disabled={disabled||!artifact||!inventory.pair?.[role].avd} onClick={async()=>{
       if(!window.confirm('Show this dedicated test emulator locally for 60 seconds? Never use personal accounts or sensitive data.'))return;
@@ -252,14 +273,18 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
     }}>Open continuous video</button>
     <ContinuousVideo project={project} artifact={artifact} disabled={disabled}/>
     <LivePreview project={project} artifact={artifact} role={role} disabled={disabled}/>
-    <h3>Runtime permission tests</h3>
+    </div></details>
+    <details className="control-section"><summary>Runtime permissions</summary>
     <div className="actions">{['camera','microphone','location','notifications'].map(permission=><div key={permission} className="lab-permission"><small>{permission}</small><button disabled={disabled} onClick={()=>one('permission',{permission,granted:true})}>Grant</button><button disabled={disabled} onClick={()=>one('permission',{permission,granted:false})}>Revoke</button></div>)}</div>
-    <h3>Paired regression scenario</h3><div className="actions"><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(roles.map(role=>({role,action:'boot'})),null,2))}>Boot both preset</button><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(['install','launch','screenshot'].flatMap(action=>roles.map(role=>({role,action}))),null,2))}>Install and launch preset</button><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(['maestro','screenshot'].flatMap(action=>roles.map(role=>({role,action}))),null,2))}>Maestro preset</button></div><small>Alternate roles to test a real shared backend. Supports tap (x,y), swipe (x,y,x2,y2,duration_ms), wait (seconds), find, tap_view, offline/online and the controls above. Offline state is restored at the end of the run.</small>
-    <textarea className="lab-plan" rows={12} value={source} onChange={e=>setSource(e.target.value)} spellCheck={false}/>
+    </details>
+    <div className="control-group">
+    <ModuleTitle topic="Paired scenario" icon="Shield" level={3}>Paired regression scenario</ModuleTitle><div className="actions"><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(roles.map(role=>({role,action:'boot'})),null,2))}>Boot both preset</button><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(['install','launch','screenshot'].flatMap(action=>roles.map(role=>({role,action}))),null,2))}>Install and launch preset</button><button disabled={busy||running} onClick={()=>setSource(JSON.stringify(['maestro','screenshot'].flatMap(action=>roles.map(role=>({role,action}))),null,2))}>Maestro preset</button></div><small>Alternate roles to test a real shared backend. Supports tap (x,y), swipe (x,y,x2,y2,duration_ms), wait (seconds), find, tap_view, offline/online and the controls above. Offline state is restored at the end of the run.</small>
+    <textarea className="lab-plan" aria-label="Scenario plan" rows={8} value={source} onChange={e=>setSource(e.target.value)} spellCheck={false}/>
     <div className="actions"><button className="primary" disabled={disabled} onClick={runJson}>Run scenario</button>
       <button disabled={!running||busy} onClick={()=>void adm('cancel',{id:job}).catch(e=>setError(String(e)))}>Cancel run</button>
       <button disabled={running||busy} onClick={()=>void refresh()}>Refresh inventory</button></div>
-    <label>Previous runs<select value={job??''} disabled={running||busy} onChange={e=>{setScreens({});setResult(undefined);setJob(e.target.value?Number(e.target.value):null);}}>
+    </div>
+    <div className="control-group"><label>Previous runs<select value={job??''} disabled={running||busy} onChange={e=>{setScreens({});setResult(undefined);setJob(e.target.value?Number(e.target.value):null);}}>
       <option value="">Select a run</option>{Array.from(new Map([...(job!==null&&!inventory.runs.some(r=>r.id===job)?[{id:job,sha:null,state:result?.job.state??'queued',detail:''}]:[]),...inventory.runs].map(r=>[r.id,r])).values()).map(r=><option key={r.id} value={r.id}>#{r.id} · {r.state} {r.sha?.slice(0,8)}</option>)}</select></label>
     {job!==null&&<p role="status">Run #{job} · {result?.job.state??'queued'} {result?.job.detail??''}</p>}
     {result?.report&&<><small>{result.report.simulated?'Contains simulated inputs; not physical acceptance.':'No simulated inputs reported.'}</small>
@@ -272,7 +297,8 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
       const x=Math.min(w-1,Math.max(0,Math.floor((e.clientX-rect.left)*w/rect.width))),y=Math.min(h-1,Math.max(0,Math.floor((e.clientY-rect.top)*h/rect.height)));
       void submit([{role:r,action:'tap_verified',x,y,screen_sha256:screens[r]!.sha256},{role:r,action:'screenshot'}]);
     }}/><small>{screens[r]!.name} · click to request a verified tap and a new snapshot. Changed frames are rejected. Not live video.</small></>:<small>Open a screenshot from this run to compare device screens.</small>}</div>)}</div>}
-    <small>Device actions never publish releases or build an APK. Use only dedicated test accounts; screenshots are local evidence with explicitly scoped MCP access.</small>
+    <small>Use dedicated test accounts. Screenshots are available only through locally scoped evidence access.</small>
+    </div>
   </section>;
 }
 

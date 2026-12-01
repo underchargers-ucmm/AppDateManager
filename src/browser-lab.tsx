@@ -1,3 +1,4 @@
+import {ModuleTitle} from './module-guide';
 import {useEffect,useState} from 'react';
 import {adm,type Project} from './adm';
 type Run={id:number;kind:string;state:string;detail:string};
@@ -30,7 +31,7 @@ export function BrowserLab({project}:{project:Project}) {
     setNotice('Queued job #'+number);setResult(undefined);setScreen('');
   });
   return <section className="panel">
-    <div className="section-heading"><div><h2>Browser Lab</h2><small>Dedicated Chromium, isolated test scenarios</small></div>
+    <div className="section-heading"><div><ModuleTitle topic="Browser Lab" icon="Monitor"/><small>Dedicated Chromium, isolated test scenarios</small></div>
       <button disabled={busy} onClick={()=>void run(async()=>{})}>Refresh</button></div>
     <p>Use synthetic data and trusted test origins. Additional origins require explicit local approval. Redirects, downloads and WebSockets remain blocked; goto_origin supports explicit cross-origin navigation. This is not a hostile-site sandbox.</p>
     {error&&<p role="alert" className="error">{error}</p>}{notice&&<p role="status">{notice}</p>}

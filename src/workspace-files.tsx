@@ -1,3 +1,5 @@
+import {ModuleTitle} from './module-guide';
+import {NavIcon} from './nav-icon';
 import {useEffect, useState} from 'react';
 import {adm, type Project} from './adm';
 
@@ -61,7 +63,7 @@ export function WorkspaceFiles({project, prepare, edit}: {project: Project; prep
   };
 
   return <section className="panel">
-    <div className="section-heading"><div><h2>Development files</h2><small>{project.name}
+    <div className="section-heading"><div><ModuleTitle topic="Development Files" icon="Development Files">Workspace checkout</ModuleTitle><small>{project.name}
       {status?.base_sha && ' · Base ' + status.base_sha.slice(0, 12)}</small></div>
       <button onClick={edit} disabled={busy}>Project settings</button></div>
     {error && <p role="alert" className="error">{error}</p>}
@@ -71,40 +73,52 @@ export function WorkspaceFiles({project, prepare, edit}: {project: Project; prep
       <button className="primary" disabled={busy} onClick={prepare}>Prepare checkout</button>
     </>}
     {status?.ready && !status.paths.length && <p>Approve a file or a folder in Project settings. End a folder path with a slash.</p>}
-    {status?.ready && !!status.paths.length && <>
-      <div className="actions">
-        {folder && <button disabled={busy} onClick={() => void run(() => browse(folder.split('/').slice(0, -1).join('/')))}>Parent folder</button>}
-        <span className="mono">{folder || '/'}</span>
-        <button disabled={busy} onClick={() => void run(() => browse(folder))}>Refresh</button>
-      </div>
-      {entries && <div className="table-scroll"><table><tbody>{entries.entries.map(entry =>
-        <tr key={entry.path}><td><button disabled={busy} onClick={() =>
-          void run(() => entry.type === 'directory' ? browse(entry.path) : open(entry.path))}>
-          {entry.name}{entry.type === 'directory' ? '/' : ''}</button></td></tr>)}</tbody></table></div>}
-      {entries?.next_cursor && <button disabled={busy}
-        onClick={() => void run(() => browse(folder, entries.next_cursor!))}>Load more</button>}
-      <form className="fields workspace-editor" onSubmit={event => {event.preventDefault(); void run(save);}}>
-        <label className="wide">File path<input required value={path} onChange={event => setPath(event.target.value)}/></label>
-        <label className="wide">Text content<textarea rows={12} spellCheck={false} value={content}
-          onChange={event => setContent(event.target.value)}/></label>
-        <details className="wide"><summary>Coordinated workspace lease (when required)</summary>
-          <button type="button" disabled={busy} onClick={()=>{if(window.confirm('Disable local workspace coordination requirement for this project?'))void run(async()=>{await adm('cloud_coordination',{project:id,enabled:false,approved:true});setNotice('Local workspace lease requirement disabled.');});}}>Disable requirement locally</button>
-          <label>Lease UUID<input value={leaseId} onChange={e=>setLeaseId(e.target.value)}/></label>
-          <label>Fence<input type="number" min={1} step={1} value={fence} onChange={e=>setFence(e.target.value)}/></label>
-        </details>
-        <div className="actions">
-          <button type="button" disabled={busy} onClick={() => {
-            setFile(undefined); setPath(folder ? folder + '/' : ''); setContent(''); setPatch(undefined);
-          }}>New file</button>
-          <button className="primary" disabled={busy || !path}>Save file</button>
-          <button type="button" disabled={busy || file?.path !== path} onClick={() => void run(compare)}>Compare saved file</button>
+    {status?.ready && !!status.paths.length && <div className="file-workspace">
+      <div className="file-browser">
+        <div className="file-toolbar">
+          <code title={folder || '/'}>{folder || '/'}</code>
+          <button type="button" className="quiet" disabled={busy} onClick={() => void run(() => browse(folder))} aria-label="Refresh files">
+            <NavIcon label="Refresh" size={16}/>
+          </button>
         </div>
-      </form>
-      {patch && <>
-        <h3>Diff against the pinned base</h3>
-        {patch.diff ? <pre className="terminal-output" tabIndex={0}>{patch.diff}</pre> : <p>The saved file matches its base.</p>}
-        {patch.truncated && <small>Showing the first 48 KiB of the diff.</small>}
-      </>}
-    </>}
+        {folder && <button className="file-entry quiet" disabled={busy}
+          onClick={() => void run(() => browse(folder.split('/').slice(0, -1).join('/')))}>
+          <NavIcon label="Projects" size={16}/> Parent folder
+        </button>}
+        {entries?.entries.map(entry => <button className="file-entry quiet" key={entry.path} disabled={busy}
+          aria-current={file?.path === entry.path ? 'true' : undefined}
+          onClick={() => void run(() => entry.type === 'directory' ? browse(entry.path) : open(entry.path))}>
+          <NavIcon label={entry.type === 'directory' ? 'Projects' : 'Development Files'} size={16}/>
+          <span>{entry.name}{entry.type === 'directory' ? '/' : ''}</span>
+        </button>)}
+        {entries && entries.entries.length === 0 && <p>No approved files in this folder.</p>}
+        {entries?.next_cursor && <button className="quiet" disabled={busy}
+          onClick={() => void run(() => browse(folder, entries.next_cursor!))}>Load more</button>}
+      </div>
+      <div className="file-editor">
+        <form className="fields workspace-editor" onSubmit={event => {event.preventDefault(); void run(save);}}>
+          <label className="wide">File path<input required value={path} onChange={event => setPath(event.target.value)}/></label>
+          <label className="wide">Text content<textarea rows={12} spellCheck={false} value={content}
+            onChange={event => setContent(event.target.value)}/></label>
+          <details className="wide"><summary>Coordinated workspace lease (when required)</summary>
+            <button type="button" disabled={busy} onClick={()=>{if(window.confirm('Disable local workspace coordination requirement for this project?'))void run(async()=>{await adm('cloud_coordination',{project:id,enabled:false,approved:true});setNotice('Local workspace lease requirement disabled.');});}}>Disable requirement locally</button>
+            <label>Lease UUID<input value={leaseId} onChange={e=>setLeaseId(e.target.value)}/></label>
+            <label>Fence<input type="number" min={1} step={1} value={fence} onChange={e=>setFence(e.target.value)}/></label>
+          </details>
+          <div className="actions wide">
+            <button type="button" disabled={busy} onClick={() => {
+              setFile(undefined); setPath(folder ? folder + '/' : ''); setContent(''); setPatch(undefined);
+            }}><NavIcon label="Plus" size={15}/> New file</button>
+            <button className="primary" disabled={busy || !path}>Save file</button>
+            <button type="button" disabled={busy || file?.path !== path} onClick={() => void run(compare)}>Compare saved file</button>
+          </div>
+        </form>
+        {patch && <>
+          <h3>Diff against the pinned base</h3>
+          {patch.diff ? <pre className="terminal-output" tabIndex={0}>{patch.diff}</pre> : <p>The saved file matches its base.</p>}
+          {patch.truncated && <small>Showing the first 48 KiB of the diff.</small>}
+        </>}
+      </div>
+    </div>}
   </section>;
 }
