@@ -22,10 +22,12 @@ class WebLabPolicyTests(unittest.TestCase):
                      {"role":"tasker","action":"login"}):
             with self.assertRaises(ValueError):lab.validate([steps[0],step],{},False)
 
-    def test_private_recordings_not_allowed_during_login(self):
+    def test_private_recordings_not_allowed_with_backend(self):
         steps=[{"role":"client","action":"goto","path":"/"},{"role":"client","action":"login"}]
         self.assertEqual(lab.validate(steps,{},True)[0],steps)
         for option in ("video","trace"):
             with self.assertRaises(ValueError):lab.validate(steps,{option:True},True)
+            with self.assertRaises(ValueError):lab.validate(steps[:1],{option:True},True)
+            self.assertEqual(lab.validate(steps[:1],{option:True},False)[0],steps[:1])
 
 if __name__=="__main__":unittest.main()

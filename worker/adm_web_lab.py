@@ -125,8 +125,8 @@ def validate(steps,options,has_backend):
             screens+=2
         if action=="screenshot":screens+=1
     if screens>20:raise ValueError("Capture at most 20 images per run")
-    # Raw trace and video can contain credentials/session material. Do not record password sign-in.
-    if login_roles and (opts["trace"] or opts["video"]):raise ValueError("Use report/screenshots for authenticated runs; trace/video are limited to non-login scenarios")
+    # Raw trace and video can contain session material, including manually entered credentials.
+    if has_backend and (opts["trace"] or opts["video"]):raise ValueError("Trace/video are restricted to disconnected synthetic scenarios")
     return steps,opts
 
 def prepare(db,project,data):
@@ -328,6 +328,7 @@ def scenario(payload):
                         elif action=="assert_text":page.get_by_text(step["text"],exact=True).wait_for(state="visible")
                         elif action=="assert_absent":page.get_by_text(step["text"],exact=True).wait_for(state="hidden")
                         elif action=="hierarchy":
+                            if page.locator('input[type=password]:visible').count():raise ValueError("Evidence unavailable on credential forms")
                             tree=page.locator("body").aria_snapshot()
                             item["hierarchy"]="[redacted]" if PRIVATE_TEXT.search(tree) else tree[:12000]
                         elif action=="bounds":
@@ -352,6 +353,7 @@ def scenario(payload):
                             fixture=io.BytesIO();Image.new("RGB",(640,480),(75,140,140)).save(fixture,format="JPEG")
                             page.get_by_label(step["label"],exact=True).set_input_files({"name":"synthetic-web-lab.jpg","mimeType":"image/jpeg","buffer":fixture.getvalue()})
                         elif action in ("screenshot","compare"):
+                            if page.locator('input[type=password]:visible').count():raise ValueError("Evidence unavailable on credential forms")
                             # Capture actual RN Web output, after fonts settle, at the exact viewport.
                             page.evaluate("document.fonts.ready")
                             path=work/("browser-%02d-%s.png"%(index,role))
