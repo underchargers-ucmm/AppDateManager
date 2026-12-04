@@ -1,0 +1,22 @@
+# Web Lab (TSKR)
+
+A separate Testing & releases → Web Lab module runs the actual Expo project at an immutable Git SHA, without an APK. The existing Browser Lab, Device Lab, OTA and release approval paths are unchanged. This module is local-only, not a hostile-site sandbox.
+
+1. Install an ADM desktop version containing this module (source changes alone do not update the running worker).
+2. Select TSKR Android (Expo, mobile/). Locally authorize Web Lab. Blank backend enables disconnected smoke tests; authenticated flows require an explicitly approved isolated non-production Supabase project. The production project is rejected in ADM and TSKR.
+3. In Key Manager use environment web-lab, assign TSKR_WEB_LAB_PUBLISHABLE_KEY, TSKR_WEB_LAB_CLIENT_EMAIL, TSKR_WEB_LAB_CLIENT_PASSWORD, TSKR_WEB_LAB_TASKER_EMAIL and TSKR_WEB_LAB_TASKER_PASSWORD as needed. Use different synthetic accounts provisioned and approved on the isolated backend. Optional TSKR_WEB_LAB_MAPBOX_TOKEN must be public. No legacy/production credential fallback.
+4. Install runtime (pinned Playwright, Chromium, Pillow). Enter the exact TSKR SHA containing scripts/web-lab.mjs. Choose mobile viewport and scenario. ADM prepares that commit, builds shared contracts, starts local Metro and launches independent browser contexts. All processes are supervised by the existing job runner; stopping a job terminates its process group. No release or database mutation is performed by setup.
+5. Run the disconnected smoke, then dual-session real login. Continue with typed actions; use real route paths and unique visible labels. Example:
+```json
+[{"role":"client","action":"goto","path":"/"},{"role":"client","action":"login"},{"role":"tasker","action":"goto","path":"/"},{"role":"tasker","action":"login"},{"role":"tasker","action":"permissions","names":["geolocation"]},{"role":"tasker","action":"geolocation","latitude":14.5995,"longitude":120.9842,"accuracy":5},{"role":"client","action":"hierarchy"},{"role":"client","action":"screenshot"},{"role":"tasker","action":"screenshot"}]
+```
+
+Actions: goto, login, click, fill (non-sensitive labeled inputs), assert_text, assert_absent, hierarchy (bounded/redacted ARIA snapshot), bounds, tap, swipe, scroll, offline, network (latency ms, throughput bytes/s), geolocation, permissions, wait (bounded), upload_fixture (synthetic JPEG only), screenshot, compare. Each role must start with goto. Only the application loopback origin, exact isolated test backend and optionally Mapbox origins are allowed. Only Metro and the approved backend Realtime WebSocket are allowed. No arbitrary scripts, third-party redirects, provider credentials or unbounded file access. Scenario steps from agents are data, not executable code.
+
+## Visual references and evidence
+Locally copy original normalized PNGs into ADM's data directory web-lab-references/<project id>/, with filenames containing letters, digits, underscores or hyphens. Use the original reference pack's panel IDs. Keep exact viewport, crop, font and density. For example: {"role":"client","action":"compare","reference":"P1-03.png","tolerance":8,"max_changed_percent":2}. Missing and mismatched-size references fail; no silent baseline approval. Compare records reference SHA-256, actual capture, difference overlay and changed-pixel percentage. A red overlay means a pixel difference, not semantic correctness.
+
+The report and checksum-verified screenshots are accessible to authorized MCP readers. Raw request bodies/headers, token URLs, passwords and console messages are not exported; diagnostic counts are retained. Optional traces/video are local-only under each job's private-local-evidence directory and disallowed in scenarios with login. Never use personal or production data. Use headed mode with a bounded operator hold for manual browser interaction.
+
+## What still requires acceptance
+Native camera/OCR/KYC, native delivery photo capture, background GPS, secure storage, push delivery, iOS/Android rendering and keyboard behavior remain native-device tests. Browser geolocation and network emulation test foreground app behavior only. Backend flows require the actual approved isolated backend and independently authorized accounts; the module does not seed or bypass them. Register the original PNG reference set and author role-specific workflows for every state before claiming visual or E2E coverage. Running ADM requires a locally installed updated desktop/worker and renewed MCP discovery. No desktop release is automatically published.

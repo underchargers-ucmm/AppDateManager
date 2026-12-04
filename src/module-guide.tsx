@@ -31,6 +31,7 @@ export const guides = {
   'Project inputs': ['Check required values and environment assignments.', 'Choose an environment and validate it here. Use Key Manager to update credential values or assignments.'],
   'Managed Node': ['Select the Node version this project uses.', 'Choose an available version, then review the confirmation before ADM installs or selects it.'],
   'Android SDK': ['Manage Android build and emulator packages.', 'Refresh the package list, then select the versions needed for the project’s build or test devices.'],
+  'Web Lab': ['Run the actual TSKR Expo Web app at a pinned commit.', 'Authorize an isolated backend, run Client and Tasker scenarios, and inspect verified screenshots and differences.'],
   'Browser Lab': ['Run browser tests in dedicated Chromium.', 'Choose an approved origin and a test scenario. Review the reported steps and captured evidence after the run.'],
   Diagnostics: ['Check the selected local toolchain.', 'Run diagnostics to see which executables, SDK packages, and devices ADM can find.'],
   'App updates': ['Check for a signed update to AppDateManager.', 'Wait for jobs to finish, then review and install the available version. Check the migration and worker status after restart.'],

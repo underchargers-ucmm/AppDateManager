@@ -76,6 +76,7 @@
       "../worker/adm_cloud.py": "worker/adm_cloud.py",
       "../worker/adm_billing.py": "worker/adm_billing.py",
       "../worker/adm_browser.py": "worker/adm_browser.py",
+      "../worker/adm_web_lab.py": "worker/adm_web_lab.py",
       "../worker/adm_video.py": "worker/adm_video.py"
     }
   },

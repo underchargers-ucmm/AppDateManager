@@ -39,7 +39,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 LABEL = APP_ID + ".worker"
 STOP = False
 NON_REPLAYABLE = ("distribute", "rollout", "device_lab", "provision_emulators", "export_artifacts",
-                  "install_project_node", "install_android_sdk", "terminal", "browser_install", "browser_lab")
+                  "install_project_node", "install_android_sdk", "terminal", "browser_install", "browser_lab", "web_lab_install", "web_lab")
 
 
 def bundle_version():
@@ -498,6 +498,25 @@ def execute(job, runner, project, request):
     if kind in ("browser_install", "browser_lab"):
         import adm_browser as browser
         return browser.run(runner, project, job, request, work, recorder(job))
+    if kind in ("web_lab_install","web_lab"):
+        import adm_web_lab as web_lab
+        with database() as db:
+            if web_lab.config(db,project["id"])!=request["configuration"]:
+                raise ValueError("Web Lab approval changed")
+        checkout=None
+        if kind=="web_lab":
+            checkout,sha=workspace(runner,project,job)
+            if sha!=request["sha"]:raise ValueError("Web Lab source changed")
+            old=runner.env
+            # Preserve the selected Node toolchain, not the production project environment.
+            runner.env=toolchain.environment(configured_env(),project)
+            try:
+                prepare(runner,checkout,command_dir(checkout,project),project)
+                runner.run(checkout,["npm","run","build:shared"],"Build shared TSKR contracts")
+                clean_tracked(runner,checkout,sha)
+                return web_lab.run(runner,project,job,request,work,recorder(job),checkout)
+            finally:runner.env=old
+        return web_lab.run(runner,project,job,request,work,recorder(job))
     if kind == "provision_emulators":
         import adm_avd
         return adm_avd.provision(runner, work, project, job, request)
@@ -1300,6 +1319,12 @@ def call(action, data):
             number=queue(db,project,"browser_lab",request)
         ensure_worker()
         return number
+    if action in ("web_lab_status","web_lab_configure","web_lab_result","web_lab_screen"):
+        import adm_web_lab as web_lab
+        if action=="web_lab_status":return web_lab.status(data["project"])
+        if action=="web_lab_configure":
+            return web_lab.configure(data["project"],data["enabled"],data.get("approved"),data.get("backend_ref"),data.get("mapbox",False))
+        return web_lab.evidence(data["project"],data["job"],data.get("artifact") if action=="web_lab_screen" else None)
     if action in ("browser_status", "browser_configure", "browser_result", "browser_screen"):
         import adm_browser as browser
         if action == "browser_status":
@@ -1708,6 +1733,12 @@ def call(action, data):
             ).fetchone():
                 raise ValueError("Keep the existing device pair or wait for provisioning to finish")
             number = queue_requested(db, project, kind, adm_avd.request(configured_env(project["env"]), data))
+            db.commit()
+            ensure_worker()
+            return number
+        if kind in ("web_lab_install","web_lab"):
+            import adm_web_lab as web_lab
+            number=queue_requested(db,project,kind,web_lab.prepare(db,project,data))
             db.commit()
             ensure_worker()
             return number
