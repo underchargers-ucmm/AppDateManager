@@ -45,6 +45,11 @@ def foreground(env, base, package):
     packages = {match for line in rows for match in re.findall(r"([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+", line)}
     if packages != {package}:
         raise ValueError("Open the approved app manually; system dialogs and other apps are out of scope")
+    windows = adb(env, base + ["shell", "dumpsys", "window", "windows"], 2_097_152).decode(errors="replace")
+    focused = {match for line in windows.splitlines() if "mCurrentFocus=" in line
+               for match in re.findall(r"([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+", line)}
+    if focused != {package}:
+        raise ValueError("Approved app must own the focused window; close overlays manually")
 
 
 def idle(db):
@@ -142,6 +147,8 @@ def operate(project, action, fields, env, authorize=None):
         if action in ("screenshot", "tap", "swipe"):
             raw, (width, height) = capture(env, base, package)
             digest = hashlib.sha256(raw).hexdigest()
+            if session["expires"] <= time.time():
+                raise ValueError("Standalone QA consent expired")
             if action == "screenshot":
                 return {"png": base64.b64encode(raw).decode("ascii"), "sha256": digest,
                         "width": width, "height": height}
@@ -160,5 +167,7 @@ def operate(project, action, fields, env, authorize=None):
         else:
             args = ["text", fields["text"].replace(" ", "%s")]
         foreground(env, base, package)
+        if session["expires"] <= time.time():
+            raise ValueError("Standalone QA consent expired")
         adb(env, base + ["shell", "input", *args], 65536)
         return {"performed": action, "package": package}
