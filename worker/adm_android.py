@@ -51,6 +51,34 @@ def tool(env, name, required=True):
         raise ValueError(f"Missing {name}. Open Environment diagnostics and install the required tool.")
     return actual
 
+# Fixed allowlist: discovery is read-only and never launches a tool or scans user files.
+QA_CLI_TOOLS = ("scrcpy", "appium", "newman", "postman", "maestro", "playwright",
+                "docker", "xcodebuild", "xcrun", "python3", "mitmproxy")
+QA_APP_BUNDLES = {
+    "Postman": ("Postman.app",),
+    "Appium Inspector": ("Appium Inspector.app", "Appium.app"),
+    "Android Studio": ("Android Studio.app",),
+    "Docker Desktop": ("Docker.app",),
+    "Xcode": ("Xcode.app",),
+    "Visual Studio Code": ("Visual Studio Code.app",),
+    "Proxyman": ("Proxyman.app",),
+    "Charles": ("Charles.app",),
+}
+
+
+def qa_tool_inventory(env, app_roots=None):
+    """Report presence only; installed does not imply an authorized or ready runner."""
+    roots = (pathlib.Path("/Applications"), pathlib.Path.home() / "Applications") if app_roots is None else tuple(app_roots)
+    return {
+        "cli": {name: bool(tool(env, name, required=False)) for name in QA_CLI_TOOLS},
+        "desktop": {
+            name: any((root / bundle / "Contents" / "Info.plist").is_file()
+                      for root in roots for bundle in bundles)
+            for name, bundles in QA_APP_BUNDLES.items()
+        },
+    }
+
+
 def java_certificates(body):
     blocks = re.findall(r"(?im)^\s*(SHA1|SHA256):\s*([\dA-F:]+)\s*$", body)
     values = {}
