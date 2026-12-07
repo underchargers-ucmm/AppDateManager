@@ -14,6 +14,7 @@ import {WorkspaceFiles} from './workspace-files';
 import {RegressionGuard} from './regression-guard';
 import {CloudSync} from './cloud-sync';
 import {BrowserLab} from './browser-lab';
+import {StandaloneQA} from './standalone-qa';
 import {Terminal} from './terminal';
 import {KeyManager} from './key-manager';
 import {DevelopmentAccess} from './development-access';
@@ -685,6 +686,7 @@ function App() {
           run: () => jobAction(selected, 'install_android_sdk', {packages, expected_revision: revision, approved: true}),
         })}/>},
           ] : []),
+          {label: 'Standalone App Testing', icon: 'Device Lab' as const, content: <StandaloneQA key={selected.id} project={selected}/>},
           {label: 'Browser Lab', icon: 'Monitor' as const, content: <BrowserLab project={selected}/>},
         ] : []),
       ]}/>}
