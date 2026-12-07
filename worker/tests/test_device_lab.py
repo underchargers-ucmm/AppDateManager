@@ -107,6 +107,43 @@ class DeviceLabTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.LabRun.inject_gps(instance, ["adb"], {"latitude": 0, "longitude": 0})
 
+    def test_boot_restores_only_saved_seed_after_device_verification(self):
+        instance = mock.Mock()
+        instance.adb = "adb"
+        instance.pair = {"client": {"avd": "Client", "serial": "emulator-5554"}}
+        instance.text.return_value = "List of devices attached\nemulator-5554\tdevice\n"
+        base = ["adb", "-s", "emulator-5554"]
+        instance.require_device.return_value = base
+        seed = {"latitude": 14.5, "longitude": 121}
+        instance.saved_gps_seed.return_value = seed
+        self.assertEqual(lab.LabRun.boot(instance, "client"),
+                         {"ready": True, "started": False, "gps_seed_restored": True})
+        instance.require_device.assert_called_once_with("client")
+        instance.inject_gps.assert_called_once_with(base, seed)
+        instance.inject_gps.reset_mock()
+        instance.saved_gps_seed.return_value = None
+        self.assertEqual(lab.LabRun.boot(instance, "client"), {"ready": True, "started": False})
+        instance.inject_gps.assert_not_called()
+
+    def test_manual_gps_and_route_do_not_replace_seed(self):
+        instance = mock.Mock()
+        instance.pair = {"client": {"avd": "Client", "serial": "emulator-5554"}}
+        base = ["adb", "-s", "emulator-5554"]
+        instance.require_device.return_value = base
+        point = {"latitude": 14.5, "longitude": 121}
+        lab.LabRun.step(instance, {"role": "client", "action": "gps", **point}, 1)
+        lab.LabRun.step(instance, {"role": "client", "action": "gps_route",
+                                   "points": [{**point, "seconds": 0}]}, 2)
+        instance.save_gps_seed.assert_not_called()
+        seed_step = {"role": "client", "action": "gps_seed", **point}
+        lab.LabRun.step(instance, seed_step, 3)
+        instance.save_gps_seed.assert_called_once_with("client", seed_step)
+        instance.inject_gps.side_effect = ValueError("Rejected")
+        instance.save_gps_seed.reset_mock()
+        with self.assertRaises(ValueError):
+            lab.LabRun.step(instance, seed_step, 4)
+        instance.save_gps_seed.assert_not_called()
+
     def test_recovery_and_smart_wait_step_validation(self):
         for step in ({"role":"client","action":"relaunch"},
                      {"role":"tasker","action":"assert_app_foreground"},
