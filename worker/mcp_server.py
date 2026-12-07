@@ -553,6 +553,26 @@ def get_system_diagnostics(project: str) -> dict:
 
 
 @mcp.tool()
+def standalone_qa(project: str, action: str, fields: dict | None = None) -> list:
+    """Test the exact locally approved installed app; no build or APK required.
+    Actions: status, screenshot, tap(x,y,screen_sha256), swipe(x,y,x2,y2,duration_ms,screen_sha256),
+    back, text(text). Keep the approved app foreground; use synthetic data only.
+    """
+    grant("run_standalone_qa", project)
+    import adm_standalone_qa as standalone
+    from adm_worker import configured_env
+    def authorize(db):
+        permissions.authorize_job(db, project, caller(), "run_standalone_qa")
+    result = standalone.operate(project, action, fields if fields is not None else {}, configured_env(), authorize)
+    if action == "screenshot":
+        import json
+        raw = base64.b64decode(result.pop("png"), validate=True)
+        return [json.dumps(result), Image(data=raw, format="png")]
+    import json
+    return [json.dumps(result)]
+
+
+@mcp.tool()
 def get_device_lab(project: str) -> dict:
     """Read Android verification and assigned test device status for a scoped project."""
     scoped(project)
