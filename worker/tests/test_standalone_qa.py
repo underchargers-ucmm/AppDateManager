@@ -32,6 +32,27 @@ class StandaloneQATests(unittest.TestCase):
                                                  b"mCurrentFocus=Window{a u0 com.other.app/.Main}"]), self.assertRaises(ValueError):
             qa.foreground({}, ["-s", "usb123"], "com.example.trif")
 
+    def test_foreground_falls_back_only_when_focus_field_is_missing(self):
+        resumed = b"topResumedActivity=ActivityRecord{a u0 trif.app/.MainActivity t1}"
+        focus = b"mCurrentFocus=Window{b u0 trif.app/trif.app.MainActivity}"
+        base = ["-s", "usb123"]
+        with patch.object(qa, "adb", side_effect=[resumed, b"WINDOW MANAGER WINDOWS", focus]) as adb:
+            qa.foreground({}, base, "trif.app")
+            self.assertEqual(adb.call_args_list[1].args[1], base + ["shell", "dumpsys", "window", "windows"])
+            self.assertEqual(adb.call_args_list[2].args[1], base + ["shell", "dumpsys", "window"])
+        for bad_focus in (b"", b"mCurrentFocus=null",
+                          b"mCurrentFocus=Window{b u0 com.other.app/.Main}",
+                          focus + b"\nmCurrentFocus=null",
+                          focus + b"\nmCurrentFocus=Window{c u0 com.other.app/.Main}"):
+            with patch.object(qa, "adb", side_effect=[resumed, b"", bad_focus]), self.assertRaises(ValueError):
+                qa.foreground({}, base, "trif.app")
+        for explicit_focus in (b"mCurrentFocus=null",
+                               b"mCurrentFocus=Window{b u0 com.other.app/.Main}"):
+            with patch.object(qa, "adb", side_effect=[resumed, explicit_focus, focus]) as adb:
+                with self.assertRaises(ValueError):
+                    qa.foreground({}, base, "trif.app")
+                self.assertEqual(adb.call_count, 2)
+
     def test_approval_requires_local_confirmation_before_adb(self):
         with patch.object(qa, "adb") as adb, self.assertRaises(ValueError):
             qa.approve("project", "usb123", "com.example.trif", 10, False, {})
