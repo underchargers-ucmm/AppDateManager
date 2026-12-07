@@ -1530,6 +1530,12 @@ def call(action, data):
     if action == "wake":
         ensure_worker()
         return True
+    if action in ("standalone_qa_approve", "standalone_qa_revoke"):
+        import adm_standalone_qa as standalone
+        if action == "standalone_qa_revoke":
+            return standalone.revoke(data["project"])
+        return standalone.approve(data["project"], data["serial"], data["package"],
+                                  data["minutes"], data.get("confirmed"), configured_env())
     if action == "diagnostics":
         with database() as db:
             project = project_row(db, data["project"]) if data.get("project") else None
