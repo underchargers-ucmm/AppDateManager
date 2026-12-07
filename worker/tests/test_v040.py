@@ -16,6 +16,23 @@ import adm_worker as worker
 
 
 class PermissionTests(unittest.TestCase):
+    def test_all_permission_catalog_includes_development_operations(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(adm_store, "ROOT", pathlib.Path(root)):
+            with adm_store.database() as db:
+                project = adm_store.save_project(db, {"name": "All grants", "repo": root})["id"]
+            status = permissions.status("test-all")
+            self.assertEqual(set(status["available_operations"]), permissions.OPERATIONS)
+            self.assertIn("interactive_terminal", status["available_operations"])
+            self.assertIn("publish_ota", status["available_operations"])
+            self.assertFalse(permissions.grants("test-all"))
+            saved = permissions.save("test-all", {project: status["available_operations"]}, 0)
+            self.assertEqual(set(saved["projects"][project]), permissions.OPERATIONS)
+            self.assertEqual(set(permissions.status("test-all")["project_diagnostics"][project]["granted"]), permissions.OPERATIONS)
+            permissions.set_development(project, "read_only", 0, True)
+            self.assertEqual(set(permissions.status("test-all")["project_diagnostics"][project]["granted"]), permissions.READ)
+            permissions.set_development(project, "full_development", 1, True)
+            self.assertEqual(set(permissions.status("test-all")["project_diagnostics"][project]["granted"]), permissions.OPERATIONS)
+
     def test_attachment_preserves_existing_configuration(self):
         previous = ('token: fake-secret\r\n'
                     'command: "/venv/bin/python \'/Applications/ADM.app/mcp_server.py\' '

@@ -5,12 +5,14 @@ import {adm, stamp, type Project} from './adm';
 type Policy = Record<string, string[]>;
 type Access = {
   revision: number; available: boolean; attached: boolean; legacy_projects: string[]; legacy_operations: string[];
-  projects?: Policy; routine: string[]; approval: string[]; new_operations: string[];
+  projects?: Policy; routine: string[]; approval: string[]; available_operations?: string[]; new_operations: string[];
   new_routine?: string[]; new_approval?: string[];
   project_diagnostics?: Record<string, {granted: string[]; missing_routine: string[]; missing_approval: string[]; unsupported: string[]}>;
+  development_profiles?: Record<string, {profile: string | null; automatic: string[]}>;
   service_running: boolean; verified_since_restart: boolean; last_mcp_response?: {at: number; version: string};
 };
 type Mode = 'load' | 'save' | 'attach';
+const operationCatalog = (access: Access) => [...new Set([...(access.available_operations ?? []), ...access.routine, ...access.approval])].sort();
 
 export function McpPermissions({projects}: {projects: Project[]}) {
   const [profile, setProfile] = useState('homebrew-arm');
@@ -23,7 +25,7 @@ export function McpPermissions({projects}: {projects: Project[]}) {
   const load = useCallback(async () => {
     const info = await adm<Access>('mcp_permissions_status', {profile});
     setAccess(info);
-    const available = new Set([...info.routine, ...info.approval]);
+    const available = new Set(operationCatalog(info));
     const saved = info.projects ?? Object.fromEntries(info.legacy_projects.map(id => [id, info.legacy_operations]));
     setPolicy(Object.fromEntries(Object.entries(saved).map(([id, grants]) => [id, grants.filter(op => available.has(op))])));
   }, [profile]);
@@ -51,14 +53,17 @@ export function McpPermissions({projects}: {projects: Project[]}) {
   };
 
   const selected = Object.keys(policy);
-  const selectRoutine = (ids: string[]) => {
-    if (!access) return;
+  const operations = access ? operationCatalog(access) : [];
+  const selectGrants = (ids: string[], all: boolean) => {
+    if (!access || !ids.length) return;
+    if (all && !window.confirm(`Select every available permission for ${ids.length} project(s), including sensitive release, credential-related and device operations? Review and save the draft. Existing action-level approval requirements still apply.`)) return;
+    const grants = all ? operationCatalog(access) : access.routine;
     setPolicy(previous => {
       const next = {...previous};
-      for (const id of ids) next[id] = [...new Set([...(next[id] ?? []), ...access.routine])];
+      for (const id of ids) next[id] = [...new Set([...(next[id] ?? []), ...grants])];
       return next;
     });
-    setNotice('Routine grants selected in draft. Review and save to authorize. Separate grants were not changed.');
+    setNotice(all ? 'All available grants selected in draft. Review and save to authorize.' : 'Routine grants selected in draft. Separate grants were not changed.');
   };
   const canonical = (value: Policy) => JSON.stringify(Object.entries(value)
     .map(([id, ops]) => [id, [...ops].sort()]).sort());
@@ -94,23 +99,29 @@ export function McpPermissions({projects}: {projects: Project[]}) {
         {!!access.new_routine?.length && <p>Routine · {access.new_routine.map(label).join(', ')}</p>}
         {!!access.new_approval?.length && <p>Separate authorization · {access.new_approval.map(label).join(', ')}</p>}
       </div></div>}
-      <p>Routine operations can be selected together. Sensitive grants remain individually selectable; existing action-level approvals still apply.</p>
+      <p>Select all permissions to include routine, development and separate grants. This only edits the draft. Project access profiles and action-level approvals still apply.</p>
       <div className="actions">
-        <button disabled={busy || !selected.length} onClick={() => selectRoutine(selected)}>Select all routine · selected projects</button>
-        <button disabled={busy || !projects.length} onClick={() => selectRoutine(projects.map(project => project.id))}>Select routine · all configured projects</button>
+        <button disabled={busy || !selected.length} onClick={() => selectGrants(selected,true)}>Select all permissions · selected projects</button>
+        <button disabled={busy || !projects.length} onClick={() => selectGrants(projects.map(project => project.id),true)}>Select all permissions · all configured projects</button>
+        <button disabled={busy || !selected.length} onClick={() => selectGrants(selected,false)}>Select routine only · selected projects</button>
+        <button disabled={busy || !projects.length} onClick={() => selectGrants(projects.map(project => project.id),false)}>Select routine only · all configured projects</button>
       </div>
       {projects.map(project => <div className="setting-row" key={project.id}>
         <div>
           <label className="toggle"><input type="checkbox" checked={Object.hasOwn(policy, project.id)}
             disabled={busy} onChange={e => toggleProject(project.id, e.target.checked)}/>{project.name}</label>
           {policy[project.id] && <>
-            <p>{policy[project.id].filter(op => access.routine.includes(op)).length}/{access.routine.length} routine · {policy[project.id].filter(op => access.approval.includes(op)).length}/{access.approval.length} separately authorized</p>
+            <p>{operations.filter(op => policy[project.id].includes(op)).length}/{operations.length} permissions selected in draft · {policy[project.id].filter(op => access.routine.includes(op)).length}/{access.routine.length} routine · {policy[project.id].filter(op => access.approval.includes(op)).length}/{access.approval.length} separate grants</p>
+            <small>Effective saved access: {access.project_diagnostics?.[project.id]?.granted.length ?? 0}/{operations.length}. Profile: {label(access.development_profiles?.[project.id]?.profile ?? 'explicit grants')}. Read Only and Standard Development restrict effective access even when all explicit grants are selected.</small>
             {!!access.project_diagnostics?.[project.id]?.unsupported.length && <p>Retired grants will be removed when saved: {access.project_diagnostics?.[project.id]?.unsupported.map(label).join(', ')}</p>}
-            <button disabled={busy} onClick={() => selectRoutine([project.id])}>Select all routine for this project</button>
+            <div className="actions">
+              <button disabled={busy} onClick={() => selectGrants([project.id],true)}>Select all permissions for this project</button>
+              <button disabled={busy} onClick={() => selectGrants([project.id],false)}>Select routine only</button>
+            </div>
             <details><summary>Operation grants</summary>
-            <div className="actions">{[...access.routine, ...access.approval].map(op => <label className="toggle" key={op}>
+            <div className="actions">{operations.map(op => <label className="toggle" key={op}>
               <input type="checkbox" checked={policy[project.id].includes(op)}
-                disabled={busy} onChange={e => toggleGrant(project.id, op, e.target.checked)}/>{label(op)}{access.approval.includes(op) ? ' (separate authorization)' : ''}
+                disabled={busy} onChange={e => toggleGrant(project.id, op, e.target.checked)}/>{label(op)}{access.approval.includes(op) ? ' (separate authorization)' : access.routine.includes(op) ? '' : ' (development)'}{access.development_profiles?.[project.id]?.automatic.includes(op) ? ' · included by profile' : ''}
             </label>)}</div>
           </details></>}
         </div>

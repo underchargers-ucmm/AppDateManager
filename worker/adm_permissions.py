@@ -202,6 +202,7 @@ def status(name):
         actual = {project: effective(db, project, ops) for project, ops in configured.items()}
     return {**attach, **policy, "revision": policy.get("revision", 0),
             "routine": sorted(ROUTINE), "approval": sorted(APPROVAL),
+            "available_operations": sorted(OPERATIONS),
             "new_operations": sorted(OPERATIONS - set(known)),
             "new_routine": sorted(ROUTINE - set(known)),
             "new_approval": sorted(APPROVAL - set(known)),
