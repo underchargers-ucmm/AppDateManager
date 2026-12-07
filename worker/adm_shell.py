@@ -270,19 +270,29 @@ class Session:
         if self.status != "running":
             return
         self.status = status
-        self.exit_code = self.process.poll()
         from adm_process import signal_group
-        signal_group(self.process, signal.SIGKILL)
-        if self.exit_code is None:
-            self.exit_code = self.process.wait(timeout=2)
-        os.close(self.master)
-        os.close(self.latch)
-        self.secrets.clear()
-        self.key_ids.clear()
-        self.redactions.clear()
-        self.secret_tail = ""
-        shutil.rmtree(self.home, ignore_errors=True)
-        self.save()
+        try:
+            # Notify the guard and release the controlling terminal before waiting.
+            os.close(self.latch)
+            os.close(self.master)
+            try:
+                self.exit_code = self.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    signal_group(self.process, signal.SIGKILL)
+                finally:
+                    # Reap our direct child even if group termination stalls.
+                    self.process.kill()
+                    self.exit_code = self.process.wait(timeout=5)
+            else:
+                signal_group(self.process, signal.SIGKILL)
+        finally:
+            self.secrets.clear()
+            self.key_ids.clear()
+            self.redactions.clear()
+            self.secret_tail = ""
+            shutil.rmtree(self.home, ignore_errors=True)
+            self.save()
 
     def save(self):
         with database() as db:
@@ -309,7 +319,12 @@ def guard(latch, lifetime, argv):
         watch.register(latch, selectors.EVENT_READ)
         while child.poll() is None:
             if watch.select(0.1):
-                os.killpg(os.getpgrp(), signal.SIGKILL)
+                # Stop the direct child even if it created a foreground group.
+                try:
+                    child.kill()
+                    child.wait(timeout=1)
+                finally:
+                    os.killpg(os.getpgrp(), signal.SIGKILL)
     return child.returncode if child.returncode >= 0 else 128 - child.returncode
 
 
