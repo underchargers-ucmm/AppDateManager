@@ -12,7 +12,8 @@ type Step = {role: Role; action: string; [key: string]: unknown};
 type Evidence = {id: number; kind: string; name: string; sha256: string; summary?: unknown};
 type Result = {job: Run; report: {steps: {number: number; role: Role; action: string; status: string; error?: string; result?: unknown}[]; simulated: boolean; cleanup: unknown[]} | null; evidence: Evidence[]};
 type Identity = Partial<Record<Role, {confirmed_at:number; serial:string}>>;
-type Inventory = {physical_devices: string[]; enabled: boolean; identities: Identity; network_recovery: Role[]; artifacts: {id: number; sha: string; sha256: string; version_code?: number}[]; runs: Run[]; devices: {serial: string; state: string; virtual: boolean}[]; avds: string[]; images: string[]; pair: Pair | null;
+type GpsSeed = {latitude:number;longitude:number;row:Pair[Role]};
+type Inventory = {gps_seed?: Partial<Record<Role,GpsSeed>>; physical_devices: string[]; enabled: boolean; identities: Identity; network_recovery: Role[]; artifacts: {id: number; sha: string; sha256: string; version_code?: number}[]; runs: Run[]; devices: {serial: string; state: string; virtual: boolean}[]; avds: string[]; images: string[]; pair: Pair | null;
   verification: {name: string; status: string; detail: string}[]};
 const roles: Role[] = ['client', 'tasker'];
 const defaults: Pair = {client: {avd: '', serial: 'emulator-5554'}, tasker: {avd: '', serial: 'emulator-5556'}};
@@ -155,7 +156,7 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
 
 const defaultPlan: Step[] = [{role:'client',action:'launch'},{role:'tasker',action:'launch'},{role:'client',action:'screenshot'},{role:'tasker',action:'screenshot'}];
 const terminal = new Set(['success','failed','cancelled','skipped','uncertain']);
-const noApk = new Set(['boot','stop','restart','wait','online','gallery_list','gallery_add','gallery_remove','rotate']);
+const noApk = new Set(['boot','stop','restart','wait','online','gallery_list','gallery_add','gallery_remove','rotate','gps_seed_clear']);
 
 function AutomationPanel({project, inventory, refresh, dirty}: {project: Project; inventory: Inventory; refresh: () => Promise<void>; dirty:boolean}) {
   const [artifact, setArtifact] = useState<number | ''>('');
@@ -168,8 +169,9 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
   const [error,setError] = useState('');
   const [selector,setSelector] = useState('');
   const [text,setText] = useState('');
-  const [lat,setLat] = useState('14.5995');
-  const [lng,setLng] = useState('120.9842');
+  const [lat,setLat] = useState(() => String(inventory.gps_seed?.client?.latitude ?? inventory.gps_seed?.tasker?.latitude ?? 14.5995));
+  const [lng,setLng] = useState(() => String(inventory.gps_seed?.client?.longitude ?? inventory.gps_seed?.tasker?.longitude ?? 120.9842));
+  const validGps = Boolean(lat.trim() && lng.trim()) && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng)) && Math.abs(Number(lat)) <= 90 && Math.abs(Number(lng)) <= 180;
   const running = job !== null && (result?.job.id !== job || !terminal.has(result?.job.state ?? ''));
   useEffect(() => {
     if (job === null) return;
@@ -258,8 +260,14 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
       </div>
       <div className="lab-device"><label>Simulated latitude<input type="number" value={lat} onChange={e=>setLat(e.target.value)} /></label>
         <label>Simulated longitude<input type="number" value={lng} onChange={e=>setLng(e.target.value)}/></label>
-        <button disabled={disabled||!inventory.pair?.[role].avd||!lat.trim()||!lng.trim()} onClick={()=>one('gps',{latitude:Number(lat),longitude:Number(lng)})}>Set emulator GPS</button>
-        <small>Simulated coordinates are test inputs only, not physical evidence.</small>
+        <button disabled={disabled||!inventory.pair?.[role].avd||!validGps} onClick={()=>one('gps',{latitude:Number(lat),longitude:Number(lng)})}>Set emulator GPS once</button>
+        <h3>Fixed GPS seed</h3>
+        {roles.map(r=><small key={r}>{r}: {inventory.gps_seed?.[r] ? `${inventory.gps_seed[r]?.latitude}, ${inventory.gps_seed[r]?.longitude}` : 'Not saved'}</small>)}
+        <div className="actions">
+          <button disabled={disabled||!validGps||!artifact||!roles.every(r=>inventory.pair?.[r].avd)} onClick={()=>void submit(roles.map(r=>({role:r,action:'gps_seed',latitude:Number(lat),longitude:Number(lng)})))}>Save &amp; apply to both emulators</button>
+          <button disabled={disabled||!roles.every(r=>inventory.pair?.[r].avd)||!roles.some(r=>inventory.gps_seed?.[r])} onClick={()=>pairAction('gps_seed_clear')}>Clear both saved seeds</button>
+        </div>
+        <small>ADM restores a saved seed when booting or restarting its assigned emulator. A one-time GPS fix or route does not change the seed. No background GPS polling. Simulated coordinates are test inputs only, not physical evidence.</small>
       </div>
     </div></details>
     <details className="control-section"><summary>Screen previews</summary>

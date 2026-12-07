@@ -57,6 +57,56 @@ class DeviceLabTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.validate_steps([{"role":"client","action":"screenshot"}]*61)
 
+    def test_gps_seed_validation_and_scope(self):
+        step = {"role": "client", "action": "gps_seed", "latitude": 14.5, "longitude": 121}
+        clear = {"role": "client", "action": "gps_seed_clear"}
+        self.assertEqual(lab.validate_steps([step, clear]), [step, clear])
+        self.assertIn("gps_seed", lab.EMULATOR_ONLY)
+        self.assertIn("gps_seed_clear", lab.EMULATOR_ONLY)
+        self.assertNotIn("gps_seed", lab.NO_ARTIFACT)
+        self.assertIn("gps_seed_clear", lab.NO_ARTIFACT)
+        for value in (float("inf"), float("nan"), 91, True, "14"):
+            with self.assertRaises(ValueError):
+                lab.validate_steps([dict(step, latitude=value)])
+
+    def test_gps_seed_persistence_and_assignment_isolation(self):
+        pair = {"client": {"avd": "Client", "serial": "emulator-5554"}, "tasker": {"avd": "Tasker", "serial": "emulator-5556"}}
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(adm_store, "ROOT", pathlib.Path(root)):
+            with adm_store.database() as db:
+                project = adm_store.save_project(db, {"name": "Lab", "repo": root, "adapter": "android"})
+                adm_store.put_setting(db, "device_lab:" + project["id"], pair)
+                adm_store.put_setting(db, "device_lab_enabled:" + project["id"], True)
+            instance = object.__new__(lab.LabRun)
+            instance.project, instance.pair = project, pair
+            point = {"latitude": 14.5, "longitude": 121}
+            instance.save_gps_seed("client", point)
+            self.assertEqual(instance.saved_gps_seed("client"), {**point, "row": pair["client"]})
+            self.assertIsNone(instance.saved_gps_seed("tasker"))
+            with adm_store.database() as db:
+                adm_store.put_setting(db, "device_lab_enabled:" + project["id"], False)
+            self.assertIsNone(instance.saved_gps_seed("client"))
+            with self.assertRaises(ValueError):
+                instance.save_gps_seed("client", point)
+            with adm_store.database() as db:
+                adm_store.put_setting(db, "device_lab_enabled:" + project["id"], True)
+            instance.save_gps_seed("client", None)
+            self.assertIsNone(instance.saved_gps_seed("client"))
+            phone = {**pair, "client": {"avd": "", "serial": "usb-phone"}}
+            instance.pair = phone
+            with self.assertRaises(ValueError):
+                instance.save_gps_seed("client", point)
+
+    def test_gps_seed_restore_ack_and_no_route_override(self):
+        instance = mock.Mock()
+        instance.text.return_value = "OK"
+        instance.report = {"simulated": False}
+        lab.LabRun.inject_gps(instance, ["adb", "-s", "emulator-5554"], {"latitude": 14.5, "longitude": 121})
+        instance.text.assert_called_once_with(["adb", "-s", "emulator-5554", "emu", "geo", "fix", "121", "14.5"], "Inject simulated emulator location")
+        self.assertTrue(instance.report["simulated"])
+        instance.text.return_value = "KO"
+        with self.assertRaises(ValueError):
+            lab.LabRun.inject_gps(instance, ["adb"], {"latitude": 0, "longitude": 0})
+
     def test_recovery_and_smart_wait_step_validation(self):
         for step in ({"role":"client","action":"relaunch"},
                      {"role":"tasker","action":"assert_app_foreground"},

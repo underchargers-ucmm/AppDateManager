@@ -97,6 +97,8 @@ def save_pair(project, pair, env, provision_job=None):
             if accounts:
                 accounts["assignments"] = {}
                 put_setting(db, "test_accounts:" + project, accounts)
+        if setting(db, "device_lab:" + project, None) != pair:
+            put_setting(db, "device_lab_gps_seed:" + project, {})
         put_setting(db, "device_lab:" + project, pair)
     return pair
 
@@ -126,6 +128,8 @@ def inventory(project, env):
         physical = setting(db, "physical_devices:" + project, [])
         enabled = setting(db, "device_lab_enabled:" + project, False) is True
         identities = setting(db, "device_lab_identities:" + project, {})
+        seeds = setting(db, "device_lab_gps_seed:" + project, {})
+        gps_seed = {role: seed for role, seed in seeds.items() if role in ROLES and pair and pair[role]["avd"] and seed["row"] == pair[role]}
         recovery = [role for role in ROLES if setting(db, "device_lab_network:" + project + ":" + role, None)]
         artifacts = [dict(row) for row in db.execute("""SELECT a.id,a.sha256,j.sha,a.metadata FROM artifacts a
             JOIN jobs j ON j.id=a.job WHERE a.project=? AND a.kind='apk' AND j.state='success' AND j.sha IS NOT NULL ORDER BY a.id DESC LIMIT 30""", (project,))]
@@ -143,7 +147,7 @@ def inventory(project, env):
              "apksigner": probe(env, "apksigner", "version") is not None,
              "apkanalyzer": bool(tool(env, "apkanalyzer", required=False))}
     import adm_avd
-    return {"images": adm_avd.images(env), "pair": pair, "enabled": enabled, "identities": identities, "network_recovery": recovery, "artifacts": artifacts, "runs": runs, "devices": parse_devices(probe(env, "adb", "devices", "-l")), "physical_devices": physical,
+    return {"images": adm_avd.images(env), "pair": pair, "enabled": enabled, "identities": identities, "gps_seed": gps_seed, "network_recovery": recovery, "artifacts": artifacts, "runs": runs, "devices": parse_devices(probe(env, "adb", "devices", "-l")), "physical_devices": physical,
             "avds": [x.strip() for x in (probe(env, "emulator", "-list-avds") or "").splitlines() if AVD.fullmatch(x.strip())],
             "verification": verification_rows(p["android"], head, bool(validated), receipt, tools)}
 
@@ -233,6 +237,7 @@ OPERATIONS = {
     "tap_verified": ("x","y","screen_sha256"),
     "swipe": ("x", "y", "x2", "y2", "duration_ms"), "text": ("text",),
     "back": (), "wait": ("seconds",), "gps": ("latitude", "longitude"),
+    "gps_seed": ("latitude", "longitude"), "gps_seed_clear": (),
     "permission": ("permission", "granted"), "offline": (), "online": (),
     "crashes": (), "maestro": (), "restart": (), "hierarchy": (),
     "key": ("key",), "rotate": ("orientation",), "gps_route": ("points",),
@@ -242,8 +247,8 @@ OPERATIONS = {
     "remote_preview": ("seconds",),
     "continuous_video": ("seconds",),
 }
-NO_ARTIFACT = {"boot", "stop", "restart", "wait", "online", "gallery_list", "gallery_add", "gallery_remove", "rotate"}
-EMULATOR_ONLY = {"boot", "stop", "restart", "gps", "gps_route", "offline", "online", "network",
+NO_ARTIFACT = {"boot", "stop", "restart", "wait", "online", "gallery_list", "gallery_add", "gallery_remove", "rotate", "gps_seed_clear"}
+EMULATOR_ONLY = {"boot", "stop", "restart", "gps", "gps_route", "gps_seed", "gps_seed_clear", "offline", "online", "network",
                  "gallery_list", "gallery_add", "gallery_remove", "rotate", "local_mirror", "remote_preview", "continuous_video"}
 NETWORKS = {"edge": ("edge", "edge"), "3g": ("umts", "umts"), "lte": ("lte", "none")}
 ROTATIONS = {"portrait": "0", "landscape": "1", "reverse_portrait": "2", "reverse_landscape": "3"}
@@ -303,7 +308,7 @@ def validate_steps(steps, local_mirror=False):
                 integer(step["duration_ms"], 100, 3000, "Swipe duration")
         if action in {"wait", "wait_view", "wait_absent"}:
             integer(step["seconds"], 1, 30, "Wait seconds")
-        if action == "gps":
+        if action in {"gps", "gps_seed"}:
             coordinates(step)
         if action == "gps_route":
             points = step["points"]
@@ -701,19 +706,65 @@ class LabRun:
                 if started and started.poll() is not None:
                     raise ValueError("Emulator exited during startup; check Android Studio and local resources")
                 try:
-                    self.require_device(role)
-                    return {"ready": True, "started": bool(started)}
+                    base = self.require_device(role)
+                    break
                 except Failed:
                     pass
                 except ValueError as error:
                     if "not running the selected" in str(error):
                         raise
                 time.sleep(2)
-            raise ValueError("Emulator boot timed out")
+            else:
+                raise ValueError("Emulator boot timed out")
         except BaseException:
             if started and started.poll() is None:
                 started.terminate()
             raise
+        result = {"ready": True, "started": bool(started)}
+        seed = self.saved_gps_seed(role)
+        if seed is not None:
+            self.inject_gps(base, seed)
+            result["gps_seed_restored"] = True
+        return result
+
+    def saved_gps_seed(self, role):
+        row = self.pair[role]
+        if not row["avd"]:
+            return None
+        with database() as db:
+            project = self.project["id"]
+            if setting(db, "device_lab_enabled:" + project, False) is not True or setting(db, "device_lab:" + project, None) != self.pair:
+                return None
+            seed = setting(db, "device_lab_gps_seed:" + project, {}).get(role)
+        if seed and seed["row"] == row:
+            coordinates(seed)
+            return seed
+        return None
+
+    def save_gps_seed(self, role, point):
+        if not self.pair[role]["avd"]:
+            raise ValueError("GPS seeds are for dedicated emulators only")
+        if point is not None:
+            coordinates(point)
+        project = self.project["id"]
+        key = "device_lab_gps_seed:" + project
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if setting(db, "device_lab_enabled:" + project, False) is not True or setting(db, "device_lab:" + project, None) != self.pair:
+                raise ValueError("Device Lab approval or assignments changed")
+            seeds = setting(db, key, {})
+            if point is None:
+                seeds.pop(role, None)
+            else:
+                seeds[role] = {"row": self.pair[role], "latitude": point["latitude"], "longitude": point["longitude"]}
+            put_setting(db, key, seeds)
+
+    def inject_gps(self, base, point):
+        result = self.text(base + ["emu", "geo", "fix", str(point["longitude"]), str(point["latitude"])],
+                           "Inject simulated emulator location")
+        if result != "OK":
+            raise ValueError("Emulator did not acknowledge simulated GPS")
+        self.report["simulated"] = True
 
     def require_apk(self):
         if self.apk:
@@ -886,6 +937,9 @@ class LabRun:
         if action == "wait":
             self.wait(step["seconds"])
             return {}
+        if action == "gps_seed_clear":
+            self.save_gps_seed(role, None)
+            return {"cleared": True}
         if action == "boot":
             return self.boot(role)
         if action == "online":
@@ -985,15 +1039,16 @@ class LabRun:
                 raise ValueError("Configured launcher not available")
             self.runner.run(self.work, base + ["shell", "am", "start", "-W", "-n", component], "Launch test app", quiet=True)
             return {"component": component}
-        if action in {"gps", "gps_route"}:
-            points = [step] if action == "gps" else step["points"]
+        if action in {"gps", "gps_route", "gps_seed"}:
+            if not self.pair[role]["avd"]:
+                raise ValueError("Simulated GPS is for dedicated emulators only")
+            points = step["points"] if action == "gps_route" else [step]
             for point in points:
-                result = self.text(base + ["emu", "geo", "fix", str(point["longitude"]), str(point["latitude"])],
-                                   "Inject simulated emulator location")
-                if result != "OK":
-                    raise ValueError("Emulator did not acknowledge simulated GPS")
+                self.inject_gps(base, point)
                 self.wait(point.get("seconds", 0))
-            self.report["simulated"] = True
+            if action == "gps_seed":
+                self.save_gps_seed(role, step)
+                return {"simulated": True, "points": 1, "seed_saved": True}
             return {"simulated": True, "points": len(points)}
         if action == "network":
             return self.throttle(role, base, step["profile"])
