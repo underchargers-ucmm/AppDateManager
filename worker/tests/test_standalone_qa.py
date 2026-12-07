@@ -25,7 +25,11 @@ class StandaloneQATests(unittest.TestCase):
                       b"topResumedActivity com.example.trif/.Main\nmResumedActivity com.other.app/.Main"]:
             with patch.object(qa, "adb", return_value=state), self.assertRaises(ValueError):
                 qa.foreground({}, ["-s", "usb123"], "com.example.trif")
-        with patch.object(qa, "adb", return_value=b"topResumedActivity com.example.trif/.Main"):
+        with patch.object(qa, "adb", side_effect=[b"topResumedActivity com.example.trif/.Main",
+                                                 b"mCurrentFocus=Window{a u0 com.example.trif/.Main}"]):
+            qa.foreground({}, ["-s", "usb123"], "com.example.trif")
+        with patch.object(qa, "adb", side_effect=[b"topResumedActivity com.example.trif/.Main",
+                                                 b"mCurrentFocus=Window{a u0 com.other.app/.Main}"]), self.assertRaises(ValueError):
             qa.foreground({}, ["-s", "usb123"], "com.example.trif")
 
     def test_approval_requires_local_confirmation_before_adb(self):
