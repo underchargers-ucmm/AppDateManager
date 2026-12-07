@@ -45,6 +45,7 @@
       "../worker/adm_android.py": "worker/adm_android.py",
       "../worker/adm_device_lab.py": "worker/adm_device_lab.py",
       "../worker/adm_standalone_qa.py": "worker/adm_standalone_qa.py",
+      "../worker/adm_standalone_appium.py": "worker/adm_standalone_appium.py",
       "../worker/adm_expo.py": "worker/adm_expo.py",
       "../worker/adm_keys.py": "worker/adm_keys.py",
       "../worker/adm_environment.py": "worker/adm_environment.py",
