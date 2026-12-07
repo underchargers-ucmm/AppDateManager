@@ -14,6 +14,7 @@ ACTIONS = {"status": (), "screenshot": (), "tap": ("x", "y", "screen_sha256"),
            "swipe": ("x", "y", "x2", "y2", "duration_ms", "screen_sha256"),
            "back": (), "text": ("text",)}
 MAX_SCREEN = 16 * 1024 * 1024
+ACTIONS.update({"appium_hierarchy": (), "appium_tap": ("index", "hierarchy_sha256", "screen_sha256")})
 
 
 def adb(env, args, limit=MAX_SCREEN):
@@ -81,7 +82,7 @@ def local_targets(project, env, serial=None):
     return result
 
 
-def approve(project, serial, package, minutes, confirmed, env):
+def approve(project, serial, package, minutes, confirmed, env, appium_session=None):
     if confirmed is not True:
         raise ValueError("Local operator must explicitly approve the exact target")
     target(serial, package)
@@ -98,8 +99,13 @@ def approve(project, serial, package, minutes, confirmed, env):
             raise ValueError("Select an installed third-party application")
         foreground(env, base, package)
         receipt = {"serial": serial, "package": package, "expires": time.time() + minutes * 60}
+        if appium_session is not None:
+            import adm_standalone_appium as appium
+            appium.verify(appium_session, serial, package)
+            foreground(env, base, package)
+            receipt["appium_session"] = appium_session
         put_setting(db, KEY + project, receipt)
-        return receipt
+        return {key: value for key, value in receipt.items() if key != "appium_session"}
 
 
 def revoke(project):
@@ -126,6 +132,11 @@ def validate(action, fields):
             integer(fields[key], 0, 8191, "Screen coordinate")
         if not isinstance(fields["screen_sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", fields["screen_sha256"]):
             raise ValueError("Use the current captured screen SHA-256")
+    if action == "appium_tap":
+        integer(fields["index"], 0, 249, "Element index")
+        for key in ("hierarchy_sha256", "screen_sha256"):
+            if not isinstance(fields[key], str) or not re.fullmatch(r"[a-f0-9]{64}", fields[key]):
+                raise ValueError("Use current hierarchy and screen SHA-256")
     if action == "swipe":
         integer(fields["duration_ms"], 100, 3000, "Swipe duration")
     if action == "text" and (not isinstance(fields["text"], str) or not SAFE_TEXT.fullmatch(fields["text"])):
@@ -149,7 +160,30 @@ def operate(project, action, fields, env, authorize=None):
         connected(env, serial)
         foreground(env, base, package)
         if action == "status":
-            return {"package": package, "expires": session["expires"], "foreground": True}
+            return {"package": package, "expires": session["expires"], "foreground": True,
+                    "appium_bound": bool(session.get("appium_session"))}
+        if action in ("appium_hierarchy", "appium_tap"):
+            import adm_standalone_appium as appium
+            sid = session.get("appium_session")
+            if not sid:
+                raise ValueError("Locally approve the exact Appium Inspector session first")
+            result = appium.hierarchy(sid, serial, package)
+            foreground(env, base, package)
+            if session["expires"] <= time.time():
+                raise ValueError("Standalone QA consent expired")
+            if action == "appium_hierarchy":
+                return result
+            x, y = appium.tap_point(result, fields["index"], fields["hierarchy_sha256"])
+            raw, (width, height) = capture(env, base, package)
+            if hashlib.sha256(raw).hexdigest() != fields["screen_sha256"]:
+                raise ValueError("Screen changed; capture again before interacting")
+            if not (0 <= x < width and 0 <= y < height):
+                raise ValueError("Element outside the approved screen")
+            foreground(env, base, package)
+            if session["expires"] <= time.time():
+                raise ValueError("Standalone QA consent expired")
+            adb(env, base + ["shell", "input", "tap", str(x), str(y)], 65536)
+            return {"performed": action, "package": package, "element_index": fields["index"]}
         if action in ("screenshot", "tap", "swipe"):
             raw, (width, height) = capture(env, base, package)
             digest = hashlib.sha256(raw).hexdigest()

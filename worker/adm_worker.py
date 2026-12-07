@@ -1537,7 +1537,7 @@ def call(action, data):
         if action == "standalone_qa_revoke":
             return standalone.revoke(data["project"])
         return standalone.approve(data["project"], data["serial"], data["package"],
-                                  data["minutes"], data.get("confirmed"), configured_env())
+                                  data["minutes"], data.get("confirmed"), configured_env(), data.get("appium_session"))
     if action == "diagnostics":
         with database() as db:
             project = project_row(db, data["project"]) if data.get("project") else None

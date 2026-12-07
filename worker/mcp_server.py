@@ -556,7 +556,8 @@ def get_system_diagnostics(project: str) -> dict:
 def standalone_qa(project: str, action: str, fields: dict | None = None):
     """Test the exact locally approved installed app; no build or APK required.
     Actions: status, screenshot, tap(x,y,screen_sha256), swipe(x,y,x2,y2,duration_ms,screen_sha256),
-    back, text(text). Keep the approved app foreground; use synthetic data only.
+    back, text(text), appium_hierarchy, appium_tap(index,hierarchy_sha256,screen_sha256).
+    Appium requires an exact session selected during local approval. Keep the approved app foreground; use synthetic data only.
     """
     grant("run_standalone_qa", project)
     import adm_standalone_qa as standalone
