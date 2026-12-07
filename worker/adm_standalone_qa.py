@@ -46,9 +46,15 @@ def foreground(env, base, package):
     if packages != {package}:
         raise ValueError("Open the approved app manually; system dialogs and other apps are out of scope")
     windows = adb(env, base + ["shell", "dumpsys", "window", "windows"], 2_097_152).decode(errors="replace")
-    focused = {match for line in windows.splitlines() if "mCurrentFocus=" in line
-               for match in re.findall(r"([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+", line)}
-    if focused != {package}:
+    focus_rows = [line for line in windows.splitlines() if "mCurrentFocus=" in line]
+    if not focus_rows:
+        # Some Android builds expose focus only in the unrestricted window dump.
+        windows = adb(env, base + ["shell", "dumpsys", "window"], 2_097_152).decode(errors="replace")
+        focus_rows = [line for line in windows.splitlines() if "mCurrentFocus=" in line]
+    if not focus_rows or any(
+        set(re.findall(r"([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+", line)) != {package}
+        for line in focus_rows
+    ):
         raise ValueError("Approved app must own the focused window; close overlays manually")
 
 
