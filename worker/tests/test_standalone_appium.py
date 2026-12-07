@@ -9,14 +9,20 @@ class AppiumBridgeTests(unittest.TestCase):
     def test_exact_target(self):
         caps = dict(udid="usb123", appPackage="trif.app", automationName="UiAutomator2",
                     platformName="Android", noReset=True)
-        with patch.object(a, "get", side_effect=[caps, "trif.app"]):
+        with patch.object(a, "get", side_effect=[{"capabilities": caps}, "trif.app"]):
             a.verify("session", "usb123", "trif.app")
         for changes in ({"udid": "other"}, {"appPackage": "other.app"},
                         {"fullReset": True}, {"appium:udid": "other"}, {"noReset": False}):
-            with patch.object(a, "get", return_value={**caps, **changes}), self.assertRaises(ValueError):
+            with patch.object(a, "get", return_value={"capabilities": {**caps, **changes}}), self.assertRaises(ValueError):
                 a.verify("session", "usb123", "trif.app")
-        with patch.object(a, "get", side_effect=[caps, "other.app"]), self.assertRaises(ValueError):
+        with patch.object(a, "get", side_effect=[{"capabilities": caps}, "other.app"]), self.assertRaises(ValueError):
             a.verify("session", "usb123", "trif.app")
+
+    def test_invalid_capability_envelope(self):
+        for value in (None, {}, {"capabilities": None}, {"capabilities": []},
+                      {"udid": "usb123", "appPackage": "trif.app"}):
+            with patch.object(a, "get", return_value=value), self.assertRaises(ValueError):
+                a.verify("session", "usb123", "trif.app")
 
     def test_scoped_hierarchy_and_tap(self):
         xml = """<hierarchy><node package="trif.app" class="Button" text="Search"

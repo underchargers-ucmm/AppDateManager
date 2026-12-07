@@ -35,7 +35,9 @@ def get(session_id, endpoint):
 
 
 def verify(session_id, serial, package):
-    caps = get(session_id, "appium/capabilities")
+    response = get(session_id, "appium/capabilities")
+    # Appium 4 returns value.capabilities, not capabilities directly.
+    caps = response.get("capabilities") if isinstance(response, dict) else None
     if not isinstance(caps, dict):
         raise ValueError("Invalid Appium capabilities")
 
