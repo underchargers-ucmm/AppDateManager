@@ -548,6 +548,7 @@ def get_system_diagnostics(project: str) -> dict:
     names = ("git", "node", "npm", "java", "javac", "keytool", "adb", "apksigner", "apkanalyzer", "emulator", "avdmanager", "sdkmanager", "maestro", "eas")
     return {**adm_remote.queue_status(project), "worker_running": worker_active(),
             "tools": {name: bool(adm_android.tool(env, name, required=False)) for name in names},
+            "qa_tools": adm_android.qa_tool_inventory(env),
             "bundle_version": START_VERSION}
 
 
