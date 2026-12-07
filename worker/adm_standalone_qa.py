@@ -53,6 +53,23 @@ def idle(db):
         raise ValueError("Finish active ADM jobs before using standalone QA")
 
 
+def local_targets(project, env, serial=None):
+    """Local-only discovery. No installed-package inventory is returned over MCP."""
+    with database() as db:
+        project_row(db, project)
+    devices = parse_devices(adb(env, ["devices"], 65536).decode(errors="replace"))
+    result = {"devices": [row for row in devices if row["state"] == "device"], "packages": []}
+    if serial is not None:
+        if not isinstance(serial, str) or not DEVICE.fullmatch(serial) or serial.startswith("-"):
+            raise ValueError("Select an exact connected device")
+        if not any(row["serial"] == serial for row in result["devices"]):
+            raise ValueError("Selected device is not connected")
+        listing = adb(env, ["-s", serial, "shell", "pm", "list", "packages", "-3"], 1_048_576)
+        result["packages"] = sorted({line[8:] for line in listing.decode(errors="replace").splitlines()
+                                     if line.startswith("package:") and PACKAGE.fullmatch(line[8:])})
+    return result
+
+
 def approve(project, serial, package, minutes, confirmed, env):
     if confirmed is not True:
         raise ValueError("Local operator must explicitly approve the exact target")
