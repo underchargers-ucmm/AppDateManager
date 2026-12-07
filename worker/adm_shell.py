@@ -63,6 +63,8 @@ def policy(root, home, tool_paths, write_project=True):
 (allow process-exec {readable})
 (allow sysctl-read)
 (allow file-read-metadata)
+; macOS executable startup reads the root directory itself; never its descendants.
+(allow file-read-data (literal "/"))
 (allow file-read-data {readable} {devices})
 (allow file-map-executable {readable})
 (allow file-write* {writable} (literal "/dev/null") (literal "/dev/tty"))
