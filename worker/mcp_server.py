@@ -560,7 +560,7 @@ def get_device_lab(project: str) -> dict:
     assigned = {row["serial"] for row in pair.values()} | set(result["physical_devices"])
     return {"pair": pair, "physical_devices": result["physical_devices"], "devices": [row for row in result["devices"] if row["serial"] in assigned],
             "verification": result["verification"], "enabled": result["enabled"], "images": result["images"],
-            "network_recovery": result["network_recovery"], "gps_seed": result.get("gps_seed", {}), "artifacts": result["artifacts"], "runs": result["runs"]}
+            "network_recovery": result["network_recovery"], "gps_seed": result.get("gps_seed", {}), "gps_seed_b": result.get("gps_seed_b", {}), "artifacts": result["artifacts"], "runs": result["runs"]}
 
 @mcp.tool()
 def run_device_lab(project: str, steps: list[dict], artifact: int | None = None, approved: bool = False) -> int:
@@ -569,7 +569,8 @@ def run_device_lab(project: str, steps: list[dict], artifact: int | None = None,
     gallery_list, gallery_add(fixture: checkerboard/color-bars), gps_seed_clear. These need no APK.
     App operations require the exact recorded APK: install, launch, relaunch, assert_app_foreground, screenshot, hierarchy,
     find/tap_view(selector), wait_view/wait_absent(selector,seconds), tap(x,y), tap_verified(x,y,screen_sha256), swipe(x,y,x2,y2,duration_ms), text(text), back, key(key),
-    gps(latitude,longitude), gps_seed(latitude,longitude) (save and apply; restore on ADM boot/restart),
+    gps(latitude,longitude), gps_seed(latitude,longitude) (save and apply slot A; restore on ADM boot/restart),
+    gps_seed_b(latitude,longitude) (save and apply slot B), gps_seed_apply(slot: a/b) (apply without changing startup seed),
     gps_route(points with latitude,longitude,seconds), network(profile:
     edge/3g/lte), offline, permission(permission,granted), logcat(limit,level), crashes, maestro.
     Set approved=true for the selected test run. Use synthetic identities and test data.

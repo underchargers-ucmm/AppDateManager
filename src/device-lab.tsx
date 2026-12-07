@@ -13,7 +13,7 @@ type Evidence = {id: number; kind: string; name: string; sha256: string; summary
 type Result = {job: Run; report: {steps: {number: number; role: Role; action: string; status: string; error?: string; result?: unknown}[]; simulated: boolean; cleanup: unknown[]} | null; evidence: Evidence[]};
 type Identity = Partial<Record<Role, {confirmed_at:number; serial:string}>>;
 type GpsSeed = {latitude:number;longitude:number;row:Pair[Role]};
-type Inventory = {gps_seed?: Partial<Record<Role,GpsSeed>>; physical_devices: string[]; enabled: boolean; identities: Identity; network_recovery: Role[]; artifacts: {id: number; sha: string; sha256: string; version_code?: number}[]; runs: Run[]; devices: {serial: string; state: string; virtual: boolean}[]; avds: string[]; images: string[]; pair: Pair | null;
+type Inventory = {gps_seed?: Partial<Record<Role,GpsSeed>>; gps_seed_b?: Partial<Record<Role,GpsSeed>>; physical_devices: string[]; enabled: boolean; identities: Identity; network_recovery: Role[]; artifacts: {id: number; sha: string; sha256: string; version_code?: number}[]; runs: Run[]; devices: {serial: string; state: string; virtual: boolean}[]; avds: string[]; images: string[]; pair: Pair | null;
   verification: {name: string; status: string; detail: string}[]};
 const roles: Role[] = ['client', 'tasker'];
 const defaults: Pair = {client: {avd: '', serial: 'emulator-5554'}, tasker: {avd: '', serial: 'emulator-5556'}};
@@ -261,13 +261,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
       <div className="lab-device"><label>Simulated latitude<input type="number" value={lat} onChange={e=>setLat(e.target.value)} /></label>
         <label>Simulated longitude<input type="number" value={lng} onChange={e=>setLng(e.target.value)}/></label>
         <button disabled={disabled||!inventory.pair?.[role].avd||!validGps} onClick={()=>one('gps',{latitude:Number(lat),longitude:Number(lng)})}>Set emulator GPS once</button>
-        <h3>Fixed GPS seed</h3>
-        {roles.map(r=><small key={r}>{r}: {inventory.gps_seed?.[r] ? `${inventory.gps_seed[r]?.latitude}, ${inventory.gps_seed[r]?.longitude}` : 'Not saved'}</small>)}
-        <div className="actions">
-          <button disabled={disabled||!validGps||!artifact||!roles.every(r=>inventory.pair?.[r].avd)} onClick={()=>void submit(roles.map(r=>({role:r,action:'gps_seed',latitude:Number(lat),longitude:Number(lng)})))}>Save &amp; apply to both emulators</button>
-          <button disabled={disabled||!roles.every(r=>inventory.pair?.[r].avd)||!roles.some(r=>inventory.gps_seed?.[r])} onClick={()=>pairAction('gps_seed_clear')}>Clear both saved seeds</button>
-        </div>
-        <small>ADM restores a saved seed when booting or restarting its assigned emulator. A one-time GPS fix or route does not change the seed. No background GPS polling. Simulated coordinates are test inputs only, not physical evidence.</small>
+        <GpsPresets key={role} role={role} inventory={inventory} disabled={disabled||!inventory.pair?.[role].avd} hasApk={Boolean(artifact)} submit={submit}/>
       </div>
     </div></details>
     <details className="control-section"><summary>Screen previews</summary>
@@ -400,5 +394,41 @@ function ContinuousVideo({project,artifact,disabled}:{project:Project;artifact:n
         <div className="actions"><button onClick={()=>void control(r,'stop')}>Stop</button><button onClick={()=>void control(r,'restart')}>Restart</button><button disabled={state?.state!=='streaming'} onClick={()=>void control(r,'back')}>Back</button></div>
       </div>;
     })}</div>
+  </div>;
+}
+
+function GpsPresets({role,inventory,disabled,hasApk,submit}: {role:Role;inventory:Inventory;disabled:boolean;hasApk:boolean;submit:(steps:Step[])=>Promise<void>}) {
+  const a=inventory.gps_seed?.[role], b=inventory.gps_seed_b?.[role];
+  const [draft,setDraft]=useState({a:{latitude:String(a?.latitude??''),longitude:String(a?.longitude??'')},b:{latitude:String(b?.latitude??''),longitude:String(b?.longitude??'')}});
+  const [delay,setDelay]=useState(3);
+  const valid=(slot:'a'|'b')=>Boolean(draft[slot].latitude.trim()&&draft[slot].longitude.trim())&&Number.isFinite(Number(draft[slot].latitude))&&Number.isFinite(Number(draft[slot].longitude))&&Math.abs(Number(draft[slot].latitude))<=90&&Math.abs(Number(draft[slot].longitude))<=180;
+  const run=(action:string,fields:Record<string,unknown>={})=>void submit([{role,action,...fields}]);
+  const route=()=>{
+    if(!a||!b)return;
+    const points=Array.from({length:11},(_,i)=>({latitude:a.latitude+(b.latitude-a.latitude)*i/10,longitude:a.longitude+(b.longitude-a.longitude)*i/10,seconds:i===10?0:delay}));
+    run('gps_route',{points});
+  };
+  return <div className="control-group">
+    <h3>GPS presets · {role==='client'?'Client':'Tasker'}</h3>
+    <small>Choose a control target above to edit its independent presets. Location A is restored on ADM boot/restart; applying B does not overwrite A.</small>
+    {(['a','b'] as const).map(slot=>{
+      const saved=slot==='a'?a:b;
+      return <div className="lab-device" key={slot}>
+        <h4>{slot==='a'?'Location A · Pickup / start':'Location B · Drop-off / destination'}</h4>
+        <small>{saved?`Saved: ${saved.latitude}, ${saved.longitude}`:'Not saved'}</small>
+        <label>Latitude<input type="number" step="any" value={draft[slot].latitude} onChange={e=>setDraft(old=>({...old,[slot]:{...old[slot],latitude:e.target.value}}))}/></label>
+        <label>Longitude<input type="number" step="any" value={draft[slot].longitude} onChange={e=>setDraft(old=>({...old,[slot]:{...old[slot],longitude:e.target.value}}))}/></label>
+        <div className="actions">
+          <button disabled={disabled||!hasApk||!valid(slot)} onClick={()=>run(slot==='a'?'gps_seed':'gps_seed_b',{latitude:Number(draft[slot].latitude),longitude:Number(draft[slot].longitude)})}>Save &amp; apply {slot.toUpperCase()}</button>
+          <button disabled={disabled||!hasApk||!saved} onClick={()=>run('gps_seed_apply',{slot})}>Apply saved {slot.toUpperCase()}</button>
+        </div>
+      </div>;
+    })}
+    <label>Simulated travel duration<select value={delay} onChange={e=>setDelay(Number(e.target.value))}>{[1,2,3,5,10].map(v=><option key={v} value={v}>{v*10} seconds</option>)}</select></label>
+    <div className="actions">
+      <button disabled={disabled||!hasApk||!a||!b||(a.latitude===b.latitude&&a.longitude===b.longitude)} onClick={route}>Simulate A → B</button>
+      <button disabled={disabled||(!a&&!b)} onClick={()=>run('gps_seed_clear')}>Clear both presets for {role}</button>
+    </div>
+    <small>Route uses synthetic straight-line points, not road directions. Save both locations first. No background polling; physical phones are excluded.</small>
   </div>;
 }

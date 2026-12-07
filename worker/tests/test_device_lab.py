@@ -96,6 +96,56 @@ class DeviceLabTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 instance.save_gps_seed("client", point)
 
+    def test_two_gps_presets_are_independent_and_clear_together(self):
+        pair = {"client": {"avd": "Client", "serial": "emulator-5554"}, "tasker": {"avd": "Tasker", "serial": "emulator-5556"}}
+        a = {"latitude": 14.5, "longitude": 121}
+        b = {"latitude": 14.6, "longitude": 121.1}
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(adm_store, "ROOT", pathlib.Path(root)):
+            with adm_store.database() as db:
+                project = adm_store.save_project(db, {"name": "Lab", "repo": root, "adapter": "android"})
+                adm_store.put_setting(db, "device_lab:" + project["id"], pair)
+                adm_store.put_setting(db, "device_lab_enabled:" + project["id"], True)
+            instance = object.__new__(lab.LabRun)
+            instance.project, instance.pair = project, pair
+            instance.save_gps_seed("tasker", a)
+            instance.save_gps_seed("tasker", b, "b")
+            instance.save_gps_seed("client", b)
+            self.assertEqual(instance.saved_gps_seed("tasker"), {**a, "row": pair["tasker"]})
+            self.assertEqual(instance.saved_gps_seed("tasker", "b"), {**b, "row": pair["tasker"]})
+            self.assertIsNone(instance.saved_gps_seed("client", "b"))
+            instance.save_gps_seed("tasker", None)
+            self.assertIsNone(instance.saved_gps_seed("tasker"))
+            self.assertIsNone(instance.saved_gps_seed("tasker", "b"))
+            self.assertIsNotNone(instance.saved_gps_seed("client"))
+
+    def test_gps_preset_actions_require_verified_emulator_and_ack(self):
+        step = {"role": "tasker", "action": "gps_seed_b", "latitude": 14.6, "longitude": 121.1}
+        apply = {"role": "tasker", "action": "gps_seed_apply", "slot": "b"}
+        self.assertEqual(lab.validate_steps([step, apply]), [step, apply])
+        for action in ("gps_seed_b", "gps_seed_apply"):
+            self.assertIn(action, lab.EMULATOR_ONLY)
+            self.assertNotIn(action, lab.NO_ARTIFACT)
+        with self.assertRaises(ValueError):
+            lab.validate_steps([dict(apply, slot="c")])
+        instance = mock.Mock()
+        instance.pair = {"tasker": {"avd": "Tasker", "serial": "emulator-5556"}}
+        base = ["adb", "-s", "emulator-5556"]
+        instance.require_device.return_value = base
+        instance.saved_gps_seed.return_value = step
+        lab.LabRun.step(instance, step, 1)
+        instance.save_gps_seed.assert_called_once_with("tasker", step, "b")
+        instance.save_gps_seed.reset_mock()
+        lab.LabRun.step(instance, apply, 2)
+        instance.inject_gps.assert_called_with(base, step)
+        instance.save_gps_seed.assert_not_called()
+        instance.saved_gps_seed.return_value = None
+        with self.assertRaises(ValueError):
+            lab.LabRun.step(instance, apply, 3)
+        instance.inject_gps.side_effect = ValueError("Rejected")
+        with self.assertRaises(ValueError):
+            lab.LabRun.step(instance, step, 4)
+        instance.save_gps_seed.assert_not_called()
+
     def test_gps_seed_restore_ack_and_no_route_override(self):
         instance = mock.Mock()
         instance.text.return_value = "OK"
