@@ -295,6 +295,13 @@ class DevelopmentTests(unittest.TestCase):
             shell.write(item.master, "interactive response\n")
             self.wait_output(item, watcher, "received=interactive response")
         self.assertFalse(item.history)
+        item.close("cancelled")
+        self.assertIsNotNone(item.process.poll())
+        self.assertEqual(item.status, "cancelled")
+        self.assertFalse(item.home.exists())
+        for fd in (item.master, item.latch):
+            with self.assertRaises(OSError):
+                os.fstat(fd)
 
     def wait_output(self, item, watcher, text):
         deadline = time.monotonic() + 5
