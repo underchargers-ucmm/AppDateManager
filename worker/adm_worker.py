@@ -1063,7 +1063,10 @@ def diagnostics(project):
     env = project_environment(project) if project else configured_env()
     names = ("git", "node", "npm", "java", "javac", "gradle", "adb", "apksigner", "apkanalyzer",
              "emulator", "maestro", "gh", "eas", "xcodebuild", "flutter", "cargo")
-    result = {name: android.tool(env, name, required=False) for name in names}
+    result = {name: android.tool(env, name, required=False) for name in dict.fromkeys((*names, *android.QA_CLI_TOOLS))}
+    inventory = android.qa_tool_inventory(env)
+    result.update({f"{name} (desktop)": "Installed" if installed else None
+                   for name, installed in inventory["desktop"].items()})
     sdk = env.get("ANDROID_HOME")
     result["Android SDK"] = sdk if sdk and pathlib.Path(sdk).is_dir() else None
     if sdk and pathlib.Path(sdk).is_dir():
