@@ -1530,8 +1530,10 @@ def call(action, data):
     if action == "wake":
         ensure_worker()
         return True
-    if action in ("standalone_qa_approve", "standalone_qa_revoke"):
+    if action in ("standalone_qa_targets", "standalone_qa_approve", "standalone_qa_revoke"):
         import adm_standalone_qa as standalone
+        if action == "standalone_qa_targets":
+            return standalone.local_targets(data["project"], configured_env(), data.get("serial"))
         if action == "standalone_qa_revoke":
             return standalone.revoke(data["project"])
         return standalone.approve(data["project"], data["serial"], data["package"],
