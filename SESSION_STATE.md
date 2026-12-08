@@ -1,4 +1,76 @@
-# ADM session state
+# Repository Session State
+
+## Current Baseline
+
+- Repository: underchargers-ucmm/AppDateManager
+- Authoritative branch: main
+- Implementation checkpoint: `0d870348699c4e9c41073a5bde73413d28a49c61` (0.5.3 consolidation merge; tree `bc6d28adaa6bb7d5a93f9c1fe2023676da86d42d`)
+- Last validated commit: `0d87034` (Python worker suite only; see results below). Later commits that only touch docs were not separately tested.
+- Current version: 0.5.3 (source only; not built or installed)
+- Last updated timestamp: 2026-12-09 Asia/Manila
+
+## Active Work
+
+- Assigned agent: none
+- Assigned modules: none
+- Files being modified: none
+- Current task: none — branch cleanup is waiting on the Mac (see Pending Work)
+- Known dependencies: Owner's Mac with ADM running, for project-config inspection
+- Coordination status: free
+
+## Completed Implementation
+
+- Completed QA items: consolidation of all ADM branches into main (2026-12-09).
+- Completed modules: emulator GPS presets and travel simulation, standalone QA tools and installed-app QA, Appium session binding, local signed iOS builds with exact-device installation, TSKR Expo Web Lab with credential-form recording protection. See `docs/RELEASE_0_5_3.md`.
+- Relevant commits: previous main `a600cfd`; fast-forward to `822e22c` (feat/ios-local-install, which already contained gps-seed `8a6db6d`, standalone-qa-tools `5345c59`, standalone-appium-qa `5e420e9`); merge of qa/web-lab-validation `3131d3e` → `0d87034`.
+- Actual validation results (Linux cloud sandbox, 2026-12-09):
+  - `pytest worker/tests`: 145 passed, 1 skipped, 1 failed. The failure is `test_mcp_stdio_051` — the sandbox has `mcp` 2.x while `worker/requirements-mcp.txt` pins `mcp<2`. It fails identically on `822e22c` without the Web Lab merge. Not a merge regression; still unverified.
+  - `py_compile` of all worker modules and `git diff --check`: passed.
+  - TypeScript (`npm run build`) and `cargo check`: NOT RUN — no `node_modules` or crate cache and package installs were blocked.
+  - Native macOS build, Device Lab, Appium, iOS and Web Lab runtime acceptance: NOT RUN.
+
+## Pending Work
+
+- Remaining implementation: none.
+- Required before branch deletion: on the Mac, list registered ADM projects and active jobs; switch the project tracking `feat/device-lab-gps-seed` (and any other project on a non-main branch) to `main` in place. Then delete the five redundant branches below. All five tips are ancestors of main, so no archive tags are needed:
+  - `feat/device-lab-gps-seed` `8a6db6daea127d7cde319916c630ae46e67814bc`
+  - `feat/standalone-qa-tools` `5345c5953738bf1aabd7eb0c9adb508cf6a02e33`
+  - `feat/standalone-appium-qa` `5e420e96aa9c264919ea064300d25b1d927c486a`
+  - `feat/ios-local-install` `822e22c34b6602c19e396615ff150e4156521546`
+  - `qa/web-lab-validation` `3131d3e5740d7ea1c9b786e2c2384d46f32c05c1`
+- Deferred validation: `pip install -r worker/requirements-mcp.txt` then rerun `test_mcp_stdio_051`; `npm ci && npm run build`; `cargo check`; native 0.5.3 signed build.
+- Deferred physical-device QA: iPhone install (Owner has no iPhone); Android Device Lab acceptance of 0.5.3.
+- External dependencies: Owner's Mac (offline from this session on 2026-12-09).
+- Genuine blockers: ADM project configuration is local SQLite on the Mac and could not be read.
+
+## Deployment Status
+
+- Latest validated source: `0d87034` (partial, as above)
+- Latest built artifact: none for 0.5.3
+- Latest installed version: unknown from source; Owner's Mac runs a pre-0.5.3 build
+- Hosted migration status: no schema change (schema 3)
+- Production deployment status: none. No GitHub release, no install.
+
+## Security and Restrictions
+
+- Existing security safeguards: permission grants and MCP operation grants, release approvals, signing pins, exact-device authorization, Web Lab credential-form protection and isolated backend, fail-closed standalone QA.
+- Disabled features: automatic OTA (off by default).
+- Required Owner approvals: local 0.5.3 install, any release publication, iPhone install.
+- Existing deployment restrictions: no GitHub CI workflows or Vercel config in this repo. GitHub webhooks could not be inspected from the session.
+
+## Continuation Instructions
+
+- Exact next action: with the Mac online, repoint ADM projects to `main`, confirm no active job references the five branches, delete them, then run the deferred validation above.
+- Do not repeat completed tasks.
+- Preserve existing implementations.
+- Strict main-only development (see `CLAUDE.md` / `AGENTS.md`).
+- Coordinate simultaneous changes.
+
+---
+
+## History (pre-consolidation notes, kept for reference)
+
+
 
 ## v0.5.1 stabilization
 
