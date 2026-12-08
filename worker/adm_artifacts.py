@@ -39,7 +39,8 @@ def describe(row):
     metadata = json.loads(row["metadata"])
     return {"id": row["id"], "job": row["job"], "kind": row["kind"], "name": path.name,
             "bytes": path.stat().st_size, "sha": row["sha"], "sha256": row["sha256"],
-            "android": {key: metadata.get(key) for key in IDENTITY} if row["kind"] in ("apk", "aab") else None}
+            "android": {key: metadata.get(key) for key in IDENTITY} if row["kind"] in ("apk", "aab") else None,
+            **({"ios": {key: metadata.get(key) for key in ("bundle_identifier", "team", "version", "build")}} if row["kind"] == "ios-app" else {})}
 
 
 def inspect(project, number):

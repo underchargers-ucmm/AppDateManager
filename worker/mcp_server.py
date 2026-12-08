@@ -112,7 +112,7 @@ def run_tests(project: str, sha: str | None = None) -> int:
 
 @mcp.tool()
 def start_build(project: str, sha: str | None = None, format: str = "apk") -> int:
-    """Queue a local build using only the stored project configuration."""
+    """Queue a local build using stored project configuration; ios-app selects a development-signed iPhone archive."""
     grant("start_build", project)
     return call("queue", {"project": project, "kind": "build", "sha": sha, "format": format})
 
@@ -850,6 +850,14 @@ def recover_built_apk(project: str, failed_job: int) -> int:
     """Verify and register a compiled APK without rebuilding. The original test/build receipt is preserved."""
     grant("recover_artifact", project)
     return call("queue", {"project": project, "kind": "recover_apk", "source_job": failed_job})
+
+
+@mcp.tool()
+def install_ios_app(project: str, artifact: int, device: str, approved: bool = False) -> int:
+    """Install a verified artifact on an explicitly approved, locally assigned iPhone."""
+    grant("run_assigned_device", project)
+    return call("queue", {"project": project, "kind": "ios_install", "artifact": artifact,
+                          "device": device, "approved": approved})
 
 
 @mcp.tool()

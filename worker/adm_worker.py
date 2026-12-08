@@ -38,7 +38,7 @@ from adm_store import (ACTIVE, APP_ID, ROOT, SHA, SCHEMA_VERSION, MigrationError
 HERE = pathlib.Path(__file__).resolve().parent
 LABEL = APP_ID + ".worker"
 STOP = False
-NON_REPLAYABLE = ("distribute", "rollout", "device_lab", "provision_emulators", "export_artifacts",
+NON_REPLAYABLE = ("distribute", "rollout", "device_lab", "ios_install", "provision_emulators", "export_artifacts",
                   "install_project_node", "install_android_sdk", "terminal", "browser_install", "browser_lab")
 
 
@@ -509,6 +509,9 @@ def execute(job, runner, project, request):
             if sha != request["sha"]:
                 raise ValueError("Maestro source SHA differs from the approved APK")
         return lab.run_lab(runner, project, job, request, work, recorder(job), checkout)
+    if kind == "ios_install":
+        import adm_ios
+        return adm_ios.install(runner, project, request, work)
     if kind == "baseline":
         return baseline(runner, project, job, request, work)
     if kind == "distribute":
@@ -575,6 +578,23 @@ def execute(job, runner, project, request):
         with database() as db:
             put_setting(db, "ota_classification:" + str(job["id"]), receipt)
         return receipt["classification"].replace("_", " ")
+    if kind == "build" and request.get("format") == "ios-app":
+        import adm_ios
+        adm_ios.configuration(project)
+        preflight.requirements(runner, cwd, project)
+        prepare(runner, checkout, cwd, project)
+        run_tests(runner, checkout, cwd, project, sha)
+        path, info = adm_ios.build(runner, checkout, cwd, project, work, git,
+                                   lambda: clean_tracked(runner, checkout, sha))
+        runner.check()
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT cancel FROM jobs WHERE id=?", (job["id"],)).fetchone()["cancel"]:
+                raise Cancelled("Cancelled")
+            record_artifact(db, job, path, adm_ios.KIND, info)
+            detail = "Local signed iOS app built and verified; no installation or publication."
+            db.execute("UPDATE jobs SET state='success',detail=?,finished=? WHERE id=?", (detail, time.time(), job["id"]))
+        return detail
     native = kind in ("build", "auto", "publish", "rollback") or (kind in ("tests", "preflight") and bool(project["android"]["maestro"]))
     with database() as db:
         import adm_keys
@@ -1728,6 +1748,12 @@ def call(action, data):
             db.commit()
             ensure_worker()
             return number
+        if kind == "ios_install":
+            import adm_ios
+            number = queue_requested(db, project, kind, adm_ios.install_request(db, project, data))
+            db.commit()
+            ensure_worker()
+            return number
         if kind == "device_lab":
             import adm_device_lab as lab
             request = lab.prepare_request(db, project, data)
@@ -1760,10 +1786,16 @@ def call(action, data):
                 raise ValueError("Approve the exact current Expo channel")
         if kind == "distribute" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,150}", request.get("tag", "")):
             raise ValueError("Enter the existing GitHub draft release tag")
-        if request.get("format", "apk") not in ("apk", "aab"):
-            raise ValueError("Unknown Android artifact format")
-        if kind == "build" and project["adapter"] not in adapters.ANDROID:
-            request.pop("format", None)
+        if request.get("format") == "ios-app":
+            if kind != "build":
+                raise ValueError("Select an explicit local iOS build")
+            import adm_ios
+            adm_ios.configuration(project)
+        else:
+            if request.get("format", "apk") not in ("apk", "aab"):
+                raise ValueError("Unknown Android artifact format")
+            if kind == "build" and project["adapter"] not in adapters.ANDROID:
+                request.pop("format", None)
         try:
             number = queue_requested(db, project, kind, request)
         except sqlite3.IntegrityError:
