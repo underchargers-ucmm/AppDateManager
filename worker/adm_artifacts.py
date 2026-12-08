@@ -18,6 +18,10 @@ def select(db, project, number):
         raise ValueError("Artifact not found in a completed project job")
     if row["kind"].startswith("lab-") and setting(db, "device_lab_enabled:" + project, False) is not True:
         raise ValueError("Enable local evidence sharing for the device pair")
+    if row["kind"].startswith("web-lab-"):
+        import adm_web_lab
+        if not adm_web_lab.config(db,project).get("enabled"):
+            raise ValueError("Enable local Web Lab evidence sharing")
     if row["kind"].startswith("browser-"):
         import adm_browser
         if not adm_browser.config(db, project).get("enabled"):

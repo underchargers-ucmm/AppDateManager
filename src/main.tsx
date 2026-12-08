@@ -15,6 +15,7 @@ import {RegressionGuard} from './regression-guard';
 import {CloudSync} from './cloud-sync';
 import {BrowserLab} from './browser-lab';
 import {StandaloneQA} from './standalone-qa';
+import {WebLab} from './web-lab';
 import {Terminal} from './terminal';
 import {KeyManager} from './key-manager';
 import {DevelopmentAccess} from './development-access';
@@ -25,11 +26,11 @@ const ProjectShell = lazy(() => import('./project-shell').then(module => ({defau
 const navigation = [
   ['Workspace', ['Dashboard', 'Projects', 'Development Files', 'Terminal']],
   ['Builds', ['Build Queue', 'Live Logs', 'Build History', 'Artifacts']],
-  ['Testing & releases', ['Device Lab', 'OTA Updates']],
+  ['Testing & releases', ['Web Lab', 'Device Lab', 'OTA Updates']],
   ['System', ['Key Manager', 'Environment', 'Settings']],
 ] as const;
 type Page = typeof navigation[number][1][number];
-const scopedPages = new Set<Page>(['Development Files', 'Terminal', 'Device Lab', 'OTA Updates']);
+const scopedPages = new Set<Page>(['Development Files', 'Terminal', 'Web Lab', 'Device Lab', 'OTA Updates']);
 const jobLabels: Record<string, string> = {
   auto: 'Automatic run', build: 'Build', tests: 'Tests', fetch: 'Fetch', preflight: 'Preflight',
   recover_apk: 'Recover APK', classify_ota: 'Classify OTA', device_lab: 'Device Lab', publish: 'Publish OTA',
@@ -448,6 +449,7 @@ function App() {
       {busy && <div className="progress" role="status" aria-label="Working"/>}
       {!snapshot && !error && <section className="panel"><div className="empty" role="status"><span className="loading-ring"/>Loading local workspace…</div></section>}
 
+      {snapshot && page === 'Web Lab' && (selected ? <WebLab key={selected.id} project={selected}/> : <Empty>Select the TSKR mobile project.</Empty>)}
       {snapshot && page === 'Device Lab' && (selected && androidAdapters.has(selected.adapter)
         ? <DeviceLab key={selected.id} project={selected} edit={() => {go('Projects'); setEditing(selected);}}/>
         : <section className="panel"><Empty>Select an Android project to configure test devices.</Empty></section>)}

@@ -21,7 +21,7 @@ Appium driver execution, Postman/Newman collections, live scrcpy streams and rep
 
 ## Local validation
 
-From a clean checkout of this branch:
+From a clean checkout of the latest `main`:
 
 ```sh
 PYTHONPATH=worker python3 -m unittest discover -s worker/tests
@@ -29,4 +29,4 @@ npm ci
 npm run build
 ```
 
-Run the native signed packaging process only after tests and local physical-device acceptance. Do not publish an update from this development branch automatically.
+Run the native signed packaging process only after tests and local physical-device acceptance. Do not publish an update from `main` automatically.

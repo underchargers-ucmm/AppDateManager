@@ -347,6 +347,7 @@ JOB_OPERATIONS = {
     "install_android_sdk": "install_android_sdk", "export_artifacts": "export_artifacts",
     "provision_emulators": "provision_emulators", "device_lab": "run_device_lab", "ios_install": "run_assigned_device",
     "browser_install": "install_browser_runtime", "browser_lab": "run_browser_lab",
+    "web_lab_install":"install_browser_runtime","web_lab":"run_browser_lab",
     "baseline": "capture_ota_baseline", "publish": "publish_ota", "rollback": "rollback_release",
     "rollout": "rollout_release", "reconcile": "reconcile_release", "distribute": "distribute_artifact",
     "classify_ota": "classify_ota", "recover_apk": "recover_artifact",
