@@ -4,10 +4,14 @@
 
 - Repository: underchargers-ucmm/AppDateManager
 - Authoritative branch: main
-- Implementation checkpoint: `0d870348699c4e9c41073a5bde73413d28a49c61` (0.5.3 consolidation merge; tree `bc6d28adaa6bb7d5a93f9c1fe2023676da86d42d`)
-- Last validated commit: `0d87034` (Python worker suite only; see results below). Later commits that only touch docs were not separately tested.
-- Current version: 0.5.3 (source only; not built or installed)
-- Last updated timestamp: 2026-12-09 Asia/Manila
+- Implementation checkpoint: `453175da2cf15a201a501d47ce827134dac2e457` on main, based on dbb293d.
+- Last validated source: 453175d. Linux npm ci and npm run build passed. PYTHONPATH=worker python -m pytest -q -rs worker/tests passed 167 tests and 48 subtests. One macOS sandbox test skipped. One anyio deprecation warning.
+- Current version: 0.5.3 source. Connected ADM 0.5.2 protocol 6 accepted Client gallery_list jobs 2576 and 2581. display_state rejected as unsupported. New tools tested for stdio discovery and denied access only.
+- Last updated: 2026-12-12 Asia/Manila
+
+### Device Lab continuation
+
+Partial F01–F04 source checkpoint. See docs/DEVICE_LAB.md for commands, scoped MCP usage, local backend configuration and native validation sequence. Verify on an approved updated Mac instance before acceptance. Preserve run_device_lab and local approval gates. Do not install over the owner's instance or publish. Expand verified catalog, add continuous runtime coverage with safe evidence, probe support for images without curl, upload/jitter/loss measurement, iOS diagnostics and native two-device validation. The following older entries describe earlier checkpoints.
 
 ## Active Work
 
