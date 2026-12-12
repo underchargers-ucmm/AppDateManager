@@ -62,3 +62,7 @@ This policy applies to Claude, ChatGPT, Codex and every other AI coding agent wo
 If any existing repository instruction conflicts with this Owner-mandated main-only policy, this policy takes precedence for repository development workflow.
 
 Do not silently circumvent this directive.
+
+## Device diagnostics continuation
+
+Keep diagnostics in the assigned Device Lab queue. Restore display on the original AVD before reassignment. Retain exact APK checks for app probes and monitoring. Keep test URLs under local control, discard raw runtime messages and validate evidence isolation across both roles. Source tests and installed ADM results must be tracked separately. Follow docs/DEVICE_LAB.md for pending native checks.

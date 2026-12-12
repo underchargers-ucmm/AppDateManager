@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """ADM's local stdio MCP bridge. Writes require a granted tool and project ID."""
+from typing import Literal
 import argparse
 import asyncio
 import base64
@@ -611,12 +612,12 @@ def standalone_qa(project: str, action: str, fields: dict | None = None):
 
 @mcp.tool()
 def get_device_lab(project: str) -> dict:
-    """Read Android verification and assigned test device status for a scoped project."""
+    """List display profiles, network presets, display overrides and assigned test device status for a scoped project."""
     scoped(project)
     result = call("device_lab_inventory", {"project": project})
     pair = result.get("pair") or {}
     assigned = {row["serial"] for row in pair.values()} | set(result["physical_devices"])
-    return {"pair": pair, "physical_devices": result["physical_devices"], "devices": [row for row in result["devices"] if row["serial"] in assigned],
+    return {"profiles":result.get("profiles",{}),"networks":result.get("networks",{}),"overrides":result.get("overrides",[]),"pair": pair, "physical_devices": result["physical_devices"], "devices": [row for row in result["devices"] if row["serial"] in assigned],
             "verification": result["verification"], "enabled": result["enabled"], "images": result["images"],
             "network_recovery": result["network_recovery"], "gps_seed": result.get("gps_seed", {}), "gps_seed_b": result.get("gps_seed_b", {}), "artifacts": result["artifacts"], "runs": result["runs"]}
 
@@ -630,7 +631,10 @@ def run_device_lab(project: str, steps: list[dict], artifact: int | None = None,
     gps(latitude,longitude), gps_seed(latitude,longitude) (save and apply slot A; restore on ADM boot/restart),
     gps_seed_b(latitude,longitude) (save and apply slot B), gps_seed_apply(slot: a/b) (apply without changing startup seed),
     gps_route(points with latitude,longitude,seconds), network(profile:
-    edge/3g/lte), offline, permission(permission,granted), logcat(limit,level), crashes, maestro.
+    edge/3g/lte/full/5g/wifi/slow/unstable), offline, permission(permission,granted), logcat(limit,level), crashes, maestro.
+    AVD diagnostics: display_state, display_profile(profile), display_custom(width,height,dpi), display_reset,
+    font_scale(percent), network_state, network_custom(up,down,minimum,maximum), runtime_watch(seconds),
+    speed_test (1 MB Cloudflare download), backend_test (local HTTPS allowlist).
     Set approved=true for the selected test run. Use synthetic identities and test data.
     """
     grant("run_device_lab", project)
@@ -663,6 +667,51 @@ def get_device_lab_result(project: str, job: int) -> dict:
         if setting(db, "device_lab_enabled:" + project, False) is not True:
             raise ValueError("Local Device Lab evidence sharing is disabled")
     return call("device_lab_result", {"project": project, "job": job})
+
+@mcp.tool()
+def run_device_diagnostic(project: str, role: Literal["client","tasker"],
+                          action: Literal["display_state","display_reset","display_profile","display_custom",
+                                          "font_scale","network_state","network","network_custom","offline",
+                                          "runtime_watch","speed_test","backend_test"],
+                          artifact: int | None = None, profile: str | None = None,
+                          width: int | None = None, height: int | None = None, dpi: int | None = None,
+                          percent: int | None = None, seconds: int | None = None,
+                          up: int | None = None, down: int | None = None,
+                          minimum: int | None = None, maximum: int | None = None,
+                          approved: bool = False) -> dict:
+    """Queue one authorized AVD diagnostic. Get profiles from get_device_lab. Display changes persist until
+    display_reset. network/network_custom/offline require seconds (1–30), restore automatically.
+    Use kbps and ms. runtime_watch samples for 1–60s. Tests, shaping and monitoring need the installed APK
+    artifact. Read receipts via get_device_lab_result. speed_test downloads 1 MB from Cloudflare."""
+    values = {k:v for k,v in locals().items() if k not in ("project","artifact","approved") and v is not None}
+    steps = [values]
+    if action in ("network","network_custom","offline"):
+        steps.append(dict(role=role, action="wait", seconds=values.pop("seconds",None)))
+        steps.append(dict(role=role, action="online"))
+    job = run_device_lab(project,steps,artifact,approved)
+    return dict(job=job,role=role,action=action)
+
+
+@mcp.tool()
+def get_diagnostic_timeline(project: str, role: Literal["client","tasker"], job: int,
+                            category: str = "", severity: Literal["","warning","error","fatal"] = "") -> dict:
+    """Export scoped diagnostic receipts. Filter sampled events by category substring and severity."""
+    from adm_diagnostics import FIELDS
+    result = get_device_lab_result(project,job)
+    report = result.get("report") or {}
+    rows = []
+    for row in report.get("steps",[]):
+        if row["role"] != role or row["action"] not in {*FIELDS,"network","offline","online","rotate","crashes","screenshot"}:
+            continue
+        if row["action"] == "runtime_watch" and "result" in row:
+            data = row["result"]
+            for key in ("events","lifecycle"):
+                data[key] = [e for e in data.get(key,[]) if category.lower() in e["category"].lower()
+                             and (not severity or e["severity"]==severity)]
+        rows.append(row)
+    return dict(job=job,role=role,state=result["job"]["state"],steps=rows,
+                cleanup=[x for x in report.get("cleanup",[]) if x["role"]==role])
+
 
 @mcp.tool()
 def get_device_video_status(project: str, job: int, viewer: bool = False) -> dict:

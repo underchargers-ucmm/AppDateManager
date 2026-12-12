@@ -379,3 +379,5 @@ button.file-entry[aria-current="true"] { color: var(--accent); background: var(-
   .module-info[aria-expanded='true'] svg { transform: none; }
   button, .module-info svg { transition: none; }
 }
+.diagnostic-tools { border: 0; padding: 8px 0; min-width: 0; display: grid; gap: 10px; }
+.diagnostic-tools .actions { align-items: end; flex-wrap: wrap; }

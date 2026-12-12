@@ -37,6 +37,9 @@ class McpStdioTests(unittest.IsolatedAsyncioTestCase):
             async with stdio_client(configuration) as (receive, send), ClientSession(receive, send) as session:
                 await session.initialize()
                 tools = {entry.name for entry in (await session.list_tools()).tools}
+                self.assertTrue({"run_device_diagnostic","get_diagnostic_timeline"} <= tools)
+                denied = await session.call_tool("run_device_diagnostic", {"project":project, "role":"client","action":"display_state","approved":True})
+                self.assertTrue(denied.isError)
                 self.assertTrue({"classify_project_ota", "open_project_shell", "get_project_keys",
                                  "recover_built_apk", "run_physical_devices",
                                  "validate_project_environment", "request_project_release"} <= tools)
