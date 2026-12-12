@@ -4,7 +4,7 @@
 
 - Owner approved ADM-first remediation. Based on main `12167de`. Consolidate all 39 remaining browser-native confirmation calls across 16 modules into a shared local modal. Default focus Cancel; Escape cancels; trusted local click required to approve; no remote UI targets; remote interaction blocked while a modal is open. Existing Host File Manager exact-plan confirmation and backend permission checks preserved.
 - Add explicit processing/response feedback for selected UI mutation requests, and more specific feedback in permissions, development access, approvals, test accounts and Web Lab. This is not proof every button in the app has been exercised.
-- Version 0.5.5 manifests synchronized; native signed build, click-through regression and deployment pending. Current installed v0.5.4 remains working except the reported enrollment defect. Preserve existing tunnel services, state, and emulators.
+- ADM job #2940 on `b79c6e064ec929e3c92442b136cccc370459fb88` passed 206 tests and 58 subtests, TypeScript and Vite (59 modules). Verified all five version manifests and npm root lock entry at 0.5.5. This checkpoint changes only documentation. Native signed build, click-through regression and deployment pending. Current installed v0.5.4 remains working except the reported enrollment defect. Preserve existing tunnel services, state, and emulators.
 
 
 ## Host File Manager action feedback remediation
@@ -26,7 +26,7 @@
 - Authoritative branch: main
 - Implementation checkpoint: `f1097fbebacc476f7c57c79eb4027f70499350aa` based on main db2f5a7.
 - Automated validation: PYTHONPATH=worker python -m pytest -q -rs worker/tests passed 186 tests and 48 subtests. One macOS sandbox test skipped, one dependency warning. npm run build passed. Java helper compiled against Java 8 APIs. Resource mappings checked. Isolated stdio discovery, typed schemas, permission rejection and scoped history read passed.
-- Current version: 0.5.4 source and installed ADM 0.5.4, protocol 6. Action-feedback source hotfix not yet installed; next signed release requires a version bump. Historical baseline below is retained for reference.
+- Current version: 0.5.5 source, installed ADM 0.5.4, protocol 6. Action-feedback hotfix not yet installed. Historical baseline below is retained for reference.
 - Last updated: 2026-12-12 Asia/Manila
 
 ### Device Lab continuation
