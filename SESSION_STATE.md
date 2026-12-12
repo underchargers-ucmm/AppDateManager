@@ -4,13 +4,13 @@
 
 - Owner reported Enroll folder does nothing in installed v0.5.4; live MCP list_host_roots returned empty for all four projects. Native window.confirm is a suspected WebView issue, not a proven root cause.
 - Replace Host File Manager enroll/revoke/approve with explicit in-app review, single-flight submission, saved-state readback and accessible status/error/cancel messages. Preserve local-only authorization and exact plan semantics. No real enrollment, file removal or installation performed by this patch.
-- Native build, actual click-through acceptance and broader legacy action-feedback audit remain pending. Do not describe native QA as passed based on compile tests.
+- ADM job #2917 at `21ed6985d81591729eb83e89236b36183d020d56` passed 206 tests, 58 subtests, TypeScript and Vite build; this documentation checkpoint changes no tested code. Native build, actual click-through acceptance and broader legacy action-feedback audit remain pending. Do not describe native QA as passed based on compile tests.
 
 
 ## v0.5.4 source checkpoint — 2026-12-12
 
 - Host File Manager and project cleanup candidate based on `82d7132`. Explicit local directory enrollment, scoped MCP operations, reviewed batch approval, reversible quarantine and restore; All Permissions includes new grants. No live folder grants or removal performed.
-- Verified on the owner's Mac: ADM job #2878 at `ddcd4d49eb887d9ef26c60732c7efa85adb34522` passed 206 tests and 58 subtests, TypeScript typecheck and Vite production build. npm ci reported zero vulnerabilities. This documentation-only checkpoint preserves those tested code bytes. Native cargo check, signed desktop packaging, installation, MCP restart and filesystem acceptance are not yet verified. Owner authorized local install and fast-forward main push. Preserve existing data and signing configuration.
+- Verified on the owner's Mac: ADM job #2878 at `ddcd4d49eb887d9ef26c60732c7efa85adb34522` passed 206 tests and 58 subtests, TypeScript typecheck and Vite production build. npm ci reported zero vulnerabilities. This documentation-only checkpoint preserves those tested code bytes. Owner subsequently provided successful cargo check, 166 release-script unit tests, signed updater archive and DMG build at `16e3f44`; live MCP confirmed installed/bundle 0.5.4, 52 grants, four projects and both emulators online. Host enrollment click-through acceptance failed and is being remediated above. Owner authorized local install and fast-forward main push. Preserve existing data and signing configuration.
 - See docs/HOST_FILE_MANAGER.md and docs/PROJECT_CLEANUP.md.
 
 ## Current Baseline
@@ -19,7 +19,7 @@
 - Authoritative branch: main
 - Implementation checkpoint: `f1097fbebacc476f7c57c79eb4027f70499350aa` based on main db2f5a7.
 - Automated validation: PYTHONPATH=worker python -m pytest -q -rs worker/tests passed 186 tests and 48 subtests. One macOS sandbox test skipped, one dependency warning. npm run build passed. Java helper compiled against Java 8 APIs. Resource mappings checked. Isolated stdio discovery, typed schemas, permission rejection and scoped history read passed.
-- Current version: 0.5.4 source candidate; installed ADM 0.5.3, protocol 6. Native build and live acceptance pending. Historical baseline below is retained for reference.
+- Current version: 0.5.4 source and installed ADM 0.5.4, protocol 6. Action-feedback source hotfix not yet installed; next signed release requires a version bump. Historical baseline below is retained for reference.
 - Last updated: 2026-12-12 Asia/Manila
 
 ### Device Lab continuation
