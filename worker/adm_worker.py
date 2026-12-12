@@ -26,6 +26,7 @@ import adm_files as files
 import adm_preflight as preflight
 import adm_project_env
 import adm_sdk as sdk
+import adm_sources as sources
 import adm_terminal as terminal
 import adm_toolchain as toolchain
 import adm_workflow as workflow
@@ -110,29 +111,47 @@ def git(runner, cwd, args, label, env=None):
     return runner.text(cwd, ["git", "-c", "core.hooksPath=/dev/null", *args], label, env=env, quiet=True)
 
 def workspace(runner, project, job):
-    root = ROOT / "workspaces" / project["id"]
-    cache_key = hashlib.sha256(project["repo"].encode()).hexdigest()[:20]
-    checkout = root / cache_key
+    checkout = sources.checkout(ROOT, project)
+    local = sources.managed(project)
+    sha = job["sha"]
+    credentials = git_credentials(runner, project)
+    if local:
+        with database() as db:
+            sha = sha or sources.head(db, project).get("sha")
+            origin = sources.pinned(db, project, sha, execute=job["kind"] != "fetch")
+        if job["kind"] == "fetch":
+            sources.check_tree(origin, sha, project["directory"])
+            return origin, sha
+        credentials = {k: v for k, v in sources.local_git_env().items() if k != "PATH"}
+        if checkout.resolve() != checkout or (checkout / ".git").is_symlink():
+            raise ValueError("Build checkout must stay inside ADM state")
+    else:
+        origin = project["repo"]
     checkout.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not (checkout / ".git").is_dir():
-        git(runner, checkout, ["init", "--quiet"], "Initialize ADM checkout")
-    credentials = git_credentials(runner, project)
+        git(runner, checkout, ["init", "--quiet", *(["--template="] if local else [])],
+            "Initialize ADM checkout", credentials if local else None)
+        if sources.kind(project) in sources.SNAPSHOTS:
+            attributes = checkout / ".git/info/attributes"
+            attributes.parent.mkdir(exist_ok=True)
+            attributes.write_text("* -text -crlf -ident -filter -working-tree-encoding\n")
     branch_ref = "refs/heads/" + project["branch"]
-    sha = job["sha"]
     if sha:
         try:
-            git(runner, checkout, ["cat-file", "-e", sha + "^{commit}"], "Locate pinned commit")
+            git(runner, checkout, ["cat-file", "-e", sha + "^{commit}"], "Locate pinned commit",
+                credentials if local else None)
         except Failed:
-            git(runner, checkout, ["fetch", "--no-tags", "--depth=1", "--", project["repo"], sha],
+            git(runner, checkout, ["fetch", "--no-tags", "--depth=1", "--", str(origin), sha],
                 "Fetch pinned commit", credentials)
     else:
         git(runner, checkout, ["check-ref-format", branch_ref], "Validate tracked branch")
-        git(runner, checkout, ["fetch", "--no-tags", "--depth=1", "--", project["repo"], "+" + branch_ref + ":refs/adm/head"],
+        git(runner, checkout, ["fetch", "--no-tags", "--depth=1", "--", str(origin), "+" + branch_ref + ":refs/adm/head"],
             f"Fetch {project['branch']} from configured repository", credentials)
         sha = git(runner, checkout, ["rev-parse", "refs/adm/head^{commit}"], "Resolve immutable remote commit")
     if not SHA.fullmatch(sha):
         raise ValueError("Repository did not return a full commit SHA")
-    git(runner, checkout, ["update-ref", "refs/adm/commits/" + sha, sha], "Retain pinned commit")
+    git(runner, checkout, ["update-ref", "refs/adm/commits/" + sha, sha], "Retain pinned commit",
+        credentials if local else None)
     if not job["sha"]:
         with database() as db:
             try:
@@ -142,9 +161,16 @@ def workspace(runner, project, job):
             db.execute("UPDATE projects SET remote_sha=?,poll_error=NULL WHERE id=? AND json_extract(config,'$.repo')=? AND json_extract(config,'$.branch')=?",
                        (sha, project["id"], project["repo"], project["branch"]))
     if job["kind"] != "fetch":
-        git(runner, checkout, ["checkout", "--force", "--detach", sha], "Check out pinned commit")
-        git(runner, checkout, ["clean", "-fd"], "Clean untracked job outputs")
-        if git(runner, checkout, ["rev-parse", "HEAD"], "Verify exact working commit") != sha:
+        checkout_env = credentials if local else None
+        prior = None
+        if local:
+            try:
+                prior = git(runner, checkout, ["rev-parse", "HEAD"], "Read previous build revision", checkout_env)
+            except Failed:
+                pass
+        git(runner, checkout, ["checkout", "--force", "--detach", sha], "Check out pinned commit", checkout_env)
+        git(runner, checkout, ["clean", "-fdx" if local and prior != sha else "-fd"], "Clean untracked job outputs", checkout_env)
+        if git(runner, checkout, ["rev-parse", "HEAD"], "Verify exact working commit", checkout_env) != sha:
             raise Failed("Working checkout changed unexpectedly")
     return checkout, sha
 
@@ -309,9 +335,36 @@ def archive_tree(source, destination):
             if child.is_file():
                 archive.write(child, child.relative_to(source))
 
+def application_version(cwd):
+    import tomllib
+    for name, parser, field in (("package.json", json.loads, None), ("pyproject.toml", tomllib.loads, "project"),
+                                ("Cargo.toml", tomllib.loads, "package")):
+        path = cwd / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 256 * 1024:
+            continue
+        try:
+            parsed = parser(path.read_text())
+            version = (parsed.get(field, {}) if field else parsed).get("version")
+            if isinstance(version, str) and re.fullmatch(r"[A-Za-z0-9._+-]{1,80}", version):
+                return version
+        except (ValueError, AttributeError, OSError):
+            continue
+    return None
+
+
 def record_artifact(db, job, path, kind, metadata):
+    project = json.loads(job["snapshot"])
+    request = json.loads(job["request"])
+    checksum = digest_file(path)
+    details = {**metadata, "project_id": job["project"], "source_type": sources.kind(project),
+               "source_revision": job["sha"], "build_configuration": {
+                   "adapter": project["adapter"], "format": request.get("format", kind),
+                   "directory": project["directory"], "environment": request.get("credential_environment")},
+               "application_version": metadata.get("version_name") or metadata.get("version"),
+               "signing_status": "verified" if kind in ("apk", "aab", "ios-app", "installed-apk") else "unverified",
+               "checksum_sha256": checksum, "build_timestamp": time.time()}
     db.execute("INSERT INTO artifacts(job,project,kind,path,sha256,metadata) VALUES(?,?,?,?,?,?)",
-               (job["id"], job["project"], kind, str(path), digest_file(path), encode(metadata)))
+               (job["id"], job["project"], kind, str(path), checksum, encode(details)))
 
 def build(runner, checkout, cwd, project, job, kind, work, *, validate_only=False, expected=None):
     is_android = project["adapter"] in adapters.ANDROID
@@ -356,7 +409,7 @@ def build(runner, checkout, cwd, project, job, kind, work, *, validate_only=Fals
             if artifact_kind in ("apk", "aab"):
                 info, _ = android.inspect(runner, cwd, source, project["android"])
             else:
-                info = {}
+                info = {"version": application_version(cwd)}
             dest = work / (str(len(artifacts) + 1) + "-" + path.name)
             if path.is_dir():
                 dest = dest.with_suffix(".zip")
@@ -488,6 +541,11 @@ def execute(job, runner, project, request):
         return toolchain.run(runner, work, job, request)
     if kind in sdk.SDK_JOB_KINDS:
         return sdk.run(runner, work, project, job, request)
+    if kind == "fetch" and sources.managed(project):
+        sha, detail = sources.refresh(project, check=runner.check)
+        with database() as db:
+            db.execute("UPDATE jobs SET sha=? WHERE id=?", (sha, job["id"]))
+        return detail
     if kind == "prepare_workspace":
         existing = files.status(project["id"])
         if existing["ready"]:
@@ -495,6 +553,9 @@ def execute(job, runner, project, request):
         checkout, sha = workspace(runner, project, {**job, "kind": "fetch"})
         return files.initialize(runner, project, checkout, sha, git)
     if kind == "terminal":
+        if sources.managed(project):
+            with database() as db:
+                sources.pinned(db, project, files.source(db, project["id"]).get("sha"), execute=True)
         return terminal.run(runner, project, job, request, git)
     if kind in ("browser_install", "browser_lab"):
         import adm_browser as browser
@@ -558,8 +619,14 @@ def execute(job, runner, project, request):
             try:
                 git(runner, checkout, ["cat-file", "-e", commit + "^{commit}"], "Locate reviewed regression baseline")
             except Failed:
-                git(runner, checkout, ["fetch", "--no-tags", "--depth=1", "--", project["repo"], commit],
-                    "Fetch reviewed regression baseline", git_credentials(runner, project))
+                if sources.managed(project):
+                    with database() as db:
+                        origin = sources.pinned(db, project, commit)
+                    credentials = {k: v for k, v in sources.local_git_env().items() if k != "PATH"}
+                else:
+                    origin, credentials = project["repo"], git_credentials(runner, project)
+                git(runner, checkout, ["fetch", "--no-tags", "--depth=1", "--", str(origin), commit],
+                    "Fetch reviewed regression baseline", credentials)
         regression.check_commit(runner, checkout, project, sha, git, ensure_baseline)
     if kind == "auto":
         with database() as db:
@@ -601,10 +668,13 @@ def execute(job, runner, project, request):
         with database() as db:
             put_setting(db, "ota_classification:" + str(job["id"]), receipt)
         return receipt["classification"].replace("_", " ")
-    if kind == "build" and request.get("format") == "ios-app":
+    if request.get("format") == "ios-app":
         import adm_ios
-        adm_ios.configuration(project)
         preflight.requirements(runner, cwd, project)
+        if kind == "preflight":
+            adm_ios.preflight(runner, cwd, project)
+            return "iOS toolchain and development signing passed preflight"
+        adm_ios.configuration(project)
         prepare(runner, checkout, cwd, project)
         run_tests(runner, checkout, cwd, project, sha)
         path, info = adm_ios.build(runner, checkout, cwd, project, work, git,
@@ -763,14 +833,20 @@ def claim(once=False):
             return None
         for row in db.execute("SELECT id,config FROM projects WHERE next_poll<=?", (now,)).fetchall():
             project = json.loads(row["config"])
-            if not project["auto"]:
+            if sources.managed(project):
+                if project.get("source_refresh") != "automatic":
+                    continue
+                poll_kind = "fetch"
+            elif project["auto"]:
+                poll_kind = "auto"
+            else:
                 continue
             db.execute("UPDATE projects SET next_poll=? WHERE id=?", (now + project["poll_seconds"], row["id"]))
-            if db.execute("SELECT 1 FROM jobs WHERE project=? AND kind='auto' AND state IN ('queued','running','publishing')",
-                          (project["id"],)).fetchone():
+            if db.execute("SELECT 1 FROM jobs WHERE project=? AND kind=? AND state IN ('queued','running','publishing')",
+                          (project["id"], poll_kind)).fetchone():
                 continue
             try:
-                queue(db, project, "auto")
+                queue(db, project, poll_kind)
             except sqlite3.IntegrityError:
                 continue
         workflow.skip_blocked(db, now)
@@ -1130,8 +1206,8 @@ def diagnostics(project):
 UI_PAGES = ("Dashboard", "Projects", "Build Queue", "Live Logs", "Build History", "Artifacts", "Device Lab", "Environment")
 
 
-UI_VISUAL_PAGES = ("Dashboard", "Build Queue", "Live Logs", "Build History", "Artifacts")
-UI_TARGET = re.compile(r"(?:nav-(?:dashboard|projects|build-queue|live-logs|build-history|artifacts|device-lab|environment)|job-[1-9][0-9]{0,15}|log-filter)")
+UI_VISUAL_PAGES = ("Dashboard", "Projects", "Build Queue", "Live Logs", "Build History", "Artifacts")
+UI_TARGET = re.compile(r"(?:nav-(?:dashboard|projects|build-queue|live-logs|build-history|artifacts|device-lab|environment)|job-[1-9][0-9]{0,15}|log-filter|source-type|project-(?:enroll|name|source-location|branch|adapter|environment))")
 
 
 def ui_interaction(operation, value, details):
@@ -1182,7 +1258,8 @@ def ui_control(action, data):
             state.update(heartbeat=now, page=page)
             if command and command["state"] in ("pending", "dispatched") and command["expires"] < now:
                 command["state"] = "expired"
-            if command and command["state"] == "pending" and page is not None and data.get("ready") is True:
+            if (command and command["state"] == "pending" and page is not None and data.get("ready") is True
+                    and (command["operation"] in ("hierarchy", "screenshot") or data.get("interactive", True) is True)):
                 command.update(state="dispatched", dispatched_page=page)
                 put_setting(db, key, state)
                 return {"enabled": True, "command": command}
@@ -1193,6 +1270,8 @@ def ui_control(action, data):
             if capture:
                 if command["operation"] != "screenshot" or command["dispatched_page"] not in UI_VISUAL_PAGES:
                     raise ValueError("This ADM page cannot be captured")
+                if command["dispatched_page"] == "Projects" and data.get("redacted") is not True:
+                    raise ValueError("Projects evidence requires the desktop privacy mask")
             else:
                 applied = data.get("applied") is True
                 result = data.get("result")
@@ -1217,6 +1296,8 @@ def ui_control(action, data):
             params = ui_interaction(operation, data.get("value"), data.get("interaction"))
             if operation in ("hierarchy", "screenshot") and state["page"] not in UI_VISUAL_PAGES:
                 raise ValueError("Switch to a supported ADM page before capturing evidence")
+            if operation == "click" and (params["target"].startswith("project-") or params["target"] == "source-type") and state["page"] != "Projects":
+                raise ValueError("Open Projects before interacting with enrollment controls")
             state["command"] = {"id": os.urandom(16).hex(), "operation": operation,
                                 **params, "state": "pending", "expires": now + 15}
         elif action == "ui_control_status":
@@ -1280,6 +1361,28 @@ def call(action, data):
             request["_authorization"] = adm_permissions.authorize_job(db, project["id"], data["_actor"], operation)
         return queue(db, project, kind, request)
 
+    if action == "enroll_project":
+        return sources.enroll(data)
+    if action in ("source_status", "source_stage", "source_apply", "source_approve"):
+        with database() as db:
+            project = project_row(db, data["project"])
+            if action == "source_status":
+                return sources.status(db, project, data.get("sha"))
+            if not sources.managed(project) or data.get("_actor") or data.get("confirmed") is not True:
+                raise ValueError("Review and approve this enrolled source locally in ADM.")
+            if setting(db, "self_update_pending", None):
+                raise ValueError("Finish the ADM update before changing the source.")
+        if action == "source_stage":
+            if sources.kind(project) not in sources.ARCHIVES:
+                raise ValueError("Refresh the approved local path for this source type.")
+            sources.refresh(project, data)
+        elif action == "source_apply":
+            sources.apply_candidate(project, data["sha"], data.get("checksum"), data["expected_sha"])
+        else:
+            sources.approve(project, data["sha"])
+        with database() as db:
+            return sources.status(db, project_row(db, project["id"]),
+                                  data.get("sha") if action == "source_approve" else None)
     if action == "credential":
         import adm_keys
         return adm_keys.legacy_write(data["project"], data["name"], data.get("value"))
@@ -1743,6 +1846,8 @@ def call(action, data):
         if kind == "terminal":
             if not files.status(project["id"])["ready"]:
                 raise ValueError("Prepare the project's development checkout first")
+            if sources.managed(project):
+                sources.pinned(db, project, files.source(db, project["id"]).get("sha"), execute=True)
             number = queue_requested(db, project, kind, terminal.request(project, data))
             db.commit()
             ensure_worker()
@@ -1814,6 +1919,9 @@ def call(action, data):
         if kind not in ("fetch", "build", "tests", "preflight", "baseline", "publish", "reconcile", "rollback", "rollout",
                         "distribute", "prepare_workspace", "classify_ota"):
             raise ValueError("Unknown job type")
+        if kind == "fetch" and sources.managed(project) and db.execute(
+                f"SELECT 1 FROM jobs WHERE project=? AND kind='fetch' AND state IN {ACTIVE}", (project["id"],)).fetchone():
+            raise ValueError("A source refresh is already queued or running")
         if kind == "classify_ota" and not data.get("sha"):
             raise ValueError("Select a pinned source commit for OTA classification")
         if kind in ("publish", "rollback", "rollout", "distribute") and data.get("approved") is not True:
@@ -1837,8 +1945,8 @@ def call(action, data):
         if kind == "distribute" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,150}", request.get("tag", "")):
             raise ValueError("Enter the existing GitHub draft release tag")
         if request.get("format") == "ios-app":
-            if kind != "build":
-                raise ValueError("Select an explicit local iOS build")
+            if kind not in ("build", "preflight"):
+                raise ValueError("Select local iOS preflight or build")
             import adm_ios
             adm_ios.configuration(project)
         else:

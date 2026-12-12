@@ -2,8 +2,22 @@ import {actionFeedback} from './action-feedback';
 import {invoke} from '@tauri-apps/api/core';
 
 export const commandNames = ['prepare', 'unit', 'integration', 'ui', 'build'] as const;
+export const sourceTypes = {
+  remote_git: 'Remote Git', local_git: 'Local Git', git_bundle: 'Git Bundle', local_folder: 'Local Folder', zip_archive: 'ZIP Archive',
+} as const;
+export type SourceType = keyof typeof sourceTypes;
+export const managedSource = (project: Project) => !!project.source_type && project.source_type !== 'remote_git';
+export const sourceType = (project: Project): SourceType => project.source_type ?? (project.repo.startsWith('/') ? 'local_git' : 'remote_git');
+export type SourceStatus = {
+  type: SourceType; head: string | null; previous: string | null; changes?: string; sha256?: string; source_head?: string;
+  detected_adapter?: string; branches?: string[];
+  pending: {sha: string; previous: string; sha256: string | null; changes: string} | null;
+  revisions: {sha: string; approved: boolean}[];
+};
 export type Project = {
   id: string; name: string; repo: string; branch: string; directory: string; adapter: string;
+  source_type?: SourceType; source_refresh?: 'manual' | 'automatic'; source_checksum?: string; source_revision?: string;
+  platforms?: string[]; build_environment?: 'development' | 'staging' | 'production';
   required_env?: string[]; build_env_file?: string; min_free_gib?: number; node_version?: string;
   revision?: string; public_inputs?: Record<string, string[]>; workspace_paths?: string[];
   terminal_recipes?: Record<string, {argv: string[]; timeout?: number; prompts?: string[]}>;
@@ -33,7 +47,15 @@ export const androidAdapters = new Set(['expo', 'react-native', 'android', 'flut
 // Only explicitly selected mutation requests, never polling/status/log reads.
 // A response is not proof an asynchronous job completed; the owning module shows the receipt/state.
 const visibleRequests: Record<string, string> = {
-  save: 'Save project', delete: 'Remove project', queue: 'Queue job', cancel: 'Cancel job',
+  save: 'Save project', enroll_project: 'Enroll project', source_stage: 'Verify source update',
+  source_apply: 'Apply source update', source_approve: 'Approve revision', queue: 'Queue job', cancel: 'Cancel job',
+  retry: 'Retry job', restart: 'Restart worker', launch_agent: 'Update login service', import_example: 'Import templates',
+  settings: 'Save settings', ui_control_enable: 'Update desktop bridge access', key_manager_change: 'Update Key Manager',
+  workspace_write: 'Save project file', environment_configure: 'Update environment profile',
+  update_project_environment: 'Save environment choices', device_lab_save_pair: 'Save device pair',
+  device_lab_identity: 'Update test device identity', device_lab_physical: 'Save physical devices',
+  device_lab_wireless: 'Submit wireless device operation', standalone_qa_approve: 'Approve QA target',
+  standalone_qa_revoke: 'Revoke QA target', regression_save_local: 'Save regression policy',
   mcp_permissions_save: 'Save permissions', mcp_permissions_attach: 'Restart tunnel',
   save_project_access: 'Save project access', development_approval_decide: 'Submit release decision',
   device_lab_enable: 'Update device authorization', device_lab_preview_consent: 'Update preview authorization',
@@ -48,9 +70,16 @@ const visibleRequests: Record<string, string> = {
   web_lab_configure: 'Update Web Lab authorization', environment_import: 'Import environment',
   environment_export: 'Export local environment',
 };
+const pendingActions = new Set<string>();
 export const adm = async <T,>(action: string, data: Record<string, unknown> = {}) => {
   const label = visibleRequests[action];
-  if (label) actionFeedback(label + ' · submitting…');
+  const scope = typeof data.project === 'string' ? data.project : data.id ?? '';
+  const request = [action, scope, data.kind, data.operation].join('|');
+  if (label) {
+    if (pendingActions.has(request)) throw new Error(label + ' is already in progress.');
+    pendingActions.add(request);
+    actionFeedback(label + ' · submitting…');
+  }
   try {
     const result = await invoke<T>('adm', {action, data});
     if (label) actionFeedback(label + (action === 'queue' && typeof result === 'number' ? ' · queued job #' + result : ' · response received. See current status.'));
@@ -58,13 +87,15 @@ export const adm = async <T,>(action: string, data: Record<string, unknown> = {}
   } catch (error) {
     if (label) actionFeedback(label + ' · request failed. See the action error.');
     throw error;
+  } finally {
+    if (label) pendingActions.delete(request);
   }
 };
 export const stamp = (date: number) => new Date(date * 1000).toLocaleString(undefined, {
   month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
 });
 export const blank: Project = {
-  id: '', name: '', repo: '', branch: 'main', directory: '.', adapter: 'custom',
+  id: '', name: '', repo: '', branch: 'main', directory: '.', adapter: 'custom', source_type: 'remote_git',
   auto: false, poll_seconds: 60, timeout: 3600, retries: 1, cache_prepare: false,
   commands: {prepare: [], unit: [], integration: [], ui: [], build: []}, env: {}, artifacts: [],
   android: {package: '', sha1: '', sha256: '', keystore: '', alias: '', bundletool: '', avd: '', serial: '', maestro: '', version_floor: 0},

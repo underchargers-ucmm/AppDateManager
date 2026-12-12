@@ -2,6 +2,7 @@
 """Build a signed macOS update and stage assets locally; never publish automatically."""
 import argparse
 import base64
+import hashlib
 import json
 import os
 import pathlib
@@ -60,6 +61,11 @@ def smoke_bundle(app):
             raise SystemExit("Bundled permission catalog is incomplete.")
 
 
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--public-key", required=True, type=pathlib.Path)
@@ -112,11 +118,16 @@ def main():
     macos = ROOT / "src-tauri/target/release/bundle/macos"
     smoke_bundle(macos / "AppDateManager.app")
     artifact = macos / "AppDateManager.app.tar.gz"
-    signature = artifact.with_name(artifact.name + ".sig").read_text().strip()
-    if not artifact.is_file() or not signature:
+    signature_path = artifact.with_name(artifact.name + ".sig")
+    if not artifact.is_file() or not signature_path.is_file():
         raise SystemExit("Signed updater artifact missing.")
+    signature = signature_path.read_text().strip()
+    if not signature:
+        raise SystemExit("Signed updater signature is empty.")
     decoded = base64.b64decode(signature, validate=True).decode()
-    if not any(line.startswith("trusted comment:") and ("version:" + version) in line for line in decoded.splitlines()):
+    comment = next((line.removeprefix("trusted comment: ") for line in decoded.splitlines()
+                    if line.startswith("trusted comment: ")), "")
+    if "version:" + version not in comment.split("\t"):
         raise SystemExit("Verify the CLI generated a version-bound signature before publication.")
     output = ROOT / "dist/desktop-release" / version
     output.mkdir(parents=True, exist_ok=True)
@@ -130,7 +141,12 @@ def main():
     images = list((macos.parent / "dmg").glob(f"AppDateManager_{version}_*.dmg"))
     if len(images) != 1:
         raise SystemExit("Expected exactly one DMG for the signed release version.")
-    shutil.copy2(images[0], output / f"AppDateManager-{arch}.dmg")
+    image_name = f"AppDateManager-{arch}.dmg"
+    shutil.copy2(images[0], output / image_name)
+    if sha256(artifact) != sha256(output / name) or sha256(images[0]) != sha256(output / image_name):
+        raise SystemExit("Staged artifact checksum differs from the native build.")
+    entries = [f"{sha256(output / file)}  {file}" for file in (name, name + ".sig", "latest.json", image_name)]
+    (output / "SHA256SUMS").write_text("\n".join(entries) + "\n")
     print("Commit:", subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip())
     print("Staged only:", output)
 

@@ -14,6 +14,7 @@ from adm_store import ACTIVE, database, integer, project_row, setting
 from adm_worker import bundle_version, call as worker_call, project_environment, worker_active
 import adm_android
 import adm_remote
+import adm_sources as sources
 import adm_permissions as permissions
 import adm_workflow as workflow
 import adm_cleanup as cleanup
@@ -72,6 +73,10 @@ def public(project):
     result = {key: project[key] for key in ("id", "name", "repo", "branch", "adapter", "auto", "remote_sha", "poll_error")}
     if not result["repo"].startswith("https://github.com/"):
         result["repo"] = None
+    result.update(source_type=sources.kind(project), source_revision=project["remote_sha"],
+                  source_refresh=project.get("source_refresh", "automatic" if project["auto"] else "manual"))
+    if sources.managed(project):
+        result["poll_error"] = "Source refresh failed. Review Projects on the ADM host." if result["poll_error"] else None
     return result
 
 @mcp.tool()
@@ -92,25 +97,33 @@ def get_project(project: str) -> dict:
 
 @mcp.tool()
 def fetch_repository(project: str) -> int:
-    """Queue a fetch of the configured branch without checking out or building."""
+    """Queue a refresh from the approved source without checking out or building."""
     grant("fetch_repository", project)
     return call("queue", {"project": project, "kind": "fetch"})
 
 @mcp.tool()
 def detect_changes(project: str) -> dict:
-    """Compare the last fetched branch head with the last successful build or update."""
+    """Compare the last observed source revision with the last successful build or update."""
     scoped(project)
     row = current(project)
     with database() as db:
         job = db.execute("""SELECT sha FROM jobs WHERE project=? AND sha IS NOT NULL AND state='success'
                          AND kind IN ('build','publish','auto') ORDER BY finished DESC LIMIT 1""", (project,)).fetchone()
+        source = sources.status(db, row)
     accepted = job["sha"] if job else None
-    return {"last_fetched": row["remote_sha"], "last_accepted": accepted,
-            "changed": row["remote_sha"] != accepted if row["remote_sha"] else None}
+    return {"last_fetched": row["remote_sha"], "last_accepted": accepted, "previous": source["previous"],
+            "incoming": source["pending"], "changed": row["remote_sha"] != accepted if row["remote_sha"] else None}
+
+@mcp.tool()
+def list_source_revisions(project: str, sha: str | None = None) -> dict:
+    """List scoped source metadata and retained revisions. Supply a SHA to include an older revision."""
+    scoped(project)
+    with database() as db:
+        return sources.status(db, project_row(db, project), sha)
 
 @mcp.tool()
 def run_tests(project: str, sha: str | None = None) -> int:
-    """Queue the configured validation pipeline against an exact or newly fetched commit."""
+    """Queue validation against a pinned commit or an approved local source snapshot."""
     grant("run_tests", project)
     return call("queue", {"project": project, "kind": "tests", "sha": sha})
 
@@ -328,7 +341,7 @@ def update_project_environment(project: str, expected_revision: str, changes: di
 
 @mcp.tool()
 def prepare_project_workspace(project: str, sha: str | None = None) -> int:
-    """Queue creation of an independent development checkout from a pinned project commit."""
+    """Queue an independent development checkout from a pinned commit or snapshot."""
     grant("prepare_project_workspace", project)
     return call("queue", {"project": project, "kind": "prepare_workspace", "sha": sha})
 
@@ -935,10 +948,10 @@ def get_adm_ui_screenshot(project: str, interaction_id: str) -> Image:
 
 
 @mcp.tool()
-def run_preflight(project: str, sha: str | None = None) -> int:
-    """Queue configuration and toolchain preflight on the selected commit."""
+def run_preflight(project: str, sha: str | None = None, format: Literal["apk", "ios-app"] = "apk") -> int:
+    """Check tools and signing configuration for an exact source revision. Select ios-app for iOS."""
     grant("run_preflight", project)
-    return call("queue", {"project": project, "kind": "preflight", "sha": sha})
+    return call("queue", {"project": project, "kind": "preflight", "sha": sha, "format": format})
 
 
 @mcp.tool()

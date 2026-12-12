@@ -385,3 +385,13 @@ button.file-entry[aria-current="true"] { color: var(--accent); background: var(-
 /* Local confirmation uses an accessible modal; underlying controls remain inert. */
 dialog.panel::backdrop { background: #22201d72; }
 dialog.panel { max-height: 85vh; overflow-y: auto; }
+
+.project-editor-fields {border: 0; margin: 0; padding: 0; min-width: 0;}
+.project-source {display: grid; gap: .75rem; min-width: 0;}
+.project-source .project-meta {flex-wrap: wrap;}
+.project-source code {overflow-wrap: anywhere;}
+.adm-project-evidence :is([data-adm-private], .editor input:not([type="checkbox"]), .editor textarea,
+  .editor select:not([data-adm-target="source-type"], [data-adm-target="project-adapter"], [data-adm-target="project-environment"]),
+  .editor input[type="checkbox"], .project-source input, .project-source select, #adm-action-feedback) {
+  visibility: hidden !important;
+}

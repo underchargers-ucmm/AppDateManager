@@ -1,5 +1,5 @@
 export const remotePages = ['Dashboard', 'Projects', 'Build Queue', 'Live Logs', 'Build History', 'Artifacts', 'Device Lab', 'Environment'];
-export const visualPages = new Set(['Dashboard', 'Build Queue', 'Live Logs', 'Build History', 'Artifacts']);
+export const visualPages = new Set(['Dashboard', 'Projects', 'Build Queue', 'Live Logs', 'Build History', 'Artifacts']);
 export const targetName = (page: string) => 'nav-' + page.toLowerCase().replaceAll(' ', '-');
 
 export type UiCommand = {
@@ -10,22 +10,27 @@ export type UiCommand = {
 const elements = () => [...document.querySelectorAll<HTMLElement>('[data-adm-target]')];
 const target = (id?: string) => elements().find(el => el.dataset.admTarget === id && el.getClientRects().length > 0);
 const surface = (region?: string) => document.querySelector<HTMLElement>(region === 'logs' ? '.terminal' : '.app-shell main');
+export const modalOpen = () => !!document.querySelector('dialog[open], [aria-modal="true"]:not(dialog)');
 
 export function inspectUi() {
-  return {viewport: [innerWidth, innerHeight], controls: elements().slice(0, 120).flatMap(el => {
+  const panel = document.querySelector<HTMLElement>('[data-adm-project-state]');
+  const hierarchyOnly = [...document.querySelectorAll<HTMLElement>('[data-adm-hierarchy]')];
+  return {viewport: [innerWidth, innerHeight], projectState: panel?.dataset.admProjectState,
+    sourceType: panel?.dataset.admSourceType, controls: [...elements(), ...hierarchyOnly].slice(0, 120).flatMap(el => {
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height || r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) return [];
-    return [{target: el.dataset.admTarget, role: el.tagName.toLowerCase(),
+    return [{target: el.dataset.admTarget ?? el.dataset.admHierarchy, role: el.tagName.toLowerCase(),
+      localOnly: !!el.dataset.admHierarchy,
       bounds: [r.x, r.y, r.width, r.height].map(Math.round), enabled: !el.matches(':disabled')}];
   })};
 }
 
 export function interact(cmd: UiCommand, pickJob: (id: number) => boolean) {
-  if (document.querySelector('dialog[open], [aria-modal="true"]')) return false;
+  if (modalOpen()) return false;
   if (cmd.operation === 'click') {
     const el = target(cmd.target);
     if (!el || el.matches(':disabled')) return false;
-    if (el instanceof HTMLInputElement) el.focus();
+    if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement) el.focus();
     else el.click();
     return true;
   }
@@ -57,4 +62,14 @@ export function interact(cmd: UiCommand, pickJob: (id: number) => boolean) {
     return true;
   }
   return false;
+}
+
+export async function redactProjectsEvidence(capture: () => Promise<unknown>) {
+  const root = document.documentElement;
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  root.classList.add('adm-project-evidence');
+  try {
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    return await capture();
+  } finally {root.classList.remove('adm-project-evidence');}
 }

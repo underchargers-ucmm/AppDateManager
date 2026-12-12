@@ -13,6 +13,7 @@ import tempfile
 import uuid
 
 from adm_store import ROOT, database, integer, project_row, put_setting, setting, workspace_path
+import adm_sources as sources
 
 MAX_BYTES = 512 * 1024
 DIFF_BYTES = 128 * 1024
@@ -40,7 +41,8 @@ def status(project):
     with database() as db:
         current = project_row(db, project)
         saved = source(db, project)
-    ready = directory(project).is_dir() and saved.get("repo") == current["repo"]
+    ready = directory(project).is_dir() and (saved.get("repo") == current["repo"]
+                                              or sources.managed(current) and saved.get("source_type") == sources.kind(current))
     return {"ready": ready, "base_sha": saved.get("sha") if ready else None,
             "paths": current.get("workspace_paths", [])}
 
@@ -50,7 +52,7 @@ def initialize(runner, project, checkout, sha, git):
     with database() as db:
         saved = source(db, project["id"])
     if path.exists() and saved:
-        if saved["repo"] != project["repo"]:
+        if saved["repo"] != project["repo"] and saved.get("source_type") != project.get("source_type", False):
             raise ValueError("The existing development workspace belongs to a different repository.")
         return "Existing development checkout preserved at base " + saved["sha"]
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -58,11 +60,18 @@ def initialize(runner, project, checkout, sha, git):
         with tempfile.TemporaryDirectory(prefix=".checkout-", dir=path.parent) as temp:
             stage = pathlib.Path(temp) / "source"
             stage.mkdir(mode=0o700)
-            git(runner, stage, ["init", "--quiet"], "Initialize independent development checkout")
+            local = sources.managed(project)
+            env = {k: v for k, v in sources.local_git_env().items() if k != "PATH"} if local else None
+            git(runner, stage, ["init", "--quiet", *(["--template="] if local else [])], "Initialize independent development checkout", env)
+            if sources.kind(project) in sources.SNAPSHOTS:
+                attrs = stage / ".git/info/attributes"
+                attrs.parent.mkdir(exist_ok=True)
+                attrs.write_text("* -text -crlf -ident -filter -working-tree-encoding\n")
             git(runner, stage, ["fetch", "--no-tags", "--depth=1", "--", str(checkout), sha],
-                "Import the pinned source into the development checkout")
-            git(runner, stage, ["checkout", "--quiet", "--detach", sha], "Open the pinned development source")
-            git(runner, stage, ["remote", "add", "origin", project["repo"]], "Set the configured development origin")
+                "Import the pinned source into the development checkout", env)
+            git(runner, stage, ["checkout", "--quiet", "--detach", sha], "Open the pinned development source", env)
+            if not local:
+                git(runner, stage, ["remote", "add", "origin", project["repo"]], "Set the configured development origin")
             runner.check()
             stage.rename(path)
     # A worker interruption after the rename can safely finish the source receipt.
@@ -70,9 +79,11 @@ def initialize(runner, project, checkout, sha, git):
         raise ValueError("The unregistered development checkout uses a different commit. Review it locally.")
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        if project_row(db, project["id"])["repo"] != project["repo"]:
+        current = project_row(db, project["id"])
+        if current["repo"] != project["repo"] and not sources.managed(project):
             raise ValueError("The configured repository changed while preparing the checkout.")
-        put_setting(db, "development_source:" + project["id"], {"repo": project["repo"], "sha": sha})
+        put_setting(db, "development_source:" + project["id"], {"repo": project["repo"], "sha": sha,
+                                                               "source_type": project.get("source_type")})
     return "Prepared an independent development checkout at " + sha
 
 

@@ -59,6 +59,23 @@ class UiMailboxTests(unittest.TestCase):
         self.call("ack", id=cmd["id"], applied=True)
         self.assertEqual(self.call("status")["command"]["state"], "applied")
 
+    def test_projects_evidence_and_enrollment_interactions_keep_local_consent(self):
+        self.connect()
+        self.call("poll", page="Projects", ready=True)
+        with self.assertRaises(ValueError):
+            self.call("submit", operation="click", interaction={"target": "project-submit"})
+        request = self.call("submit", operation="click", interaction={"target": "project-enroll"})
+        self.assertIsNone(self.call("poll", page="Projects", ready=True, interactive=False)["command"])
+        self.assertEqual(self.call("poll", page="Projects", ready=True, interactive=True)["command"]["id"], request["id"])
+        self.call("ack", id=request["id"], applied=True, page="Projects")
+        request = self.call("submit", operation="hierarchy")
+        self.assertEqual(self.call("poll", page="Projects", ready=True, interactive=False)["command"]["id"], request["id"])
+        self.call("ack", id=request["id"], applied=True, page="Projects")
+        request = self.call("submit", operation="screenshot")
+        self.call("poll", page="Projects", ready=True, interactive=False)
+        with self.assertRaisesRegex(ValueError, "privacy mask"):
+            self.call("capture", id=request["id"], redacted=False)
+
     def test_protected_screens_and_unknown_operations_are_denied(self):
         self.connect()
         for operation, value in [("navigate", "Credentials"), ("navigate", "OTA Updates"), ("shell", "ls"), ("log_filter", "x"*121)]:

@@ -424,13 +424,27 @@ def terminal_recipes(recipes):
     return result
 
 def normalize(data, project_id=None):
+    import adm_sources as sources
     repo = data["repo"].strip()
-    if not (re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+(?:\.git)?", repo)
-            or (pathlib.Path(repo).is_absolute() and pathlib.Path(repo).is_dir())):
+    source_type = data.get("source_type")
+    remote = bool(re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+(?:\.git)?", repo))
+    if source_type is not None and source_type not in sources.TYPES:
+        raise ValueError("Select a supported source type")
+    managed = source_type in sources.TYPES[1:]
+    if managed:
+        if not pathlib.Path(repo).expanduser().is_absolute() or any(ord(char) < 32 for char in repo):
+            raise ValueError("Choose an absolute local source path")
+    elif not remote and (source_type or not (pathlib.Path(repo).is_absolute() and pathlib.Path(repo).is_dir())):
         raise ValueError("Use a GitHub HTTPS repository URL or an absolute local Git repository")
-    branch = data.get("branch", "main").strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,199}", branch) or ".." in branch or "@{" in branch:
+    branch = "" if source_type in sources.SNAPSHOTS else data.get("branch", "main").strip()
+    if (branch or not managed) and (not sources.BRANCH.fullmatch(branch) or ".." in branch or "@{" in branch):
         raise ValueError("Invalid branch")
+    refresh = data.get("source_refresh", "manual")
+    if refresh not in ("manual", "automatic"):
+        raise ValueError("Select manual or automatic source refresh")
+    platforms = data.get("platforms", [])
+    if not isinstance(platforms, list) or any(item not in ("android", "ios", "desktop", "web") for item in platforms):
+        raise ValueError("Select supported target platforms")
     name = data["name"].strip()
     if not name or len(name) > 120:
         raise ValueError("Enter a project name up to 120 characters")
@@ -509,12 +523,16 @@ def normalize(data, project_id=None):
     distribution = data.get("distribution", "local")
     if distribution not in ("local", "github-release"):
         raise ValueError("Invalid artifact distribution target")
+    if managed and (distribution != "local" or ota["auto"] or auto):
+        raise ValueError("Local sources use local artifacts and source-only automatic refresh")
     node_version = data.get("node_version", "")
     if not isinstance(node_version, str) or (node_version and not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,5}){2}", node_version)):
         raise ValueError("Use a numeric managed Node version or the system default")
     return {
         "id": project_id or uuid.uuid4().hex, "name": name, "repo": repo, "branch": branch,
         "adapter": adapter, "directory": relative_path(data.get("directory", ".")),
+        **({"source_type": source_type, "source_refresh": refresh} if source_type else {}),
+        "platforms": sorted(set(platforms)),
         "auto": auto, "poll_seconds": integer(data.get("poll_seconds", 60), 15, 86400, "Poll interval"),
         "timeout": integer(data.get("timeout", 3600), 5, 21600, "Job timeout"),
         "required_env": sorted(set(required_env)), "build_env_file": build_env_file,
@@ -527,25 +545,51 @@ def normalize(data, project_id=None):
         "distribution": distribution, "cache_prepare": data.get("cache_prepare", False) is True,
     }
 
-def save_project(db, data):
-    previous = project_row(db, data["id"]) if data.get("id") else None
+def reject_duplicate(db, project):
+    def identity(config):
+        repo = config["repo"]
+        if repo.startswith("https://github.com/"):
+            repo = repo.lower().removesuffix(".git")
+        return config["name"].casefold(), repo, config["branch"], config["directory"]
+
+    for row in db.execute("SELECT config FROM projects WHERE id<>?", (project["id"],)):
+        if identity(json.loads(row["config"])) == identity(project):
+            raise ValueError("This source and application directory are already enrolled.")
+
+
+def save_project(db, data, *, enrolling=False):
+    import adm_sources as sources
+    previous = project_row(db, data["id"]) if data.get("id") and not enrolling else None
     if previous and "revision" in data and data["revision"] != previous["revision"]:
         raise ValueError("Project settings changed. Reopen the editor before saving.")
-    project = normalize(data, previous["id"] if previous else None)
+    project = normalize(data, previous["id"] if previous else data.get("id") or None)
+    if sources.managed(project) or previous and sources.managed(previous):
+        if not enrolling and (not previous or not sources.managed(previous) or any(
+                project[field] != previous[field] for field in ("repo", "branch", "directory", "source_type"))):
+            raise ValueError("Enroll or update the approved source in Projects.")
     if previous and previous.get("legacy_path"):
         project["legacy_path"] = previous["legacy_path"]
+    keep_head = previous and all(project[field] == previous[field] for field in ("repo", "branch", "directory"))
+    if enrolling:
+        reject_duplicate(db, project)
     db.execute("""INSERT INTO projects(id,config) VALUES(?,?)
-                  ON CONFLICT(id) DO UPDATE SET config=excluded.config,next_poll=0,poll_error=NULL,remote_sha=NULL""",
-               (project["id"], encode(project)))
+                  ON CONFLICT(id) DO UPDATE SET config=excluded.config,next_poll=0,poll_error=NULL,
+                  remote_sha=CASE WHEN ? THEN projects.remote_sha ELSE NULL END""",
+               (project["id"], encode(project), bool(keep_head)))
     return project
 
 def queue(db, project, kind, request=None):
     if setting(db, "self_update_pending", None):
         raise ValueError("ADM self-update is holding the queue. Finish the installed update before queuing work.")
     request = {"credential_environment": setting(db, "environment_profile:" + project["id"], "development"), **(request or {})}
+    import adm_sources as sources
     sha = request.get("sha")
-    if sha is not None and not SHA.fullmatch(sha):
-        raise ValueError("Use the full Git commit SHA")
+    if sources.managed(project) and kind in ("build", "tests", "preflight", "prepare_workspace", "classify_ota"):
+        sha = sha or sources.head(db, project).get("sha")
+        sources.pinned(db, project, sha, execute=kind != "prepare_workspace")
+        request["sha"] = sha
+    if sha is not None and (not isinstance(sha, str) or not SHA.fullmatch(sha)):
+        raise ValueError("Use the full source revision identifier")
     now = time.time()
     return db.execute(
         "INSERT INTO jobs(project,kind,sha,snapshot,request,queued,available) VALUES(?,?,?,?,?,?,?)",

@@ -1,0 +1,277 @@
+"""Exercise the project source contract with disposable repositories and real worker jobs."""
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import adm_artifacts as artifacts
+import adm_files as files
+import adm_sources as sources
+import adm_store as store
+import adm_worker as worker
+import mcp_server as mcp
+
+
+class SourceTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.state = self.root / "state"
+        for module in (store, worker, files, artifacts):
+            self.stack.enter_context(patch.object(module, "ROOT", self.state))
+        self.stack.enter_context(patch.object(worker, "ensure_worker"))
+        self.source = self.root / "source"
+        self.source.mkdir()
+        self.write_source("initial")
+
+    def write_source(self, text):
+        (self.source / "app.py").write_text(f"print({text!r})\n")
+        (self.source / "pyproject.toml").write_text('[project]\nname = "fixture"\nversion = "1.2.3"\n')
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
+                                       cwd=self.source, text=True).strip()
+
+    def commit(self, text):
+        self.write_source(text)
+        self.git("add", "app.py", "pyproject.toml")
+        self.git("commit", "-qm", text)
+        return self.git("rev-parse", "HEAD")
+
+    def init_git(self):
+        self.git("init", "-qb", "main")
+        return self.commit("initial")
+
+    def bundle(self, name, *revs):
+        path = self.root / name
+        self.git("bundle", "create", str(path), *revs)
+        return path
+
+    def zip(self, name, text="initial"):
+        self.write_source(text)
+        path = self.root / name
+        with zipfile.ZipFile(path, "w") as archive:
+            for file in self.source.iterdir():
+                if file.is_file():
+                    archive.write(file, "handoff/" + file.name)
+        return path
+
+    def call(self, action, project, **fields):
+        return worker.call(action, {"project": project, **fields})
+
+    def enroll(self, source_type, path=None, **fields):
+        data = {"name": "Synthetic fixture", "adapter": "custom", "source_type": source_type,
+                "repo": str(path or self.source), "branch": "main",
+                "artifacts": ["output.txt"], "workspace_paths": ["app.py"], "retries": 0,
+                "commands": {"unit": [sys.executable, "app.py"], "build": [sys.executable, "-c",
+                    "from pathlib import Path; Path('output.txt').write_bytes(Path('app.py').read_bytes())"]},
+                **fields}
+        return self.call("enroll_project", data, confirmed=True)
+
+    def status(self, project):
+        return self.call("source_status", project)
+
+    def approve(self, project, sha):
+        self.call("source_approve", project, sha=sha, confirmed=True)
+
+    def run_job(self, project, kind, **fields):
+        number = self.call("queue", project, kind=kind, **fields)
+        worker.run_worker(once=True)
+        result = worker.call("job_status", {"id": number})
+        self.assertEqual(result["state"], "success", result)
+        return result
+
+    def test_remote_and_legacy_enrollment_remain_compatible(self):
+        remote = self.enroll("remote_git", "https://github.com/example/app", auto=True, build_environment="staging")
+        self.assertEqual(remote["source_type"], "remote_git")
+        self.assertTrue(remote["auto"])
+        with store.database() as db:
+            self.assertEqual(store.setting(db, "environment_profile:" + remote["id"]), "staging")
+            legacy = store.save_project(db, {"name": "Legacy", "repo": "https://github.com/example/legacy"})
+            self.assertNotIn("source_type", store.project_row(db, legacy["id"]))
+            self.assertEqual(sources.kind(store.project_row(db, legacy["id"])), "remote_git")
+        with self.assertRaisesRegex(ValueError, "already enrolled"):
+            self.enroll("remote_git", "https://github.com/Example/app.git")
+        self.assertEqual(len(worker.call("overview", {})["projects"]), 2)
+
+    def test_local_git_refresh_keeps_the_original_and_development_checkout(self):
+        first = self.init_git()
+        p = self.enroll("local_git", branch="")["id"]
+        self.assertEqual(self.git("remote"), "")
+        self.assertEqual(self.status(p)["source_head"], first)
+        with self.assertRaisesRegex(ValueError, "Approve execution"):
+            self.call("queue", p, kind="build", sha=first)
+        self.run_job(p, "prepare_workspace", sha=first)
+        development = files.directory(p)
+        (development / "app.py").write_text("print('development change')\n")
+        newest = self.commit("new")
+        self.run_job(p, "fetch")
+        self.assertEqual(self.status(p)["head"], newest)
+        self.assertEqual(self.status(p)["previous"], first)
+        self.assertEqual({r["sha"] for r in self.status(p)["revisions"]}, {first, newest})
+        self.approve(p, first)
+        job = self.run_job(p, "build", sha=first)
+        self.assert_artifact(job, p, "local_git", first, "initial")
+        self.assertEqual((development / "app.py").read_text(), "print('development change')\n")
+        self.assertEqual(self.git("rev-parse", "HEAD"), newest)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.git("switch", "--detach", first)
+        self.git("branch", "-f", "main", first)
+        with store.database() as db:
+            with self.assertRaisesRegex(ValueError, "older or unrelated"):
+                sources.refresh(store.project_row(db, p))
+        self.assertEqual(self.status(p)["head"], newest)
+
+    def test_incremental_bundle_verification_and_review(self):
+        first = self.init_git()
+        full = self.bundle("full.bundle", "--all")
+        p = self.enroll("git_bundle", full, source_checksum=store.digest_file(full))["id"]
+        newest = self.commit("new")
+        delta = self.bundle("update.bundle", "main", "^" + first)
+        with self.assertRaisesRegex(ValueError, "prerequisites"):
+            self.enroll("git_bundle", delta, name="Missing base")
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            self.call("source_stage", p, confirmed=True, expected_sha=first, path=str(delta), checksum="0" * 64)
+        staged = self.call("source_stage", p, confirmed=True, expected_sha=first, path=str(delta), checksum=store.digest_file(delta))
+        self.assertEqual(staged["head"], first)
+        self.assertEqual(staged["pending"]["sha"], newest)
+        self.assertFalse(any(r["sha"] == newest for r in staged["revisions"]))
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.call("source_apply", p, confirmed=True, expected_sha=first, sha=newest, checksum="1" * 64)
+        applied = self.call("source_apply", p, confirmed=True, expected_sha=first, sha=newest, checksum=store.digest_file(delta))
+        self.assertEqual(applied["head"], newest)
+        self.assertEqual(applied["previous"], first)
+        self.approve(p, newest)
+        job = self.run_job(p, "build", sha=newest)
+        self.assert_artifact(job, p, "git_bundle", newest, "new")
+        with self.assertRaisesRegex(ValueError, "older or unrelated"):
+            self.call("source_stage", p, confirmed=True, expected_sha=newest, path=str(full))
+
+    def test_folder_snapshots_are_persistent_isolated_and_reproducible(self):
+        (self.source / ".env").write_text("SOURCE_PRIVATE=synthetic-value")
+        (self.source / ".gitignore").write_text("local-notes.txt\n")
+        (self.source / "local-notes.txt").write_text("local only")
+        (self.source / "node_modules").mkdir()
+        (self.source / "node_modules/cache").write_text("generated")
+        project = self.enroll("local_folder")
+        p, first = project["id"], project["remote_sha"]
+        self.assertFalse((self.source / ".git").exists())
+        self.assertEqual(self.status(p)["detected_adapter"], "custom")
+        self.run_job(p, "fetch")
+        self.assertEqual(self.status(p)["head"], first)
+        self.assertIsNone(self.status(p)["previous"])
+        self.write_source("new")
+        self.approve(p, first)
+        self.run_job(p, "fetch")
+        self.assertNotEqual(self.status(p)["head"], first)
+        self.assertEqual(self.status(p)["previous"], first)
+        job = self.run_job(p, "build", sha=first)
+        self.assert_artifact(job, p, "local_folder", first, "initial")
+        self.run_job(p, "prepare_workspace", sha=first)
+        checkout = files.directory(p)
+        for name in (".env", "node_modules", "local-notes.txt"):
+            self.assertFalse((checkout / name).exists())
+        self.assertEqual(files.status(p)["base_sha"], first)
+        result = subprocess.run([sys.executable, str(Path(worker.__file__)), "call"], input=json.dumps(
+            {"action": "source_status", "data": {"project": p}}), capture_output=True, text=True, check=True,
+            env={**os.environ, "ADM_DATA_DIR": str(self.state)}, timeout=15)
+        self.assertEqual(json.loads(result.stdout)["ok"]["previous"], first)
+        self.write_source("initial")
+        with store.database() as db, self.assertRaisesRegex(ValueError, "older source revision"):
+            sources.refresh(store.project_row(db, p))
+
+    def test_zip_import_checksum_root_review_and_unsafe_entry_rejection(self):
+        first_zip = self.zip("first.zip")
+        p = self.enroll("zip_archive", first_zip, source_checksum=store.digest_file(first_zip))["id"]
+        first = self.status(p)["head"]
+        self.approve(p, first)
+        self.assert_artifact(self.run_job(p, "build", sha=first), p, "zip_archive", first, "initial")
+        second_zip = self.zip("second.zip", "new")
+        staged = self.call("source_stage", p, confirmed=True, expected_sha=first, path=str(second_zip))
+        self.assertIn("file changed", staged["pending"]["changes"])
+        self.call("source_apply", p, confirmed=True, expected_sha=first, sha=staged["pending"]["sha"],
+                  checksum=staged["pending"]["sha256"])
+        current = self.status(p)["head"]
+        self.assertNotEqual(first, current)
+        with self.assertRaisesRegex(ValueError, "older source revision"):
+            self.call("source_stage", p, confirmed=True, expected_sha=current, path=str(first_zip))
+        for name, mode in (("../outside-fixture.txt", 0), ("link", stat.S_IFLNK), ("C:\\file.txt", 0)):
+            with self.subTest(name=name):
+                bad = self.root / "unsafe.zip"
+                with zipfile.ZipFile(bad, "w") as archive:
+                    info = zipfile.ZipInfo(name)
+                    info.create_system = 3
+                    info.external_attr = mode << 16
+                    archive.writestr(info, "synthetic")
+                with self.assertRaisesRegex(ValueError, "unsafe"):
+                    self.enroll("zip_archive", bad, name="Rejected ZIP")
+        with patch.object(sources, "MAX_FILE", 5):
+            with self.assertRaisesRegex(ValueError, "oversized"):
+                self.enroll("zip_archive", first_zip, name="Oversized")
+        self.assertFalse((self.root / "outside-fixture.txt").exists())
+        self.assertEqual(len(worker.call("overview", {})["projects"]), 1)
+
+    def test_local_consent_invalid_paths_and_mcp_scoping(self):
+        with self.assertRaisesRegex(ValueError, "locally"):
+            self.call("enroll_project", {}, confirmed=False)
+        with self.assertRaisesRegex(ValueError, "does not exist"):
+            self.enroll("local_folder", self.root / "missing")
+        with self.assertRaisesRegex(ValueError, "self-contained"):
+            self.enroll("local_git")
+        link = self.root / "link"
+        link.symlink_to(self.source, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "redirected"):
+            self.enroll("local_folder", link)
+        p = self.enroll("local_folder")["id"]
+        with self.assertRaisesRegex(ValueError, "already enrolled"):
+            self.enroll("local_folder")
+        with self.assertRaisesRegex(ValueError, "locally"):
+            self.call("source_approve", p, sha=self.status(p)["head"], confirmed=True, _actor={"source": "mcp"})
+        with patch.object(mcp, "PROJECTS", {p}), patch.object(mcp, "ALLOWED", {"read_project_files"}):
+            self.assertEqual(mcp.get_project(p)["source_type"], "local_folder")
+            self.assertIsNone(mcp.get_project(p)["repo"])
+            self.assertNotIn(str(self.source), json.dumps(mcp.list_source_revisions(p)))
+            with self.assertRaisesRegex(ValueError, "scope"):
+                mcp.list_source_revisions("another")
+            with self.assertRaisesRegex(ValueError, "Grant"):
+                mcp.start_build(p)
+        with store.database() as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+
+    def test_automatic_refresh_does_not_build_unapproved_source(self):
+        p = self.enroll("local_folder", source_refresh="automatic")["id"]
+        worker.run_worker(once=True)
+        self.assertEqual([job["kind"] for job in worker.call("overview", {})["jobs"]], ["fetch"])
+        self.assertFalse(self.status(p)["revisions"][0]["approved"])
+
+    def assert_artifact(self, job, project, source_type, sha, content):
+        self.assertEqual(job["sha"], sha)
+        item = next(item for item in worker.call("overview", {})["artifacts"] if item["job"] == job["id"])
+        path = Path(item["path"])
+        self.assertEqual(path.read_text(), f"print({content!r})\n")
+        metadata = json.loads(item["metadata"])
+        self.assertEqual(metadata["source_revision"], sha)
+        self.assertEqual(metadata["project_id"], project)
+        self.assertEqual(metadata["source_type"], source_type)
+        self.assertEqual(metadata["application_version"], "1.2.3")
+        self.assertEqual(metadata["checksum_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+        inspected = worker.call("inspect_artifact", {"id": item["id"], "project": project})
+        self.assertEqual(inspected["provenance"]["source_revision"], sha)
+        self.assertEqual(inspected["provenance"]["checksum_sha256"], inspected["sha256"])
+        self.assertEqual(metadata["build_configuration"]["adapter"], "custom")
+        self.assertEqual(metadata["signing_status"], "unverified")
+        self.assertGreater(metadata["build_timestamp"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

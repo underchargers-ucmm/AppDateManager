@@ -1,5 +1,7 @@
 # Local worker and MCP
 
+ADM can enroll and build from Remote Git, Local Git, Git Bundle, Local Folder, and ZIP Archive sources. See [Independent sources](../docs/SOURCE_MANAGEMENT.md) and the [0.5.6 release notes](../docs/RELEASE_0_5_6.md).
+
 The desktop invokes the same worker control API used by the local stdio MCP server. This API writes jobs and reads status. Only the worker does builds and publishing. The worker owns an exclusive lock and SQLite stores job state, configuration, logs, artifacts, and receipts. The macOS data directory is `~/Library/Application Support/com.underchargers.appdatemanager`.
 
 The old desktop's `projects.json` is imported with automation disabled into the new database. Old experimental worker receipts are retained in the SQLite `legacy_jobs` table. Stop an experimental worker started manually. If you installed its old launch agent, unload it before starting the desktop worker.

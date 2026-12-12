@@ -2,13 +2,13 @@ import {confirmAction} from './action-feedback';
 import {lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {createRoot} from 'react-dom/client';
-import {adm, active, androidAdapters, stamp, type Job, type Log, type Project, type Snapshot} from './adm';
-import {Field, ProjectEditor} from './project';
+import {adm, active, androidAdapters, managedSource, sourceType, sourceTypes, stamp, type Job, type Log, type Project, type Snapshot} from './adm';
+import {Field, ProjectEditor, ProjectSource} from './project';
 import './style.css';
 import {DeviceLab} from './device-lab';
 import {NavIcon, type IconName} from './nav-icon';
 import {ModuleInfo, ModuleSections, ModuleTitle, guides} from './module-guide';
-import {inspectUi, interact, remotePages, targetName, visualPages, type UiCommand} from './remote-ui';
+import {inspectUi, interact, modalOpen, redactProjectsEvidence, remotePages, targetName, visualPages, type UiCommand} from './remote-ui';
 import {McpPermissions} from './mcp-permissions';
 import {AndroidSdk, NodeToolchain, ProjectEnvironment} from './toolchain';
 import {WorkspaceFiles} from './workspace-files';
@@ -171,25 +171,22 @@ function AppUpdates({blocked}: {blocked: boolean}) {
   const [status, setStatus] = useState<UpdateStatus>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  async function check() {
+  const updateInFlight = useRef(false);
+  async function updateAction(run: () => Promise<unknown>) {
+    if (updateInFlight.current) return;
+    updateInFlight.current = true;
     setBusy(true); setError('');
-    try { setInfo(await invoke<UpdateInfo>('adm_update_check')); }
-    catch (err) { setError(explain(err)); }
-    finally { setBusy(false); }
+    try {await run();}
+    catch (err) {setError(explain(err));}
+    finally {updateInFlight.current = false; setBusy(false);}
   }
-  async function install() {
-    if (!info?.update || !await confirmAction('Install ADM ' + info.update.version + ' and restart?')) return;
-    setBusy(true); setError('');
-    try { await invoke('adm_update_install', {expected: info.update.version}); }
-    catch (err) { setError(explain(err)); }
-    finally { setBusy(false); }
-  }
-  async function resume() {
-    setBusy(true); setError('');
-    try { await invoke('adm_update_resume'); }
-    catch (err) { setError(explain(err)); }
-    finally { setBusy(false); }
-  }
+  const check = () => updateAction(async () => setInfo(await invoke<UpdateInfo>('adm_update_check')));
+  const install = () => updateAction(async () => {
+    if (info?.update && await confirmAction('Install ADM ' + info.update.version + ' and restart?')) {
+      await invoke('adm_update_install', {expected: info.update.version});
+    }
+  });
+  const resume = () => updateAction(() => invoke('adm_update_resume'));
   useEffect(() => { void check(); }, []);
   useEffect(() => {
     let live = true;
@@ -212,6 +209,7 @@ function AppUpdates({blocked}: {blocked: boolean}) {
     {info && !info.configured && <p>Install the signed bootstrap build to enable updates.</p>}
     {info?.configured && !info.update && <p>No newer release found.</p>}
     {info?.update && <><h3>Version {info.update.version}</h3><p style={{whiteSpace:'pre-wrap'}}>{info.update.notes || 'No release notes.'}</p></>}
+    {busy && !pending && <p role="status">Update request in progress…</p>}
     {pending && <p role="status">ADM {pending.target} · {updatePhases[pending.phase ?? 'reserved']}</p>}
     {pending?.error && <p className="error" role="alert">{pending.error}</p>}
     {status?.migration?.backup && <p className="muted">Database schema {status.migration.from} → {status.migration.to}. Verified backup {status.migration.backup}.</p>}
@@ -234,13 +232,16 @@ function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [projectId, setProjectId] = useState('');
   const [editing, setEditing] = useState<Project | 'new'>();
+  const [enrolled, setEnrolled] = useState(false);
   const [projectTab, setProjectTab] = useState<'Overview' | 'Environment' | 'Access'>('Overview');
   const [logJob, setLogJob] = useState(0);
   const [logQuery, setLogQuery] = useState('');
   const [remoteEnabled, setRemoteEnabled] = useState(false);
   const remoteGeneration = useRef({key: '', version: 0});
-  const remoteView = useRef<{project: string; page: Page; ready: boolean; logJob: number; jobs: Job[]}>({project:'', page:'Dashboard', ready:false, logJob:0, jobs:[]});
+  const remoteView = useRef<{project: string; page: Page; ready: boolean; visual: boolean; interactive: boolean; logJob: number; jobs: Job[]}>({project:'', page:'Dashboard', ready:false, visual:false, interactive:false, logJob:0, jobs:[]});
   const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const refreshVersion = useRef(0);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [confirm, setConfirm] = useState<Confirm>();
@@ -252,7 +253,11 @@ function App() {
   const [artifactInfo, setArtifactInfo] = useState<{id: number; data: unknown}>();
   const [history, setHistory] = useState('');
   const [setupChecked, setSetupChecked] = useState(false);
-  const refresh = useCallback(async () => setSnapshot(await adm<Snapshot>('overview')), []);
+  const refresh = useCallback(async () => {
+    const version = ++refreshVersion.current;
+    const next = await adm<Snapshot>('overview');
+    if (version === refreshVersion.current) setSnapshot(next);
+  }, []);
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -286,19 +291,21 @@ function App() {
 
   const go = (target: Page, settingsTab: 'Worker' | 'Templates' = 'Worker') => {
     if (target === 'Settings') setSettingsStart(settingsTab);
-    setPage(target); setEditing(undefined); setNotice(''); setError(''); setConfirm(undefined);
+    setPage(target); setEditing(undefined); setEnrolled(false); setNotice(''); setError(''); setConfirm(undefined);
   };
   const chooseProject = (value: string) => {
     setProjectId(value); setLogJob(0); setLogQuery(''); setSerial(''); setGroup(''); setPercent(''); setTag(''); setEditing(undefined); setDiagnostics(undefined); setArtifactInfo(undefined);
   };
   async function perform(run: () => Promise<unknown>, message = '') {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true); setError(''); setNotice('');
     try {
       await run();
       await refresh();
       setNotice(message);
     } catch (err) { setError(explain(err)); }
-    finally { setBusy(false); }
+    finally {inFlight.current = false; setBusy(false);}
   }
   const jobAction = async (project: Project, kind: string, fields: Record<string, unknown> = {}) => {
     const result = await adm<number>('queue', {project: project.id, kind, ...fields});
@@ -307,8 +314,11 @@ function App() {
     setPage(kind === 'fetch' ? 'Projects' : 'Build Queue');
   };
   const pick = (job: number) => {setLogJob(job); go('Live Logs');};
-  remoteView.current = {project: projectId, page, ready: !busy && !editing && !confirm && !!snapshot, logJob: currentLog?.id ?? 0, jobs};
-  const remoteKey = JSON.stringify([projectId, page, busy, !!editing, !!confirm, currentLog?.id]);
+  const interactive = !busy && !confirm && (!editing || page === 'Projects');
+  const projectEvidence = page === 'Projects' && (!!editing || projectTab === 'Overview');
+  remoteView.current = {project: projectId, page, ready: !!snapshot && (interactive || projectEvidence), interactive,
+    visual: projectEvidence || page !== 'Projects' && interactive, logJob: currentLog?.id ?? 0, jobs};
+  const remoteKey = JSON.stringify([projectId, page, busy, !!editing, !!confirm, projectTab, enrolled, currentLog?.id]);
   if (remoteGeneration.current.key !== remoteKey) {
     remoteGeneration.current = {key: remoteKey, version: remoteGeneration.current.version + 1};
   }
@@ -322,7 +332,9 @@ function App() {
         const view = remoteView.current;
         if (disposed || view.project !== projectId) return;
         const result = await adm<{enabled: boolean; command: UiCommand | null}>(
-          'ui_control_poll', {project: projectId, page: view.page, ready: view.ready && document.visibilityState === 'visible' && !document.querySelector('.module-guide[open]')});
+          'ui_control_poll', {project: projectId, page: view.page,
+            ready: view.ready && document.visibilityState === 'visible' && !document.querySelector('.module-guide[open]'),
+            interactive: view.interactive && !modalOpen()});
         if (disposed || remoteView.current.project !== projectId) return;
         setRemoteEnabled(result.enabled);
         const cmd = result.command;
@@ -331,27 +343,32 @@ function App() {
           let applied = false, verified = false, captureVersion: number | undefined;
           let details: Record<string, unknown> | undefined;
           if (latest.ready && remotePages.includes(latest.page) && !document.querySelector('.module-guide[open]')) {
-            if (cmd.operation === 'navigate' && cmd.value && remotePages.includes(cmd.value)) {
+            if (cmd.operation === 'navigate' && latest.interactive && !modalOpen() && !document.querySelector('.editor') &&
+              cmd.value && remotePages.includes(cmd.value)) {
               go(cmd.value as Page);
               if (cmd.value === 'Live Logs' && !latest.jobs.some(j => j.id === latest.logJob)) setLogJob(latest.jobs[0]?.id ?? 0);
               applied = true;
-            } else if (cmd.operation === 'log_filter' || (cmd.operation === 'type' && latest.page === 'Live Logs')) {
+            } else if (latest.interactive && !modalOpen() && !document.querySelector('.editor') &&
+              (cmd.operation === 'log_filter' || (cmd.operation === 'type' && latest.page === 'Live Logs'))) {
               setLogQuery(cmd.value ?? cmd.text ?? ''); setPage('Live Logs');
               if (!latest.jobs.some(j => j.id === latest.logJob)) setLogJob(latest.jobs[0]?.id ?? 0);
               applied = true;
-            } else if (cmd.operation === 'hierarchy' && visualPages.has(latest.page)) {
+            } else if (cmd.operation === 'hierarchy' && latest.visual && visualPages.has(latest.page)) {
               details = inspectUi(); applied = true;
-            } else if (cmd.operation === 'screenshot' && visualPages.has(latest.page)) {
+            } else if (cmd.operation === 'screenshot' && latest.visual && visualPages.has(latest.page)
+              && !modalOpen()) {
               captureVersion = remoteGeneration.current.version;
               try {
-                await adm('ui_control_capture', {project: projectId, id: cmd.id});
+                const capture = (redacted: boolean) => adm('ui_control_capture', {project: projectId, id: cmd.id, redacted});
+                if (latest.page === 'Projects') await redactProjectsEvidence(() => capture(true));
+                else await capture(false);
                 verified = !disposed && captureVersion === remoteGeneration.current.version && remoteView.current.ready
                   && !document.querySelector('.module-guide[open]');
                 applied = verified;
               } catch (err) {
                 details = {error: explain(err)};
               }
-            } else if (cmd.operation !== 'hierarchy' && cmd.operation !== 'screenshot') {
+            } else if (latest.interactive && cmd.operation !== 'hierarchy' && cmd.operation !== 'screenshot') {
               applied = interact(cmd, id => {
                 if (!latest.jobs.some(job => job.id === id)) return false;
                 pick(id);
@@ -375,26 +392,33 @@ function App() {
     return () => {disposed = true; clearTimeout(timer);};
   }, [projectId]);
   const work = (project: Project, kind: string, fields: Record<string, unknown> = {}) =>
-    void perform(() => jobAction(project, kind, fields), 'Job queued.');
+    void perform(() => jobAction(project, kind, fields), kind === 'fetch' ? 'Source refresh queued.' : 'Job queued.');
   const showJobs = (items: Job[]) => <Jobs items={items} names={names} pick={pick}
     cancel={number => void perform(() => adm('cancel', {id: number}), 'Cancellation requested.')}
     retry={number => void perform(() => adm('retry', {id: number}), 'Job queued again.')}/>;
-  const buildButtons = (p: Project) => <div className="actions">
-    <button disabled={busy} onClick={() => work(p, 'fetch')}><NavIcon label="Refresh" size={15}/> Fetch</button>
-    <button disabled={busy} onClick={() => work(p, 'preflight', {sha: p.remote_sha ?? undefined})}>Preflight</button>
-    <button disabled={busy} onClick={() => work(p, 'tests', {sha: p.remote_sha ?? undefined})}>Run tests</button>
-    <button className="primary" disabled={busy} onClick={() => work(p, 'build', {sha: p.remote_sha ?? undefined})}>
-      <NavIcon label="Artifacts" size={15}/> {androidAdapters.has(p.adapter) ? 'Build APK' : 'Build'}</button>
-    {androidAdapters.has(p.adapter) && <button disabled={busy} onClick={() => work(p, 'build', {
-      sha: p.remote_sha ?? undefined, format: 'aab',
-    })}>Build AAB</button>}
-  </div>;
+  const buildButtons = (p: Project, sha = p.remote_sha ?? undefined, approved = true) => {
+    const android = androidAdapters.has(p.adapter) && (!p.platforms?.length || p.platforms.includes('android'));
+    const ios = p.adapter === 'ios' || (['expo', 'react-native'].includes(p.adapter) &&
+      (p.platforms?.length ? p.platforms.includes('ios') : !!p.env.IOS_BUNDLE_IDENTIFIER));
+    return <div className="actions">
+      {!managedSource(p) && <button disabled={busy} onClick={() => work(p, 'fetch')}><NavIcon label="Refresh" size={15}/> Fetch</button>}
+      {managedSource(p) && <button disabled={busy} onClick={() => work(p, 'prepare_workspace', {sha})}>Prepare workspace</button>}
+      {(!ios || android) && <button disabled={busy || !approved} onClick={() => work(p, 'preflight', {sha})}>Preflight</button>}
+      {ios && <button disabled={busy || !approved} onClick={() => work(p, 'preflight', {sha, format: 'ios-app'})}>iOS preflight</button>}
+      <button disabled={busy || !approved} onClick={() => work(p, 'tests', {sha})}>Run tests</button>
+      {(android || !ios || (p.adapter === 'ios' && p.commands.build.length > 0)) && <button className="primary"
+        disabled={busy || !approved} onClick={() => work(p, 'build', {sha})}>
+        <NavIcon label="Artifacts" size={15}/> {android ? 'Build APK' : 'Build'}</button>}
+      {android && <button disabled={busy || !approved} onClick={() => work(p, 'build', {sha, format: 'aab'})}>Build AAB</button>}
+      {ios && <button disabled={busy || !approved} onClick={() => work(p, 'build', {sha, format: 'ios-app'})}>Build iOS development app</button>}
+    </div>;
+  };
 
-  const pageTitle = editing ? (editing === 'new' ? 'Add project' : 'Edit project') : page;
+  const pageTitle = editing ? (editing === 'new' ? 'Enroll project' : 'Edit project') : page;
   const pageGuide = editing ? 'Project configuration' : page;
   const metricCards: {icon: IconName; name: string; count: number; detail: string; page: Page}[] = [
     {icon: 'Projects', name: 'Projects', count: projectId ? Number(!!selected) : projects.length,
-      detail: `${projects.filter(project => project.auto && (!projectId || project.id === projectId)).length} watching a branch`, page: 'Projects'},
+      detail: `${projects.filter(project => (project.auto || project.source_refresh === 'automatic') && (!projectId || project.id === projectId)).length} watching a source`, page: 'Projects'},
     {icon: 'Activity', name: 'Active jobs', count: queued.length,
       detail: `${queued.filter(job => job.state === 'queued').length} queued · ${queued.filter(job => job.state !== 'queued').length} running`, page: 'Build Queue'},
     {icon: 'Artifacts', name: 'Verified artifacts', count: artifactList.filter(item => ['apk', 'aab', 'file'].includes(item.kind)).length,
@@ -428,7 +452,7 @@ function App() {
         <div className="page-heading"><div className="page-title"><h1>{pageTitle}</h1>
           <ModuleInfo topic={pageGuide} label={pageTitle} icon={page}/></div><p>{guides[pageGuide][0]}</p></div>
         <div className="actions page-actions">
-          {!editing && projects.length > 0 && page !== 'Settings' && <label className="scope-control">
+          {!editing && projects.length > 0 && page !== 'Settings' && <label className="scope-control" data-adm-private>
             <NavIcon label="Projects" size={16}/>
             <select aria-label="Project filter" value={singleProject ? (projectId && selectedScope ? projectId : '') : projectId}
               onChange={e => chooseProject(e.target.value)}>
@@ -436,16 +460,17 @@ function App() {
               {eligibleProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </label>}
-          {!editing && projectId && page !== 'Settings' && <label className="toggle remote-toggle"><input type="checkbox" aria-label="Allow remote UI control for selected project" checked={remoteEnabled} onChange={e => {
+          {!editing && projectId && page !== 'Settings' && <label className="toggle remote-toggle"><input type="checkbox" disabled={busy} aria-label="Allow remote UI control for selected project" checked={remoteEnabled} onChange={e => {
             const enabled = e.target.checked;
             void perform(async () => {await adm('ui_control_enable', {project: projectId, enabled}); setRemoteEnabled(enabled);}, enabled ? 'Remote UI enabled for this project.' : 'Remote UI disabled.');
           }}/> Remote UI</label>}
-          {!editing && ['Dashboard', 'Projects'].includes(page) && <button className="primary" onClick={() => {
-            go('Projects'); setEditing('new');
-          }}><NavIcon label="Plus" size={17}/> Add project</button>}
+          {!editing && ['Dashboard', 'Projects'].includes(page) && <button className="primary" disabled={busy}
+            data-adm-target={page === 'Projects' ? 'project-enroll' : undefined} onClick={() => {
+              go('Projects'); setProjectTab('Overview'); setEditing('new');
+            }}><NavIcon label="Plus" size={17}/> Enroll project</button>}
         </div>
       </header>
-      {error && <div className="error banner" role="alert">{error}<button onClick={() => setError('')}>Dismiss</button></div>}
+      {error && <div className="error banner" role="alert" data-adm-private>{error}<button onClick={() => setError('')}>Dismiss</button></div>}
       {notice && <div className="notice banner" role="status">{notice}</div>}
       {busy && <div className="progress" role="status" aria-label="Working"/>}
       {!snapshot && !error && <section className="panel"><div className="empty" role="status"><span className="loading-ring"/>Loading local workspace…</div></section>}
@@ -465,7 +490,7 @@ function App() {
         </div>
         {!projects.length && <section className="panel">
           <div className="setup">
-            <div><h2>Set up your first project</h2><p>{setupChecked ? 'Add a trusted repository and define its validation pipeline.' : 'Check your local tools before adding a project.'}</p></div>
+            <div><h2>Set up your first project</h2><p>{setupChecked ? 'Choose a source and configure its build pipeline.' : 'Check your local tools before adding a project.'}</p></div>
             <div className="actions">
               {!setupChecked && <button disabled={busy} onClick={() => void perform(async () => {
                 setDiagnostics(await adm<Record<string, string | null>>('diagnostics'));
@@ -496,11 +521,21 @@ function App() {
       {page === 'Projects' && (editing
         ? <ProjectEditor key={editing === 'new' ? 'new' : editing.id} initial={editing === 'new' ? undefined : editing} busy={busy}
             cancel={() => setEditing(undefined)} save={async data => {
-              setBusy(true);
+              if (inFlight.current) return;
+              inFlight.current = true;
+              setBusy(true); setNotice(''); setError('');
+              const isEnrollment = editing === 'new';
               try {
-                const result = await adm<Project>('save', {project: data});
-                await refresh(); setProjectId(result.id); setEditing(undefined); setNotice('Project saved.');
-              } finally {setBusy(false);}
+                const result = await adm<Project>(isEnrollment ? 'enroll_project' : 'save', {project: data, confirmed: isEnrollment});
+                ++refreshVersion.current;
+                setSnapshot(previous => previous && {...previous, projects: previous.projects.some(item => item.id === result.id)
+                  ? previous.projects.map(item => item.id === result.id ? {...item, ...result} : item)
+                  : [...previous.projects, result]});
+                if (!isEnrollment || !remoteEnabled) setProjectId(result.id);
+                setProjectTab('Overview'); setEditing(undefined); setEnrolled(isEnrollment);
+                setNotice(isEnrollment ? 'Project enrolled.' : 'Project settings saved.');
+                try {await refresh();} catch (err) {setError('Project saved. List refresh failed. ' + explain(err));}
+              } finally {inFlight.current = false; setBusy(false);}
             }}/>
         : <>
           {selected && <div className="actions project-tabs" role="tablist" aria-label="Project sections">
@@ -511,20 +546,25 @@ function App() {
             restore={revision => setConfirm({text: `Restore the previous public values for ${selected.name}?`, label: 'Restore',
               run: () => adm('update_project_environment', {project: selected.id, expected_revision: revision, restore: true, approved: true})})}/>}
           {projectTab === 'Access' && selected && <DevelopmentAccess key={selected.id} project={selected}/>}
-          {(!selected || projectTab === 'Overview') && <div className="project-list">
+          {(!selected || projectTab === 'Overview') && <div className="project-list" data-adm-project-state={enrolled ? 'enrolled' : 'projects'}>
           {projects.filter(p => !projectId || p.id === projectId).map(p => <article key={p.id} className="panel project-card">
             <div className="section-heading">
               <span className="icon-tile"><NavIcon label="Projects" size={21}/></span>
-              <div className="actions"><Status state={p.auto ? 'watching' : 'manual'}/><button className="quiet" onClick={() => setEditing(p)}>
+              <div className="actions"><Status state={p.auto || p.source_refresh === 'automatic' ? 'watching' : 'manual'}/>
+              <button className="quiet" disabled={busy} onClick={() => {setEnrolled(false); setEditing(p);}}>
                 <NavIcon label="Edit" size={15}/> Edit</button></div>
             </div>
-            <h2>{p.name}</h2><small>{p.repo}</small>
-            <div className="project-meta"><span><NavIcon label="Branch" size={15}/> {p.branch}</span><span>{p.adapter}</span>
-              <code>{id(p.remote_sha)}</code></div>
-            {p.poll_error && <p className="error">{p.poll_error}</p>}
-            <div className="project-card-actions">{buildButtons(p)}</div>
+            <h2 data-adm-private>{p.name}</h2><small data-adm-private>{p.repo}</small>
+            <div className="project-meta"><span>{sourceTypes[sourceType(p)]}</span>
+              {p.branch && <span data-adm-private><NavIcon label="Branch" size={15}/> {p.branch}</span>}<span>{p.adapter}</span>
+              {!managedSource(p) && <code data-adm-private>{id(p.remote_sha)}</code>}</div>
+            {p.poll_error && <p className="error" role="alert" data-adm-private>{p.poll_error}</p>}
+            <div className="project-card-actions">{managedSource(p) ? <ProjectSource project={p} busy={busy}
+              refreshJob={allJobs.find(job => job.project === p.id && job.kind === 'fetch')}
+              refresh={() => work(p, 'fetch')} saved={refresh} actions={(sha, approved) => buildButtons(p, sha, approved)}/>
+              : buildButtons(p)}</div>
           </article>)}
-          {snapshot && !projects.length && <section className="panel"><Empty>Add a repository to configure its pipeline.</Empty></section>}
+          {snapshot && !projects.length && <section className="panel"><Empty>Enroll a source to configure its build pipeline.</Empty></section>}
         </div>}</>)}
 
       {snapshot && page === 'Build Queue' && <section className="panel">
@@ -565,7 +605,13 @@ function App() {
               }}>{artifactInfo?.id === item.id ? 'Hide details' : 'Inspect'}</button>
               {project && item.kind !== 'artifact-export' && <button disabled={busy} onClick={() =>
                 work(project, 'export_artifacts', {ids: [item.id]})}>Export ZIP</button>}
-              <button onClick={() => void perform(() => adm('reveal', {id: item.id}))}>Show in Finder</button>
+              {project && item.kind === 'ios-app' && meta.device && meta.device === project.env.IOS_DEVICE_UDID &&
+                <button disabled={busy} onClick={() => setConfirm({
+                  text: 'Install the verified iOS app on the assigned iPhone ending in ' + meta.device.slice(-6) + '?',
+                  label: 'Install on iPhone', run: () => jobAction(project, 'ios_install',
+                    {artifact: item.id, device: meta.device, approved: true}),
+                })}>Install on iPhone</button>}
+              <button disabled={busy} onClick={() => void perform(() => adm('reveal', {id: item.id}))}>Show in Finder</button>
               {project?.distribution === 'github-release' && ['apk', 'aab', 'file'].includes(item.kind) &&
                 <button disabled={!tag || busy} onClick={() => setConfirm({
                   text: `Upload this artifact to the existing draft ${tag} in ${project.repo}?`,

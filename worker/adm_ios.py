@@ -74,7 +74,7 @@ def verify_app(runner, app, cfg):
             "version": info.get("CFBundleShortVersionString"), "build": info.get("CFBundleVersion")}
 
 
-def build(runner, checkout, cwd, project, work, git, clean_source):
+def preflight(runner, cwd, project):
     cfg = configuration(project)
     if sys.platform != "darwin":
         raise Blocked("ios_host", "Local iOS compilation requires macOS.")
@@ -86,6 +86,15 @@ def build(runner, checkout, cwd, project, work, git, clean_source):
                              "Check local development signing", quiet=True)
     if '"Apple Development:' not in identities:
         raise Blocked("ios_signing", "No valid Apple Development identity in the worker Keychain.")
+    native = cwd if project["adapter"] == "ios" else cwd / "ios"
+    if ((native / "Podfile").is_file() or project["adapter"] == "expo" and not native.exists()) and not shutil.which(
+            "pod", path=runner.env.get("PATH")):
+        raise Blocked("ios_pods", "Install CocoaPods locally.")
+    return cfg
+
+
+def build(runner, checkout, cwd, project, work, git, clean_source):
+    cfg = preflight(runner, cwd, project)
     native = cwd if project["adapter"] == "ios" else cwd / "ios"
     if native.resolve() != native:
         raise ValueError("Native path cannot use symlinks")

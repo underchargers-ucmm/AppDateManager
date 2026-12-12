@@ -1,6 +1,5 @@
 """Retain compiler outputs before verification and recover them without recompiling."""
 import contextlib
-import hashlib
 import os
 import json
 import pathlib
@@ -69,7 +68,8 @@ def retained(db, job):
 
 
 def checkout(project):
-    return ROOT / "workspaces" / project["id"] / hashlib.sha256(project["repo"].encode()).hexdigest()[:20]
+    from adm_sources import checkout as source_checkout
+    return source_checkout(ROOT, project)
 
 
 def candidates(db, project, job):

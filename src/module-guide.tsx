@@ -3,7 +3,7 @@ import {NavIcon, type IconName} from './nav-icon';
 
 export const guides = {
   Dashboard: ['See what’s running and what finished.', 'Open Build Queue to manage jobs, or open Logs on a recent run to see its output.'],
-  Projects: ['Set up repositories and run their pipelines.', 'Choose a project to check its environment or access. Use its card to fetch, validate, build, or edit the configuration.'],
+  Projects: ['Enroll sources and run local project pipelines.', 'Choose a project to check its environment or access. Use its card to fetch, validate, build, or edit the configuration.'],
   'Development Files': ['Edit approved files in a separate checkout.', 'Prepare the checkout, open an approved path, then use Regression Guard to check protected features before accepting a change.'],
   Terminal: ['Run commands in a project shell or use saved recipes.', 'Prepare the project checkout first. Interactive shells need Full Development Access. Recipes run the commands approved in project settings.'],
   'Build Queue': ['Manage queued and running work.', 'Pause the queue to hold new work while the active job finishes. Open Logs to follow a run or cancel a job before publication.'],
@@ -15,7 +15,7 @@ export const guides = {
   'Device Lab': ['Set up test devices and run Android scenarios.', 'Verify Android signing, then choose Emulators or Physical devices. App actions require a verified APK.'],
   Environment: ['Check tools and project inputs before a run.', 'Start with Diagnostics. Use the other sections to verify project variables, choose Node, manage the Android SDK, or run browser tests.'],
   Settings: ['Manage the local worker, ADM updates, and integrations.', 'Choose the relevant section to change startup behavior, review MCP access, sync optional metadata, or import a project template.'],
-  'Project configuration': ['Set the repository, branch, and build adapter.', 'Use Pipeline to enter commands and output paths. Android and Expo settings appear for compatible adapters.'],
+  'Project configuration': ['Choose a source, build adapter, and target platforms.', 'Use Pipeline to enter commands and output paths. Android and Expo settings appear for compatible adapters.'],
   'Project pipeline': ['Set the commands ADM uses to validate and build the project.', 'Put one argument on each line, starting with the executable. Use repository-relative paths for build outputs.'],
   'Android configuration': ['Pin the Android package and release signing identity.', 'Enter both certificate fingerprints and the existing keystore alias. Save signing passwords in Key Manager.'],
   'Expo configuration': ['Set the approved Expo project, update channel, and rollout.', 'Use the same environment and build profile as the installed release. Check compatibility in OTA Updates before publishing.'],

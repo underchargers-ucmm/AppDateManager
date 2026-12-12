@@ -1,5 +1,7 @@
 # AppDateManager
 
+ADM can enroll and build from Remote Git, Local Git, Git Bundle, Local Folder, and ZIP Archive sources. See [Independent sources](docs/SOURCE_MANAGEMENT.md) and the [0.5.6 release notes](docs/RELEASE_0_5_6.md).
+
 ADM runs local build, validation, and release pipelines for multiple projects. A Tauri v2 desktop app and an optional stdio MCP server use one Python worker and one SQLite database on the Mac. Android compilation uses Gradle on the Mac. Expo Update can upload a compatible bundle through the existing Expo project within its plan allowance.
 
 ## Install on macOS
@@ -32,8 +34,8 @@ A paid Apple Developer account is unnecessary for this local build. The app is n
 ## First run
 
 1. Open **Environment** and run diagnostics. For Android, install Android Studio, the project-required JDK and SDK platform/build-tools, platform-tools, and Android SDK command-line tools. Add Android Emulator and an AVD for Maestro. Install Maestro separately and ensure it is on the worker's PATH.
-2. Use **Add project** or import a disabled example from **Settings**. Select the adapter, branch, application folder, and pipeline. Commands use one argument per line and run in the application folder. Artifact paths are relative to the repository root.
-3. Set up **Key Manager** and Android signing pins before building a signed release. Configure at least one required test command. Fetch the branch and run tests/build from **Projects**. Use **Build Queue**, **Live Logs**, **Build History**, and **Artifacts** to check the result.
+2. Use **Enroll project** or import a disabled example from **Settings**. Select the source, adapter, application folder, and pipeline. Commands use one argument per line and run in the application folder. Artifact paths are relative to the enrolled source root.
+3. Set up **Key Manager** and Android signing pins before building a signed release. Configure at least one required test command. Select a source revision and run tests/build from **Projects**. Use **Build Queue**, **Live Logs**, **Build History**, and **Artifacts** to check the result.
 4. Enable watch mode after a manual build passes. Use **Settings → Worker → Start worker at login** for launchd. The worker continues after the window closes. The menu bar can reopen the window or pause and resume the queue.
 
 Use only trusted repositories and build/test commands. ADM executes them locally with your account's permissions and puts each checkout in its own working directory. The original checkout is kept intact. Keep keystores and private project inputs outside Git. See [release setup](docs/RELEASE.md) for Android, Expo OTA, and TSKR.

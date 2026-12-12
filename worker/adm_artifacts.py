@@ -7,6 +7,8 @@ import zipfile
 from adm_store import ROOT, database, digest_file, encode, integer, project_row, setting
 
 IDENTITY = ("package", "version_code", "version_name", "sha1", "sha256")
+PROVENANCE = ("project_id", "source_type", "source_revision", "build_configuration",
+              "application_version", "signing_status", "checksum_sha256", "build_timestamp")
 
 
 def select(db, project, number):
@@ -44,6 +46,7 @@ def describe(row):
     return {"id": row["id"], "job": row["job"], "kind": row["kind"], "name": path.name,
             "bytes": path.stat().st_size, "sha": row["sha"], "sha256": row["sha256"],
             "android": {key: metadata.get(key) for key in IDENTITY} if row["kind"] in ("apk", "aab") else None,
+            **({"provenance": {key: metadata.get(key) for key in PROVENANCE}} if "source_type" in metadata else {}),
             **({"ios": {key: metadata.get(key) for key in ("bundle_identifier", "team", "version", "build")}} if row["kind"] == "ios-app" else {})}
 
 

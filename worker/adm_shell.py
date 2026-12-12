@@ -120,6 +120,10 @@ class Session:
         self.pending = ""
         self.secret_tail = ""
         self.root = root = files.verified_workspace(self.project)[0]
+        import adm_sources as sources
+        if sources.managed(project):
+            with database() as db:
+                sources.pinned(db, project, files.source(db, self.project).get("sha"), execute=True)
         cwd = contained(root, data.get("cwd") or project["directory"])
         if not cwd.is_dir():
             raise ValueError("Select a directory inside the development checkout")

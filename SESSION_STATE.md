@@ -1,5 +1,15 @@
 # Repository Session State
 
+## v0.5.6 independent sources — 2026-12-12
+
+- Starting from main at 2e6ed867632e3831f2494b967fe0505adc4b996c. Live MCP reported installed/bundled 0.5.5, protocol 6, and the original four project enrollments.
+- ADM-managed Git revisions now feed the existing build pipeline for local Git, bundle, folder, and ZIP sources. An isolated Linux run enrolled each source, approved its exact revision, ran the real queue, and generated a verified fixture artifact for each. No external project sources were used.
+- Chromium exercised form variants, consent/cancellation, error persistence, processing and single submission, saved state after reload, and desktop mailbox navigation, hierarchy, and redaction. It uses the production frontend and real worker CLI with a simulated native capture.
+- Remote Git keeps existing project configurations, provider credentials, and polling. Enrollment de-duplicates repeated requests while named project configurations can share a source.
+- A disposable Node fixture with no Git repository passed offline npm ci, preflight, tests, build, and artifact inspection. The pinned folder revision was c194955a5b0af4e604cfb7362c8976ffa138f5c5 and dist/app.txt had SHA-256 ca2d3ff6d5883dbc00de96c748a1ccc8f417a3a2425faf1c9c2196c3f1ccc660.
+- Linux regression passed 213 tests and 61 subtests with one macOS-only sandbox test skipped. The final artifact-inspection adjustment passed the 27-test focused source, workspace, and bridge suite. TypeScript and Vite passed.
+- Locked Cargo metadata reports 0.5.6. Linux cargo check stopped at missing GLib development metadata. ARM64 compilation, the signed installer, installed bridge acceptance, and mobile device acceptance require the release Mac. No updater has been published.
+
 ## v0.5.5 action-feedback hardening — 2026-12-12
 
 - Owner approved ADM-first remediation. Based on main `12167de`. Consolidate all 39 remaining browser-native confirmation calls across 16 modules into a shared local modal. Default focus Cancel; Escape cancels; trusted local click required to approve; no remote UI targets; remote interaction blocked while a modal is open. Existing Host File Manager exact-plan confirmation and backend permission checks preserved.
