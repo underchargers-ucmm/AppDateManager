@@ -16,3 +16,12 @@ For a full-access project, use `request_project_release` to submit the exact tar
 ## Android diagnostic permissions
 
 The FastMCP declarations in worker/mcp_server.py are the discovery source. The new run_device_diagnostic and get_diagnostic_timeline tools use the existing run_device_lab grant and local project enablement. No new operation is auto-granted. Review that grant before reconnecting, since it now includes persistent display overrides and bounded device HTTPS GETs. The typed wrapper uses the existing scenario validator, queue and approval rules. get_device_lab exposes catalog metadata within the existing project scope. Results still require evidence authorization. Never accept endpoint URLs, curl options, arbitrary log filters or shell commands from MCP. The Mac operator chooses a non-sensitive backend health endpoint locally.
+
+### Streaming and device probes
+
+FastMCP generates tool discovery and input schemas from worker/mcp_server.py. Reconnect the existing configured client after the Owner updates the local bundle. No new tunnel, automatically granted operations or changes to signing are needed.
+
+- run_device_diagnostic, get_diagnostic_timeline, get_diagnostic_history and compare_device_network require run_device_lab and existing local authorization. Review the scope before use. Probes can send a fixed 1 MB zero payload to Cloudflare and ten ICMP echo requests to 1.1.1.1.
+- start_iphone_monitor and read_iphone_monitor require run_assigned_device. Starting also requires explicit approval, exact configured UDID and the recorded project iOS artifact. ios_runtime is non-replayable.
+- stop_runtime_monitor requires explicit approval, the corresponding device operation and cancel_build. Only the target project, role and monitor job are accepted.
+- Automatic Android screenshots are disabled by default. Only enroll a synthetic APK with no sensitive content. No OCR or visual secret redaction is provided. Never enroll personal accounts or production data. Revoking consent prevents future captures and does not remove existing evidence.

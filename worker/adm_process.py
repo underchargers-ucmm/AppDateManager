@@ -125,7 +125,7 @@ class Runner:
             raise Failed("Job timed out")
 
     def run(self, cwd, argv, label, *, env=None, capture=False, capture_stderr=False, quiet=False, limit=8_388_608,
-            input_data=None):
+            input_data=None, on_output=None, on_tick=None):
         self.check()
         self.log(label)
         read, write = os.pipe()
@@ -155,6 +155,8 @@ class Runner:
                 while selector.get_map() or process.poll() is None:
                     if time.monotonic() - last_check >= 0.2:
                         self.check()
+                        if on_tick:
+                            on_tick()
                         last_check = time.monotonic()
                     events = selector.select(0.15) if selector.get_map() else []
                     if not selector.get_map():
@@ -167,6 +169,8 @@ class Runner:
                                 self.log(lines[stream].decode(errors="replace"))
                             selector.unregister(key.fileobj)
                             continue
+                        if on_output and stream == "out":
+                            on_output(chunk)
                         if capture and (stream == "out" or capture_stderr):
                             output.extend(chunk)
                             if len(output) > limit:

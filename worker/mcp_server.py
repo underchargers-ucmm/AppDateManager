@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """ADM's local stdio MCP bridge. Writes require a granted tool and project ID."""
 from typing import Literal
+import json
 import argparse
 import asyncio
 import base64
@@ -672,7 +673,13 @@ def get_device_lab_result(project: str, job: int) -> dict:
 def run_device_diagnostic(project: str, role: Literal["client","tasker"],
                           action: Literal["display_state","display_reset","display_profile","display_custom",
                                           "font_scale","network_state","network","network_custom","offline",
-                                          "runtime_watch","speed_test","backend_test"],
+                                          "runtime_watch","runtime_start","speed_test","backend_test",
+                                          "upload_test","ping_test","display_layout","display_insets",
+                                          "jitter","intermittent","gsm_signal"],
+                          orientation: Literal["portrait","landscape","reverse_portrait","reverse_landscape","auto"] | None = None,
+                          cutout: Literal["keep","none","corner","double","tall","waterfall","hole","punch","wide","narrow"] | None = None,
+                          latency:int|None=None, variation:int|None=None, asu:int|None=None,
+                          cycles:int|None=None, offline_seconds:int|None=None, online_seconds:int|None=None,
                           artifact: int | None = None, profile: str | None = None,
                           width: int | None = None, height: int | None = None, dpi: int | None = None,
                           percent: int | None = None, seconds: int | None = None,
@@ -680,12 +687,16 @@ def run_device_diagnostic(project: str, role: Literal["client","tasker"],
                           minimum: int | None = None, maximum: int | None = None,
                           approved: bool = False) -> dict:
     """Queue one authorized AVD diagnostic. Get profiles from get_device_lab. Display changes persist until
-    display_reset. network/network_custom/offline require seconds (1–30), restore automatically.
+    display_reset. network/network_custom/offline/jitter/gsm_signal require seconds (1–30), restore automatically.
     Use kbps and ms. runtime_watch samples for 1–60s. Tests, shaping and monitoring need the installed APK
-    artifact. Read receipts via get_device_lab_result. speed_test downloads 1 MB from Cloudflare."""
+    artifact. runtime_start continuously monitors until stopped or the project timeout. Read receipts
+    via get_diagnostic_timeline. display_layout sets orientation and an available Android overlay.
+    jitter uses latency ± variation ms. gsm_signal requires reversible GSM. upload_test sends 1 MB zeros.
+    ping_test sends 10 ICMP probes to 1.1.1.1. No arbitrary URLs or packet loss injection.
+    speed_test downloads 1 MB from Cloudflare."""
     values = {k:v for k,v in locals().items() if k not in ("project","artifact","approved") and v is not None}
     steps = [values]
-    if action in ("network","network_custom","offline"):
+    if action in ("network","network_custom","offline","jitter","gsm_signal"):
         steps.append(dict(role=role, action="wait", seconds=values.pop("seconds",None)))
         steps.append(dict(role=role, action="online"))
     job = run_device_lab(project,steps,artifact,approved)
@@ -703,7 +714,7 @@ def get_diagnostic_timeline(project: str, role: Literal["client","tasker"], job:
     for row in report.get("steps",[]):
         if row["role"] != role or row["action"] not in {*FIELDS,"network","offline","online","rotate","crashes","screenshot"}:
             continue
-        if row["action"] == "runtime_watch" and "result" in row:
+        if row["action"] in ("runtime_watch","runtime_start") and "result" in row:
             data = row["result"]
             for key in ("events","lifecycle"):
                 data[key] = [e for e in data.get(key,[]) if category.lower() in e["category"].lower()
@@ -711,6 +722,67 @@ def get_diagnostic_timeline(project: str, role: Literal["client","tasker"], job:
         rows.append(row)
     return dict(job=job,role=role,state=result["job"]["state"],steps=rows,
                 cleanup=[x for x in report.get("cleanup",[]) if x["role"]==role])
+
+
+@mcp.tool()
+def compare_device_network(project:str, role:Literal["client","tasker"], artifact:int,
+                           profile:Literal["edge","3g","lte","5g","wifi","slow","unstable","offline"],
+                           probe:Literal["speed_test","upload_test","ping_test","backend_test"],
+                           approved:bool=False) -> dict:
+    """Measure before shaping, during shaping and after verified recovery on the assigned AVD."""
+    shape = {"action":"offline"} if profile=="offline" else {"action":"network","profile":profile}
+    steps = [dict(role=role,**s) for s in ({"action":probe},shape,{"action":probe},{"action":"online"},{"action":probe})]
+    return {"job":run_device_lab(project,steps,artifact,approved),"role":role,"probe":probe,"profile":profile}
+
+
+@mcp.tool()
+def get_diagnostic_history(project:str,role:Literal["client","tasker"],limit:int=10) -> dict:
+    """Recent retained device measurement receipts, scoped by project and role."""
+    grant("run_device_lab",project)
+    from adm_device_lab import history
+    return history(project,role,limit)
+
+
+@mcp.tool()
+def start_iphone_monitor(project:str, device:str, artifact:int, approved:bool=False) -> dict:
+    """Stream the signed executable's syslog on the explicitly assigned iPhone. Requires libimobiledevice."""
+    grant("run_assigned_device",project)
+    return {"job":call("queue",dict(kind="ios_runtime",project=project,device=device,
+                                   artifact=artifact,approved=approved))}
+
+
+@mcp.tool()
+def read_iphone_monitor(project:str, device:str, job:int) -> dict:
+    """Get latest bounded iPhone error records for the exact assignment."""
+    grant("run_assigned_device",project)
+    from adm_ios import configuration
+    with database() as db:
+        cfg=configuration(project_row(db,project))
+        row=db.execute("SELECT state,request FROM jobs WHERE project=? AND id=? AND kind='ios_runtime'",(project,job)).fetchone()
+        if not row or cfg["device"]!=device or json.loads(row["request"])["device"]!=device:
+            raise ValueError("Wrong iPhone assignment or job")
+        data=setting(db,f"runtime:{project}:iphone",{})
+        if data.get("job")!=job or data.get("package")!=cfg["bundle"]:
+            data=None
+        return dict(job=job,state=row["state"],snapshot=data)
+
+
+@mcp.tool()
+def stop_runtime_monitor(project:str,role:Literal["client","tasker","iphone"],job:int,approved:bool=False) -> dict:
+    """Stop a monitoring job via existing cancellation. Retain sanitized evidence."""
+    grant("run_assigned_device" if role=="iphone" else "run_device_lab",project)
+    with database() as db:
+        row=db.execute("SELECT kind,request FROM jobs WHERE id=? AND project=?",(job,project)).fetchone()
+        if not row or not approved:
+            raise ValueError("Approve an assigned monitoring job")
+        request=json.loads(row["request"])
+        if role=="iphone":
+            from adm_ios import configuration
+            if row["kind"]!="ios_runtime" or request["device"]!=configuration(project_row(db,project))["device"]:
+                raise ValueError("Wrong iPhone monitor")
+        elif row["kind"]!="device_lab" or {"action":"runtime_start","role":role} not in request["steps"]:
+            raise ValueError("Wrong Android monitor")
+    return dict(job=job,cancelled=cancel_build(job))
 
 
 @mcp.tool()

@@ -159,7 +159,7 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
 
 const defaultPlan: Step[] = [{role:'client',action:'launch'},{role:'tasker',action:'launch'},{role:'client',action:'screenshot'},{role:'tasker',action:'screenshot'}];
 const terminal = new Set(['success','failed','cancelled','skipped','uncertain']);
-const noApk = new Set(['display_state','display_reset','display_custom','display_profile','font_scale','network_state','boot','stop','restart','wait','online','gallery_list','gallery_add','gallery_remove','rotate','gps_seed_clear']);
+const noApk = new Set(['display_layout','display_insets','display_state','display_reset','display_custom','display_profile','font_scale','network_state','boot','stop','restart','wait','online','gallery_list','gallery_add','gallery_remove','rotate','gps_seed_clear']);
 
 function AutomationPanel({project, inventory, refresh, dirty}: {project: Project; inventory: Inventory; refresh: () => Promise<void>; dirty:boolean}) {
   const [artifact, setArtifact] = useState<number | ''>('');
@@ -242,7 +242,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
     <div className="actions">
       {['boot','stop','restart','install','launch','relaunch','assert_app_foreground','back','screenshot','hierarchy','crashes','maestro'].map(action=><button key={action} disabled={disabled||(['boot','stop','restart'].includes(action)&&!inventory.pair?.[role].avd)} onClick={()=>one(action)}>{action === 'assert_app_foreground' ? 'Check foreground app' : action === 'maestro' ? 'Run Maestro' : action[0].toUpperCase() + action.slice(1)}</button>)}
     </div></div>
-    {inventory.pair?.[role].avd && inventory.profiles && <Diagnostics key={project.id+role} role={role} inventory={inventory} disabled={disabled} apk={!!artifact} submit={submit}/>}
+    {inventory.pair?.[role].avd && inventory.profiles && <Diagnostics key={project.id+role} project={project.id} role={role} inventory={inventory} disabled={disabled} apk={!!artifact} submit={submit}/>}
     <details className="control-section"><summary>Network, rotation, and test media</summary>
     <div className="actions">
       <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>void submit([{role,action:'offline'},{role,action:'wait',seconds:5},{role,action:'online'}])}>5s offline test</button>
@@ -438,12 +438,17 @@ function GpsPresets({role,inventory,disabled,hasApk,submit}: {role:Role;inventor
   </div>;
 }
 
-function Diagnostics({role,inventory,disabled,apk,submit}: {
+function Diagnostics({project,role,inventory,disabled,apk,submit}: {
+  project:string;
   role:Role; inventory:Inventory; disabled:boolean; apk:boolean; submit:(steps:Step[])=>Promise<void>
 }) {
   const [profile,setProfile] = useState('redmi-note-13');
+  const [orientation,setOrientation] = useState('portrait');
+  const [cutout,setCutout] = useState('keep');
+  const [probe,setProbe] = useState('speed_test');
+  const [history,setHistory] = useState('');
   const [network,setNetwork] = useState('slow');
-  const [values,setValues] = useState({width:1080,height:2400,dpi:440,percent:115,up:256,down:1024,minimum:50,maximum:200,seconds:10});
+  const [values,setValues] = useState({width:1080,height:2400,dpi:440,percent:115,up:256,down:1024,minimum:50,maximum:200,seconds:10,latency:150,variation:50,asu:10,cycles:2,offline_seconds:3,online_seconds:5});
   const {width,height,dpi,percent,up,down,minimum,maximum,seconds} = values;
   const field = (key:keyof typeof values,label:string) => <label>{label}
     <input type="number" style={{width:'7em'}} value={values[key]} onChange={e=>setValues({...values,[key]:Number(e.target.value)})}/>
@@ -452,6 +457,9 @@ function Diagnostics({role,inventory,disabled,apk,submit}: {
   const run = (...steps:Step[]) => void submit(steps);
   const spec = inventory.profiles[profile];
   const shape = network==='custom' ? step('network_custom',{up,down,minimum,maximum})
+    : network==='jitter' ? step('jitter',{latency:values.latency,variation:values.variation})
+    : network==='gsm_signal' ? step('gsm_signal',{asu:values.asu})
+    : network==='intermittent' ? step('intermittent',{cycles:values.cycles,offline_seconds:values.offline_seconds,online_seconds:values.online_seconds})
     : network==='offline' ? step('offline') : step('network',{profile:network});
   const selected = profile==='custom' ? step('display_custom',{width,height,dpi}) : step('display_profile',{profile});
   return <details className="control-section">
@@ -469,36 +477,52 @@ function Diagnostics({role,inventory,disabled,apk,submit}: {
       </div>
       <div className="actions">
         {field('percent','Font %')}<button onClick={()=>run(step('font_scale',{percent}))}>Set font</button>
-        <button onClick={()=>run(step('rotate',{orientation:'portrait'}))}>Portrait</button>
-        <button onClick={()=>run(step('rotate',{orientation:'landscape'}))}>Landscape</button>
+        <label>Rotation<select value={orientation} onChange={e=>setOrientation(e.target.value)}>
+          {['portrait','landscape','reverse_portrait','reverse_landscape','auto'].map(o=><option key={o}>{o}</option>)}
+        </select></label>
+        <label>Android cutout<select value={cutout} onChange={e=>setCutout(e.target.value)}>
+          {['keep','none','corner','double','tall','waterfall','hole','punch','wide','narrow'].map(c=><option key={c}>{c}</option>)}
+        </select></label>
+        <button onClick={()=>run(step('display_insets'))}>Read overlays and insets</button>
+        <button onClick={()=>run(step('display_layout',{orientation,cutout}))}>Apply layout</button>
         <button disabled={!apk} onClick={()=>run(step('screenshot'),selected,step('wait',{seconds:2}),step('screenshot'))}>Capture before and after</button>
       </div>
       <div className="actions">
         <label>Simulated network<select value={network} onChange={e=>setNetwork(e.target.value)}>
-          {[...Object.keys(inventory.networks),'offline','custom'].map(n=><option key={n}>{n}</option>)}
+          {[...Object.keys(inventory.networks),'offline','custom','jitter','intermittent','gsm_signal'].map(n=><option key={n}>{n}</option>)}
         </select></label>
         {network==='custom' && <>{field('up','Up kbps')}{field('down','Down kbps')}{field('minimum','Min ms')}{field('maximum','Max ms')}</>}
-        {field('seconds','Seconds (1–30)')}
+        {network==='jitter' && <>{field('latency','Delay ms')}{field('variation','± ms')}</>}
+        {network==='gsm_signal' && field('asu','GSM ASU (0–31)')}
+        {network==='intermittent' ? <>{field('cycles','Cycles')}{field('offline_seconds','Offline s')}{field('online_seconds','Online s')}</> : field('seconds','Seconds (1–30)')}
         <button onClick={()=>run(step('network_state'))}>Read network</button>
-        <button disabled={!apk} onClick={()=>run(shape,step('wait',{seconds}),step('online'))}>Apply temporarily</button>
+        <button disabled={!apk} onClick={()=>network==='intermittent'?run(shape):run(shape,step('wait',{seconds}),step('online'))}>Apply temporarily</button>
       </div>
       <div className="actions">
-        <button disabled={!apk} onClick={()=>run(step('runtime_watch',{seconds}),step('crashes'))}>Sample errors and check crashes</button>
-        <button disabled={!apk} onClick={()=>run(step('speed_test'))}>Cloudflare download · 1 MB</button>
-        <button disabled={!apk} onClick={()=>run(step('backend_test'))}>Check backend</button>
-        <button disabled={!apk} onClick={()=>run(step('backend_test'),shape,step('backend_test'),step('online'),step('backend_test'))}>Compare before, during and after</button>
+        <button disabled={!apk} onClick={()=>run(step('runtime_start'))}>Monitor until cancelled</button>
+        <button disabled={!apk} onClick={()=>run(step('runtime_watch',{seconds}),step('crashes'))}>Sample and check crashes</button>
+        <label>Measurement<select value={probe} onChange={e=>setProbe(e.target.value)}>
+          <option value="speed_test">Cloudflare download · 1 MB</option>
+          <option value="upload_test">Cloudflare upload · 1 MB</option>
+          <option value="ping_test">Jitter and loss · 10 pings</option>
+          <option value="backend_test">Backend health</option>
+        </select></label>
+        <button disabled={!apk} onClick={()=>run(step(probe))}>Measure</button>
+        <button disabled={!apk||network==='intermittent'} onClick={()=>run(step(probe),shape,step(probe),step('online'),step(probe))}>Compare before, during and after</button>
+        <button onClick={async()=>{try{setHistory(JSON.stringify(await adm('diagnostic_history',{project,role}),null,2));}catch(e){setHistory(String(e));}}}>Recent results</button>
       </div>
-      <small>{apk?'Probes use Android curl. Results appear in run receipts.':'Select the installed APK for captures, shaping, logs and probes.'}</small>
+      <small>{apk?'Use Cancel run to stop monitoring. GSM needs an active, readable GSM radio. Packet loss measurement only.':'Select the installed APK for captures, shaping, logs and probes.'}</small>
+      {history&&<pre style={{maxHeight:240,overflow:'auto'}}>{history}</pre>}
     </fieldset>
   </details>
 }
 
-type RuntimeEvent = {timestamp:string; pid:number; category:string; severity:string; source:string};
+type RuntimeEvent = {timestamp:string; pid:number; category:string; severity:string; source:string;frames?:{line?:number;column?:number;native_index?:number}[]};
 function RuntimeEvents({result,role}:{result:Result;role:Role}) {
   const [query,setQuery] = useState('');
   const [level,setLevel] = useState('');
   const events = result.report?.steps.flatMap(step=>{
-    if(step.role!==role || step.action!=='runtime_watch' || !step.result) return [];
+    if(step.role!==role || !['runtime_watch','runtime_start'].includes(step.action) || !step.result) return [];
     const sampled = step.result as {events:RuntimeEvent[];lifecycle:RuntimeEvent[]};
     return [...sampled.events,...sampled.lifecycle].map(e=>({...e,step:step.number}));
   }) ?? [];
@@ -515,9 +539,9 @@ function RuntimeEvents({result,role}:{result:Result;role:Role}) {
     </div>
     <small>Android device time. Buffered events may predate the run or repeat across samples.</small>
     <div className="table-scroll" style={{maxHeight:240}}><table>
-      <thead><tr><th>Step</th><th>Device time</th><th>PID</th><th>Source</th><th>Severity</th><th>Category</th></tr></thead>
+      <thead><tr><th>Step</th><th>Device time</th><th>PID</th><th>Source</th><th>Severity</th><th>Category</th><th>Line / column</th></tr></thead>
       <tbody>{filtered.sort((a,b)=>a.timestamp.localeCompare(b.timestamp)).map((e,i)=>
-        <tr key={i}><td>{e.step}</td><td>{e.timestamp}</td><td>{e.pid}</td><td>{e.source}</td><td>{e.severity}</td><td>{e.category}</td></tr>)}</tbody>
+        <tr key={i}><td>{e.step}</td><td>{e.timestamp}</td><td>{e.pid}</td><td>{e.source}</td><td>{e.severity}</td><td>{e.category}</td><td>{e.frames?.map(f=>f.native_index===undefined?[f.line,f.column].join('/'):'#'+f.native_index).join(', ')}</td></tr>)}</tbody>
     </table></div>
   </details>;
 }

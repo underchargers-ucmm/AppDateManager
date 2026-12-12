@@ -38,7 +38,7 @@ from adm_store import (ACTIVE, APP_ID, ROOT, SHA, SCHEMA_VERSION, MigrationError
 HERE = pathlib.Path(__file__).resolve().parent
 LABEL = APP_ID + ".worker"
 STOP = False
-NON_REPLAYABLE = ("distribute", "rollout", "device_lab", "ios_install", "provision_emulators", "export_artifacts",
+NON_REPLAYABLE = ("distribute", "rollout", "device_lab", "ios_install", "ios_runtime", "provision_emulators", "export_artifacts",
                   "install_project_node", "install_android_sdk", "terminal", "browser_install", "browser_lab",
                   "web_lab_install", "web_lab")
 
@@ -529,6 +529,9 @@ def execute(job, runner, project, request):
             if sha != request["sha"]:
                 raise ValueError("Maestro source SHA differs from the approved APK")
         return lab.run_lab(runner, project, job, request, work, recorder(job), checkout)
+    if kind == "ios_runtime":
+        import adm_runtime
+        return adm_runtime.ios(runner,project,request,work)
     if kind == "ios_install":
         import adm_ios
         return adm_ios.install(runner, project, request, work)
@@ -1504,6 +1507,9 @@ def call(action, data):
         if action == "device_lab_physical":
             return lab.save_physical(project["id"], data["serials"], env)
         return lab.wireless(env, data["operation"], data["host"], data["port"], data.get("code"))
+    if action=="diagnostic_history":
+        import adm_device_lab as lab
+        return lab.history(data["project"],data["role"],10)
     if action in ("device_lab_inventory", "device_lab_save_pair", "device_lab_enable", "device_lab_result", "device_lab_screen", "device_lab_identity", "device_lab_signing"):
         import adm_device_lab as lab
         with database() as db:
@@ -1780,7 +1786,7 @@ def call(action, data):
             db.commit()
             ensure_worker()
             return number
-        if kind == "ios_install":
+        if kind in ("ios_install","ios_runtime"):
             import adm_ios
             number = queue_requested(db, project, kind, adm_ios.install_request(db, project, data))
             db.commit()

@@ -37,7 +37,16 @@ class McpStdioTests(unittest.IsolatedAsyncioTestCase):
             async with stdio_client(configuration) as (receive, send), ClientSession(receive, send) as session:
                 await session.initialize()
                 tools = {entry.name for entry in (await session.list_tools()).tools}
-                self.assertTrue({"run_device_diagnostic","get_diagnostic_timeline"} <= tools)
+                self.assertTrue({"run_device_diagnostic","get_diagnostic_timeline","get_diagnostic_history",
+                                 "compare_device_network","start_iphone_monitor","read_iphone_monitor",
+                                 "stop_runtime_monitor"} <= tools)
+                schemas = {entry.name:entry.inputSchema for entry in (await session.list_tools()).tools}
+                self.assertIn("runtime_start",schemas["run_device_diagnostic"]["properties"]["action"]["enum"])
+                for name,params in (("start_iphone_monitor",dict(device="other",artifact=1,approved=True)),
+                                    ("get_diagnostic_history",dict(role="client")),
+                                    ("run_device_diagnostic",dict(role="bad",action="runtime_start")),
+                                    ("compare_device_network",dict(role="client",artifact=1,probe="ping_test",profile="slow"))):
+                    self.assertTrue((await session.call_tool(name,dict(project=project,**params))).isError)
                 denied = await session.call_tool("run_device_diagnostic", {"project":project, "role":"client","action":"display_state","approved":True})
                 self.assertTrue(denied.isError)
                 self.assertTrue({"classify_project_ota", "open_project_shell", "get_project_keys",
@@ -62,3 +71,9 @@ class McpStdioTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.unpack(proposed)["state"], "pending")
                 with store.database() as db:
                     self.assertIsNone(db.execute("SELECT 1 FROM jobs").fetchone())
+                    store.put_setting(db,"device_lab_enabled:"+project,True)
+                history = self.unpack(await session.call_tool("get_diagnostic_history",{"project":project,"role":"client"}))
+                self.assertEqual(history,{"role":"client","runs":[]})
+                self.assertTrue((await session.call_tool("get_diagnostic_history",{"project":other,"role":"client"})).isError)
+                self.assertTrue((await session.call_tool("run_device_diagnostic",{
+                    "project":project,"role":"client","action":"gsm_signal","asu":99,"seconds":3})).isError)

@@ -1,5 +1,6 @@
 """Android preflight, dedicated device assignments and queued local test automation."""
 import adm_diagnostics as diag
+import adm_runtime
 import base64
 import binascii
 import hashlib
@@ -19,7 +20,7 @@ import xml.etree.ElementTree as ET
 from adm_android import tool, inspect, java_certificates, check_certs
 import adm_keys as keychain
 from adm_store import ROOT, database, project_row, setting, put_setting, digest_file, encode, contained, integer
-from adm_process import Failed
+from adm_process import Cancelled, Failed
 
 ROLES = ("client", "tasker")
 AVD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
@@ -261,7 +262,7 @@ EMULATOR_ONLY = {"boot", "stop", "restart", "gps", "gps_route", "gps_seed", "gps
 NETWORKS = diag.NETWORKS
 OPERATIONS.update(diag.FIELDS)
 EMULATOR_ONLY.update(diag.FIELDS)
-NO_ARTIFACT.update({"display_state","display_reset","display_custom","display_profile","font_scale","network_state"})
+NO_ARTIFACT.update({"display_layout","display_insets","display_state","display_reset","display_custom","display_profile","font_scale","network_state"})
 ROTATIONS = {"portrait": "0", "landscape": "1", "reverse_portrait": "2", "reverse_landscape": "3"}
 KEYS = {"back": "4", "home": "3", "enter": "66", "tab": "61"}
 FIXTURES = {"checkerboard", "color-bars"}
@@ -308,6 +309,8 @@ def validate_steps(steps, local_mirror=False):
         if set(step) != {"role", "action", *OPERATIONS[action]}:
             raise ValueError("Unexpected or missing fields in Device Lab step")
         diag.validate(step)
+        if action=="runtime_start" and step is not steps[-1]:
+            raise ValueError("Continuous monitoring must be the last step. Stop it to restore networking")
         if action in {"find", "tap_view", "wait_view", "wait_absent"}:
             if not isinstance(step["selector"], str) or not 1 <= len(step["selector"]) <= 160 or any(ord(c) < 32 for c in step["selector"]):
                 raise ValueError("Use a short exact accessibility label, text or resource ID")
@@ -351,7 +354,7 @@ def validate_steps(steps, local_mirror=False):
         if action == "text" and (not isinstance(step["text"], str) or not SAFE_TEXT.fullmatch(step["text"])):
             raise ValueError("Use simple synthetic text; never enter passwords, tokens or shell syntax")
     if sum(s["seconds"] for s in steps if s["action"]=="runtime_watch") > 120 or sum(
-            s["action"] in ("speed_test","backend_test") for s in steps) > 6:
+            s["action"] in ("speed_test","upload_test","ping_test","backend_test") for s in steps) > 6:
         raise ValueError("Limit runs to 120 seconds of monitoring and six probes")
     return steps
 
@@ -423,8 +426,13 @@ def read_report(project, job):
         row = db.execute("SELECT id,sha,state,detail FROM jobs WHERE id=? AND project=? AND kind='device_lab'", (job, project)).fetchone()
         if row is None:
             raise ValueError("Device Lab job not found in this project")
+        active = [adm_runtime.live(db,project,job,role) for role in ROLES] if (
+            row["state"]=="running" and setting(db,"device_lab_enabled:"+project,False) is True) else []
         files = [dict(x) for x in db.execute("SELECT id,kind,path,sha256 FROM artifacts WHERE job=? AND project=? AND kind IN ('lab-report','lab-screen','lab-crash','lab-maestro','lab-logcat') ORDER BY id", (job, project))]
     result = {"job": dict(row), "report": None, "evidence": []}
+    if any(active):
+        result["report"] = dict(simulated=False,cleanup=[],steps=[
+            dict(number=1,action="runtime_start",role=data["role"],status="running",result=data) for data in active if data])
     for file in files:
         path = pathlib.Path(file["path"])
         if not path.is_file() or not path.resolve().is_relative_to(ROOT / "artifacts" / str(job)) or digest_file(path) != file["sha256"]:
@@ -634,7 +642,16 @@ def restore_network(project, role, row, env):
 
     if not avd_matches(row["avd"], raw(["emu", "avd", "name"])):
         raise ValueError("Network restoration requires the original AVD")
-    if "throttle" in saved:
+    if "gsm" in saved:
+        if raw(["emu","gsm","signal",*map(str,saved["gsm"])]) != "OK":
+            raise ValueError("Emulator rejected GSM recovery")
+        restored = False
+        for _ in range(5):
+            time.sleep(1)
+            if diag.gsm(raw(["shell","dumpsys","telephony.registry"])) == saved["gsm"]:
+                restored = True
+                break
+    elif "throttle" in saved:
         speed, delay = saved["throttle"]
         for field, value in (("speed", speed), ("delay", delay)):
             if raw(["emu", "network", field, value]) != "OK":
@@ -920,7 +937,7 @@ class LabRun:
                 raise ValueError("Emulator did not acknowledge network condition")
         self.report["simulated"] = True
         actual = self.network_state(base)
-        if custom and actual != custom:
+        if custom and ((custom[0]!="full" and actual[0]!=custom[0]) or actual[1]!=custom[1]):
             raise ValueError("Custom network readback mismatch")
         return {"profile": profile, "applied_kbps_ms": actual}
 
@@ -930,6 +947,8 @@ class LabRun:
     def configure_display(self, role, step, shell):
         current = diag.display(shell)
         action = step["action"]
+        if action == "display_insets":
+            return diag.layout(shell)
         if action == "display_state":
             return current
         key = "display:"+self.project["id"]+":"+role
@@ -941,7 +960,19 @@ class LabRun:
             if not saved:
                 if action == "display_reset":
                     return current
-                put_setting(db,key,{"row":row,"state":current})
+                saved = {"row":row,"state":current}
+                put_setting(db,key,saved)
+            if action=="display_layout" and "layout" not in saved:
+                saved["layout"] = diag.layout(shell)
+                put_setting(db,key,saved)
+        if action=="display_layout":
+            desired = diag.layout(shell)
+            desired["auto"] = "1" if step["orientation"]=="auto" else "0"
+            desired["angle"] = diag.ROTATION.get(step["orientation"],desired["angle"])
+            if step["cutout"]!="keep":
+                desired["cutout"] = step["cutout"]
+            self.report["simulated"] = True
+            return diag.apply_layout(shell,desired)
         target = current.copy()
         if action == "display_reset":
             target = saved["state"]
@@ -953,6 +984,8 @@ class LabRun:
         self.report["simulated"] = True
         try:
             actual = diag.apply_display(shell,current,target)
+            if action=="display_reset" and "layout" in saved:
+                actual["layout"] = diag.apply_layout(shell,saved["layout"])
         except (ValueError, Failed) as error:
             raise ValueError("Display change failed. Restore display on the original AVD") from error
         if action == "display_reset":
@@ -1049,10 +1082,15 @@ class LabRun:
             return self.text(base+["shell",*args],"Emulator diagnostics",limit=8192)
         if action.startswith("display_") or action=="font_scale":
             receipt = self.configure_display(role,step,shell)
+            if action in ("display_insets","display_layout"):
+                raw = self.text(base+["shell","dumpsys","window","displays"],"Read Android cutout insets",limit=2097152)
+                receipt["cutout_insets_px"] = diag.insets(raw)
             self.display_receipts[role] = receipt
             return receipt
         if action=="network_state":
-            return {"up_down_kbps_min_max_ms":self.network_state(base)}
+            return {"up_down_kbps_min_max_ms":self.network_state(base),
+                    "packet_loss_control":"unsupported on stock AVD",
+                    "jitter":"emulator delay range","signal":"GSM only with reversible RSSI and BER"}
         if action in {"stop", "restart"}:
             self.online(role)
             self.runner.run(self.work, base + ["emu", "kill"], "Stop assigned emulator", quiet=True)
@@ -1168,14 +1206,54 @@ class LabRun:
                 self.save_gps_seed(role, step, "b")
                 return {"simulated": True, "points": 1, "seed_saved": True, "slot": "b"}
             return {"simulated": True, "points": len(points)}
+        if action=="runtime_start":
+            return adm_runtime.android(self,role,base,number,self.report["steps"][-1])
+        if action=="gsm_signal":
+            def signal():
+                return diag.gsm(self.text(base+["shell","dumpsys","telephony.registry"],"Verify GSM signal"))
+            original = signal()
+            key = self.network_key(role)
+            with database() as db:
+                if setting(db,key,None) is not None:
+                    raise ValueError("Restore networking first")
+                put_setting(db,key,{"row":self.pair[role],"gsm":original})
+            self.network.add(role)
+            desired=[step["asu"],original[1]]
+            if self.text(base+["emu","gsm","signal",*map(str,desired)],"Set GSM signal")!="OK":
+                raise ValueError("Emulator rejected GSM signal")
+            self.report["simulated"]=True
+            for _ in range(5):
+                self.wait(1)
+                if signal()==desired:
+                    return {"asu":desired[0],"dbm":2*desired[0]-113}
+            raise ValueError("GSM signal change unconfirmed")
+        if action=="intermittent":
+            cycles=[]
+            for _ in range(step["cycles"]):
+                self.offline(role,self.require_device(role))
+                start=int(time.time()*1000)
+                try:
+                    self.wait(step["offline_seconds"])
+                finally:
+                    self.online(role)
+                cycles.append({"offline_ms":start,"restored_ms":int(time.time()*1000)})
+                self.wait(step["online_seconds"])
+            return {"cycles":cycles}
+        if action=="jitter":
+            low,high = step["latency"]-step["variation"],step["latency"]+step["variation"]
+            return self.throttle(role,base,"jitter",("full",f"{low}:{high}"))
+        if action=="ping_test":
+            return diag.ping_result(shell(["ping","-c","10","-i","0.5","-w","15","1.1.1.1","||","true"]))
         if action == "network_custom":
             return self.throttle(role,base,"custom",(f"{step['up']}:{step['down']}",f"{step['minimum']}:{step['maximum']}"))
         if action == "runtime_watch":
             sampled = self.watch(role,step["seconds"])
             sampled["package"] = self.package
             return sampled
-        if action in ("speed_test","backend_test"):
-            return diag.probe(shell,self.project["id"],action=="speed_test")
+        if action in ("speed_test","backend_test","upload_test"):
+            mode = "upload" if action=="upload_test" else action=="speed_test"
+            return diag.probe(shell,self.project["id"],mode,
+                              lambda mode,url: diag.transfer(self,base,mode,url))
         if action == "network":
             return self.throttle(role, base, step["profile"])
         if action == "logcat":
@@ -1306,6 +1384,9 @@ class LabRun:
                 self.report["steps"].append(item)
                 try:
                     item.update(status="passed", result=self.step(step, number))
+                except Cancelled:
+                    item["status"]="cancelled"
+                    raise
                 except Exception as error:
                     item.update(status="failed", error=self.runner.redact(str(error))[:240] if isinstance(error, (Failed, ValueError)) else type(error).__name__)
                     raise
@@ -1391,3 +1472,27 @@ def wireless(env, action, host, port, code=None):
     if result.returncode or not any(expected in line and not line.startswith(("failed", "error")) for line in result.stdout.splitlines()):
         raise ValueError("ADB could not confirm the wireless debugging action. Check the address, port and device state.")
     return {"action": action, "endpoint": endpoint}
+
+
+def history(project,role,limit):
+    integer(limit,1,30,"History length")
+    if role not in ROLES:
+        raise ValueError("Choose an assigned role")
+    with database() as db:
+        if setting(db,"device_lab_enabled:"+project,False) is not True:
+            raise ValueError("Enable local evidence sharing first")
+        jobs = db.execute("""SELECT id,queued FROM jobs WHERE project=? AND kind='device_lab'
+            AND state IN ('success','cancelled','failed') AND EXISTS (
+              SELECT 1 FROM json_each(jobs.request,'$.steps') s
+              WHERE json_extract(s.value,'$.role')=? AND json_extract(s.value,'$.action')
+              IN ('speed_test','backend_test','ping_test','upload_test'))
+            ORDER BY id DESC LIMIT ?""",(project,role,limit)).fetchall()
+    runs=[]
+    for job in jobs:
+        report=read_report(project,job["id"])["report"] or {}
+        rows=[s for s in report.get("steps",[]) if s["role"]==role and s["action"] in
+              ("speed_test","backend_test","ping_test","upload_test","network","network_custom",
+               "online","offline","jitter","gsm_signal")]
+        if rows:
+            runs.append(dict(job=job["id"],queued=job["queued"],steps=rows))
+    return dict(role=role,runs=runs)

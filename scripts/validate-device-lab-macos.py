@@ -22,11 +22,13 @@ def main():
         raise SystemExit("Use a clean committed checkout.")
     run(["npm", "ci"])
     run(["npm", "run", "build"])
-    run([sys.executable, "-m", "unittest", "discover", "-s", "worker/tests", "-v"])
+    run([sys.executable, "-m", "pytest", "-q", "-rs", "worker/tests"],
+        env={**os.environ, "PYTHONPATH": str(ROOT / "worker")})
     run(["npm", "run", "tauri", "build", "--", "--bundles", "app"])
     app = ROOT / "src-tauri/target/release/bundle/macos/AppDateManager.app"
     worker = app / "Contents/Resources/worker/adm_worker.py"
-    if not worker.is_file() or any(not worker.with_name(name).is_file() for name in ("adm_device_lab.py", "adm_test_accounts.py")):
+    if not worker.is_file() or any(not worker.with_name(name).is_file() for name in ("adm_device_lab.py", "adm_test_accounts.py",
+            "adm_diagnostics.py", "adm_runtime.py", "AdmTransfer.java", "mcp_server.py")):
         raise SystemExit("Bundled worker or Device Lab resources missing.")
     with tempfile.TemporaryDirectory(prefix="adm-validation-") as state:
         env = {**os.environ, "ADM_DATA_DIR": state, "PYTHONDONTWRITEBYTECODE": "1"}
