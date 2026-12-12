@@ -4,14 +4,14 @@
 
 - Repository: underchargers-ucmm/AppDateManager
 - Authoritative branch: main
-- Implementation checkpoint: `453175da2cf15a201a501d47ce827134dac2e457` on main, based on dbb293d.
-- Last validated source: 453175d. Linux npm ci and npm run build passed. PYTHONPATH=worker python -m pytest -q -rs worker/tests passed 167 tests and 48 subtests. One macOS sandbox test skipped. One anyio deprecation warning.
-- Current version: 0.5.3 source. Connected ADM 0.5.2 protocol 6 accepted Client gallery_list jobs 2576 and 2581. display_state rejected as unsupported. New tools tested for stdio discovery and denied access only.
+- Implementation checkpoint: `f1097fbebacc476f7c57c79eb4027f70499350aa` based on main db2f5a7.
+- Automated validation: PYTHONPATH=worker python -m pytest -q -rs worker/tests passed 186 tests and 48 subtests. One macOS sandbox test skipped, one dependency warning. npm run build passed. Java helper compiled against Java 8 APIs. Resource mappings checked. Isolated stdio discovery, typed schemas, permission rejection and scoped history read passed.
+- Current version: 0.5.3 source. Existing connected plugin still reports 0.5.2 protocol 6. No native build, installation, reconnection, live acceptance or release performed for this checkpoint.
 - Last updated: 2026-12-12 Asia/Manila
 
 ### Device Lab continuation
 
-Partial F01–F04 source checkpoint. See docs/DEVICE_LAB.md for commands, scoped MCP usage, local backend configuration and native validation sequence. Verify on an approved updated Mac instance before acceptance. Preserve run_device_lab and local approval gates. Do not install over the owner's instance or publish. Expand verified catalog, add continuous runtime coverage with safe evidence, probe support for images without curl, upload/jitter/loss measurement, iOS diagnostics and native two-device validation. The following older entries describe earlier checkpoints.
+F01–F04 now include 49 screen presets, overlay and rotation restoration, jitter and intermittent scenarios, GSM where reversible, guarded UID monitoring, assigned iPhone syslog, comparative ICMP and HTTPS probes, upload and a no-curl Android helper. See docs/DEVICE_LAB.md and docs/ADM_PERMISSION_PROFILES.md for local acceptance and permissions. Owner handles native work. Keep automatic images disabled except for explicitly enrolled synthetic APKs. No arbitrary packet loss control, Apple hardware emulation, full source symbolication or private iOS logging. Verify DEX execution, device recovery, operating-system log formats and cross-device isolation locally. Prior entries below describe historical checkpoints.
 
 ## Active Work
 
