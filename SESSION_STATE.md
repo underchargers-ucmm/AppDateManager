@@ -1,9 +1,9 @@
 # Repository Session State
 
-## Pending 0.5.4 validation
+## v0.5.4 source checkpoint — 2026-12-12
 
 - Host File Manager and project cleanup candidate based on `82d7132`. Explicit local directory enrollment, scoped MCP operations, reviewed batch approval, reversible quarantine and restore; All Permissions includes new grants. No live folder grants or removal performed.
-- Validation: isolated tests previously reported 19/19; full worker suite, frontend build, macOS installation and live acceptance required before marking complete. Owner authorized local install and main push on December 12, 2026. Preserve existing data and signing configuration.
+- Verified on the owner's Mac: ADM job #2878 at `ddcd4d49eb887d9ef26c60732c7efa85adb34522` passed 206 tests and 58 subtests, TypeScript typecheck and Vite production build. npm ci reported zero vulnerabilities. This documentation-only checkpoint preserves those tested code bytes. Native cargo check, signed desktop packaging, installation, MCP restart and filesystem acceptance are not yet verified. Owner authorized local install and fast-forward main push. Preserve existing data and signing configuration.
 - See docs/HOST_FILE_MANAGER.md and docs/PROJECT_CLEANUP.md.
 
 ## Current Baseline
@@ -12,7 +12,7 @@
 - Authoritative branch: main
 - Implementation checkpoint: `f1097fbebacc476f7c57c79eb4027f70499350aa` based on main db2f5a7.
 - Automated validation: PYTHONPATH=worker python -m pytest -q -rs worker/tests passed 186 tests and 48 subtests. One macOS sandbox test skipped, one dependency warning. npm run build passed. Java helper compiled against Java 8 APIs. Resource mappings checked. Isolated stdio discovery, typed schemas, permission rejection and scoped history read passed.
-- Current version: 0.5.3 source. Existing connected plugin still reports 0.5.2 protocol 6. No native build, installation, reconnection, live acceptance or release performed for this checkpoint.
+- Current version: 0.5.4 source candidate; installed ADM 0.5.3, protocol 6. Native build and live acceptance pending. Historical baseline below is retained for reference.
 - Last updated: 2026-12-12 Asia/Manila
 
 ### Device Lab continuation
@@ -70,7 +70,7 @@ F01–F04 now include 49 screen presets, overlay and rotation restoration, jitte
 
 ## Continuation Instructions
 
-- Exact next action: with the Mac online, repoint ADM projects to `main`, confirm no active job references the five branches, delete them, then run the deferred validation above.
+- Exact next action: locally run signed desktop release procedure for v0.5.4, preserving the installed app and state backup; reconnect both MCP clients and validate synthetic-folder operations before enrolling real directories. ADM tracking was switched to main and fetch succeeded in job #2869. Historical branch deletion is not part of this release.
 - Do not repeat completed tasks.
 - Preserve existing implementations.
 - Strict main-only development (see `CLAUDE.md` / `AGENTS.md`).
