@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 import {useEffect, useState} from 'react';
 import {adm, active, stamp, type Job, type Project} from './adm';
@@ -37,6 +38,8 @@ export function ArtifactRecovery({project, queue}: {project: Project; queue: (jo
 type Approval = {id: string; kind: string; request: Record<string, unknown>; state: string; created: number; job?: number};
 export function ReleaseApprovals({project, onJob}: {project: Project; onJob: (job: number) => void}) {
   const [requests, setRequests] = useState<Approval[]>([]);
+  const [deciding, setDeciding] = useState(false);
+  const [decisionNotice, setDecisionNotice] = useState('');
   const [error, setError] = useState('');
   useEffect(() => {
     let live = true;
@@ -50,23 +53,27 @@ export function ReleaseApprovals({project, onJob}: {project: Project; onJob: (jo
     return () => {live = false; clearTimeout(timer);};
   }, [project.id]);
   const decide = async (item: Approval, approved: boolean) => {
-    if (approved && !window.confirm(`Approve ${item.kind} for ${project.name} with the displayed target?`)) return;
+    if (deciding) return;
+    if (approved && !await confirmAction(`Approve ${item.kind} for ${project.name} with the displayed target?`)) return;
+    setDeciding(true); setError(''); setDecisionNotice('');
     try {
       const number = await adm<number | null>('development_approval_decide', {project: project.id, id: item.id, approved});
       setRequests(old => old.map(row => row.id === item.id ? {...row, state: approved ? 'approved' : 'declined'} : row));
       if (number) onJob(number);
-    } catch (reason) {setError(String(reason));}
+      setDecisionNotice(approved ? 'Approved' + (number ? ' · queued job #' + number : '') : 'Request declined.');
+    } catch (reason) {setError(String(reason));} finally {setDeciding(false);}
   };
   return <section className="panel">
     <div className="section-heading"><ModuleTitle topic="Release approvals" icon="Shield"/></div>
     {error && <p className="error" role="alert">{error}</p>}
+    {deciding && <p role="status">Submitting decision…</p>}{decisionNotice && <p role="status">{decisionNotice}</p>}
     {!requests.length && <p className="muted">No release approvals requested through MCP.</p>}
     {requests.map(item => <article className="project-row" key={item.id}>
       <div className="project-identity"><b>{item.kind} · {item.state}</b><small>{stamp(item.created)}{item.job ? ' · Job #' + item.job : ''}</small>
         {Object.entries(item.request).map(([key, value]) => <small className="mono" key={key}>{key} {String(value)}</small>)}</div>
       {item.state === 'pending' && <div className="actions">
-        <button className="primary" onClick={() => void decide(item, true)}>Approve and queue</button>
-        <button onClick={() => void decide(item, false)}>Decline</button>
+        <button className="primary" disabled={deciding} onClick={() => void decide(item, true)}>Approve and queue</button>
+        <button disabled={deciding} onClick={() => void decide(item, false)}>Decline</button>
       </div>}
     </article>)}
   </section>;

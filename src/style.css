@@ -381,3 +381,7 @@ button.file-entry[aria-current="true"] { color: var(--accent); background: var(-
 }
 .diagnostic-tools { border: 0; padding: 8px 0; min-width: 0; display: grid; gap: 10px; }
 .diagnostic-tools .actions { align-items: end; flex-wrap: wrap; }
+
+/* Local confirmation uses an accessible modal; underlying controls remain inert. */
+dialog.panel::backdrop { background: #22201d72; }
+dialog.panel { max-height: 85vh; overflow-y: auto; }

@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 import {useEffect, useState} from 'react';
 import {adm, type Project} from './adm';
@@ -44,15 +45,15 @@ export function RegressionGuard({project}: {project: Project}) {
       {validationJob && <small>Validation queued in job #{validationJob}. Refresh for the result.</small>}</div>
       <div className="actions">
       <button disabled={busy||!project.remote_sha} onClick={async()=>{
-        if(!project.remote_sha||!window.confirm('Run configured Regression Guard checks on ' + project.remote_sha + '?')) return;
+        if(!project.remote_sha||!await confirmAction('Run configured Regression Guard checks on ' + project.remote_sha + '?')) return;
         setBusy(true);setError('');
         try {setValidationJob(await adm<number>('regression_validate_head',{project:project.id,sha:project.remote_sha,
           expected_revision:registry.revision,approved:true}));}
         catch(e){setError(String(e));}
         finally{setBusy(false);}
       }}>Validate reviewed head</button>
-      <button disabled={busy||!project.remote_sha} onClick={async()=>{if(!project.remote_sha||!window.confirm('Approve exact reviewed source baseline '+project.remote_sha+'?'))return;setBusy(true);setError('');try{await adm('regression_pin_baseline',{project:project.id,sha:project.remote_sha,expected_revision:registry.revision,approved:true});await load();}catch(e){setError(String(e));}finally{setBusy(false);}}}>Pin reviewed head</button></div></div>}
-    {error && <p role="alert" className="error">{error}</p>}
+      <button disabled={busy||!project.remote_sha} onClick={async()=>{if(!project.remote_sha||!await confirmAction('Approve exact reviewed source baseline '+project.remote_sha+'?'))return;setBusy(true);setError('');try{await adm('regression_pin_baseline',{project:project.id,sha:project.remote_sha,expected_revision:registry.revision,approved:true});await load();}catch(e){setError(String(e));}finally{setBusy(false);}}}>Pin reviewed head</button></div></div>}
+    {busy && <p role="status">Processing request…</p>}{error && <p role="alert" className="error">{error}</p>}
     {registry && <>
       {!!registry.history?.length && <details><summary>Feature and validation history</summary><ul>
         {registry.history.map((entry, index) => <li key={entry.at + ':' + index}>

@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 import {NavIcon} from './nav-icon';
 import {useEffect, useState, type FormEvent} from 'react';
@@ -60,7 +61,7 @@ export function KeyManager({projects, selected}: {projects: Project[]; selected?
       <select aria-label="Credential type" value={filter} onChange={e => setFilter(e.target.value)}><option value="">All credential types</option>
         {Object.entries(types).map(([id, label]) => <option value={id} key={id}>{label}</option>)}</select>
     </div>
-    {error && <p role="alert" className="error">{error}</p>}
+    {busy && <p role="status">Processing request…</p>}{error && <p role="alert" className="error">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {editor && <KeyForm key={(editor.entry?.id ?? '') + editor.mode} {...editor} projects={projects} selected={selected}
       busy={busy} submit={mutate} cancel={() => setEditor(undefined)}/>}
@@ -74,20 +75,20 @@ export function KeyManager({projects, selected}: {projects: Project[]; selected?
         <button disabled={busy} onClick={() => void mutate('validate', {id: item.id})}>Validate</button>
         <button onClick={async () => {try {setDetail(detail?.id === item.id ? undefined :
           (await adm<Key[]>('key_manager_list', {id: item.id}))[0]);} catch (reason) {setError(String(reason));}}}>History</button>
-        <button className="danger" disabled={busy} onClick={() => {
-          if (window.confirm(`Delete ${item.label} and all its assignments?`)) void mutate('delete', {id: item.id, approved: true});
+        <button className="danger" disabled={busy} onClick={async () => {
+          if (await confirmAction(`Delete ${item.label} and all its assignments?`)) void mutate('delete', {id: item.id, approved: true});
         }}>Delete</button>
       </div>
       <div className="key-assignments">
         {item.assignments.map(a => <div className="actions" key={a.project}>
           <small>{names[a.project]} · {a.environment} · {a.env_name}</small>
-          {a.environment === 'development' && <button disabled={busy} onClick={() => {
-            if (a.terminal || window.confirm('Allow this development value in the protected local terminal?'))
+          {a.environment === 'development' && <button disabled={busy} onClick={async () => {
+            if (a.terminal || await confirmAction('Allow this development value in the protected local terminal?'))
               void mutate('terminal', {id: item.id, project: a.project, enabled: !a.terminal});
           }}>{a.terminal ? 'Revoke terminal use' : 'Allow terminal use'}</button>}
           <button disabled={busy} onClick={() => setMapping({id: item.id, assignment: {...a, environment: a.environment === 'legacy' ? 'development' : a.environment}})}>Edit assignment</button>
-          <button disabled={busy} onClick={() => {
-            if (window.confirm(`Remove ${a.env_name} from ${names[a.project]}?`))
+          <button disabled={busy} onClick={async () => {
+            if (await confirmAction(`Remove ${a.env_name} from ${names[a.project]}?`))
               void mutate('unassign', {id: item.id, project: a.project});
           }}>Remove assignment</button>
         </div>)}

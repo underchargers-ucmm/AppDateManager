@@ -1,3 +1,4 @@
+import {actionFeedback} from './action-feedback';
 import {invoke} from '@tauri-apps/api/core';
 
 export const commandNames = ['prepare', 'unit', 'integration', 'ui', 'build'] as const;
@@ -29,7 +30,36 @@ export type Snapshot = {
 };
 export const active = new Set(['queued', 'running', 'publishing']);
 export const androidAdapters = new Set(['expo', 'react-native', 'android', 'flutter']);
-export const adm = <T,>(action: string, data: Record<string, unknown> = {}) => invoke<T>('adm', {action, data});
+// Only explicitly selected mutation requests, never polling/status/log reads.
+// A response is not proof an asynchronous job completed; the owning module shows the receipt/state.
+const visibleRequests: Record<string, string> = {
+  save: 'Save project', delete: 'Remove project', queue: 'Queue job', cancel: 'Cancel job',
+  mcp_permissions_save: 'Save permissions', mcp_permissions_attach: 'Restart tunnel',
+  save_project_access: 'Save project access', development_approval_decide: 'Submit release decision',
+  device_lab_enable: 'Update device authorization', device_lab_preview_consent: 'Update preview authorization',
+  device_lab_local_mirror: 'Open local preview', browser_configure: 'Update browser authorization',
+  browser_clear_provider_profile: 'Clear local browser profile', browser_renew_provider_profile: 'Queue reauthentication',
+  browser_provider_acceptance: 'Queue provider acceptance', browser_verify_retained_session: 'Queue session check',
+  cloud_enable: 'Update cloud synchronization', cloud_automatic: 'Update automatic sync',
+  cloud_coordination: 'Update workspace coordination', cloud_merge_feature: 'Merge reviewed contract',
+  cloud_capacity_limit: 'Save capacity threshold', cloud_billing_connect: 'Connect provider reader',
+  cloud_billing_disconnect: 'Disconnect provider reader', cloud_billing_save_usage: 'Save reviewed usage',
+  regression_pin_baseline: 'Pin baseline', regression_validate_head: 'Queue baseline validation',
+  web_lab_configure: 'Update Web Lab authorization', environment_import: 'Import environment',
+  environment_export: 'Export local environment',
+};
+export const adm = async <T,>(action: string, data: Record<string, unknown> = {}) => {
+  const label = visibleRequests[action];
+  if (label) actionFeedback(label + ' · submitting…');
+  try {
+    const result = await invoke<T>('adm', {action, data});
+    if (label) actionFeedback(label + (action === 'queue' && typeof result === 'number' ? ' · queued job #' + result : ' · response received. See current status.'));
+    return result;
+  } catch (error) {
+    if (label) actionFeedback(label + ' · request failed. See the action error.');
+    throw error;
+  }
+};
 export const stamp = (date: number) => new Date(date * 1000).toLocaleString(undefined, {
   month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
 });

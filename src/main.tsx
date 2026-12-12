@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {createRoot} from 'react-dom/client';
@@ -177,7 +178,7 @@ function AppUpdates({blocked}: {blocked: boolean}) {
     finally { setBusy(false); }
   }
   async function install() {
-    if (!info?.update || !window.confirm('Install ADM ' + info.update.version + ' and restart?')) return;
+    if (!info?.update || !await confirmAction('Install ADM ' + info.update.version + ' and restart?')) return;
     setBusy(true); setError('');
     try { await invoke('adm_update_install', {expected: info.update.version}); }
     catch (err) { setError(explain(err)); }

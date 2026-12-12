@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 import {useEffect, useState} from 'react';
 import {adm, active, type Project} from './adm';
@@ -85,8 +86,8 @@ export function PhysicalDevices({project, inventory, refresh}: {project: Project
       </div>
     </details>
     {targets.length > 0 && <>
-      {!inventory.enabled && <button disabled={busy} onClick={() => {
-        if (window.confirm('Enable test-device controls for this project?')) void change(async () => {
+      {!inventory.enabled && <button disabled={busy} onClick={async () => {
+        if (await confirmAction('Enable test-device controls for this project?')) void change(async () => {
           await adm('device_lab_enable', {project: project.id, enabled: true}); await refresh();
         });
       }}>Enable test-device controls</button>}

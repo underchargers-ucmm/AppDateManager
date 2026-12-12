@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 import {useEffect,useState} from 'react';
 import {adm,type Project} from './adm';
@@ -39,7 +40,7 @@ export function CloudSync({projects}:{projects:Project[]}) {
     <div className="section-heading"><div><ModuleTitle topic="ADM Cloud" icon="Cloud"/><small>Optional metadata synchronization · separate from application backends</small></div>
       <button disabled={busy} onClick={()=>void refresh().catch(e=>setError(String(e)))}>Refresh</button></div>
     <p>Local builds and permissions remain independent. Cloud data never runs commands or changes local locks.</p>
-    {error && <p role="alert" className="error">{error}</p>}
+    {busy && <p role="status">Processing request…</p>}{error && <p role="alert" className="error">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {account && !account.signed_in && <form className="fields" onSubmit={e=>{e.preventDefault();void run('cloud_account',{operation:'signin',email,password});}}>
       <label>Email<input type="email" required value={email} onChange={e=>setEmail(e.target.value)}/></label>
@@ -57,13 +58,13 @@ export function CloudSync({projects}:{projects:Project[]}) {
         <p>{status.enabled ? (status.pending??0)+' pending · '+(status.mirror_count??0)+' cached records' : 'No metadata is sent unless enabled and queued.'}</p>
         <button disabled={busy} onClick={()=>void run('cloud_enable',{project,enabled:!status.enabled,approved:true})}>{status.enabled?'Disable synchronization':'Enable sanitized metadata'}</button>
       </div></div>}
-      {status?.coordination_required && !status.enabled && <button disabled={busy} onClick={()=>{if(window.confirm('Disable local workspace lease requirement?'))void run('cloud_coordination',{project,enabled:false,approved:true});}}>Disable workspace coordination requirement</button>}
+      {status?.coordination_required && !status.enabled && <button disabled={busy} onClick={async()=>{if(await confirmAction('Disable local workspace lease requirement?'))void run('cloud_coordination',{project,enabled:false,approved:true});}}>Disable workspace coordination requirement</button>}
       {status?.enabled && <>
         <label className="toggle"><input type="checkbox" disabled={busy} checked={!!status.automatic}
-          onChange={e=>{const enabled=e.target.checked;if(!enabled || window.confirm('Automatically send already queued, reviewed metadata and pull cloud updates while the local worker runs?'))void run('cloud_automatic',{project,enabled,approved:true});}}/>Automatic synchronization</label>
+          onChange={async e=>{const enabled=e.target.checked;if(!enabled || await confirmAction('Automatically send already queued, reviewed metadata and pull cloud updates while the local worker runs?'))void run('cloud_automatic',{project,enabled,approved:true});}}/>Automatic synchronization</label>
         {status.automatic_status && <p>Automatic sync: {status.automatic_status.status}</p>}
         <label className="toggle"><input type="checkbox" disabled={busy || (!status.automatic&&!status.coordination_required)} checked={!!status.coordination_required}
-          onChange={e=>{const enabled=e.target.checked;if(window.confirm('Change local workspace lease requirement? Enabled projects require explicit active workspace:main leases for file edits and block terminal recipes.'))void run('cloud_coordination',{project,enabled,approved:true});}}/>Require workspace lease for managed writes</label>
+          onChange={async e=>{const enabled=e.target.checked;if(await confirmAction('Change local workspace lease requirement? Enabled projects require explicit active workspace:main leases for file edits and block terminal recipes.'))void run('cloud_coordination',{project,enabled,approved:true});}}/>Require workspace lease for managed writes</label>
         {status.automatic_leases?.map(l=><p key={l.lease_id}>Lease {l.resource}: {l.status} · authorized until {new Date(l.until*1000).toLocaleString()}</p>)}
         <div className="actions">
           <button disabled={busy} onClick={()=>void run('cloud_queue_project',{project,approved:true})}>Queue project and features</button>
@@ -79,7 +80,7 @@ export function CloudSync({projects}:{projects:Project[]}) {
           <button disabled={busy} onClick={()=>void run('cloud_capacity',{project})}>Measure ADM database size</button>
           <button disabled={busy} onClick={()=>void run('cloud_usage',{project})}>Estimate account metadata storage</button>
           <button disabled={busy} onClick={()=>void run('cloud_maintenance',{project,apply:false})}>Preview retention</button>
-          <button disabled={busy} onClick={()=>{if(window.confirm('Apply default retention for your ADM cloud account? Old receipts are removed and completed jobs archived, not deleted.'))void run('cloud_maintenance',{project,apply:true,approved:true});}}>Apply default retention</button>
+          <button disabled={busy} onClick={async()=>{if(await confirmAction('Apply default retention for your ADM cloud account? Old receipts are removed and completed jobs archived, not deleted.'))void run('cloud_maintenance',{project,apply:true,approved:true});}}>Apply default retention</button>
         </div>
         <label>Database capacity threshold (MB)<input type="number" min={1} step={1} value={quota} onChange={e=>setQuota(e.target.value)}/></label>
         <button disabled={busy||!Number.isInteger(Number(quota))||Number(quota)<1} onClick={()=>void run('cloud_capacity_limit',{limit_mb:Number(quota),approved:true})}>Save capacity threshold</button>
@@ -90,7 +91,7 @@ export function CloudSync({projects}:{projects:Project[]}) {
           <p>Only explicit local review can import a feature. Remote protection settings are never applied; protected local contracts cannot be overwritten.</p>
           {featureReview.candidates.map(c=><div key={c.cloud.id} className="setting-row"><div><b>{c.cloud.name}</b>
             <details><summary>Compare local and remote</summary><pre>{JSON.stringify(c,null,2)}</pre></details>
-            <button disabled={busy} onClick={()=>{if(window.confirm('Merge this reviewed contract into the local registry as unlocked?')){void run('cloud_merge_feature',{project,id:c.cloud.id,remote_revision:c.cloud.revision,local_revision:featureReview.registry_revision,approved:true});setFeatureReview(undefined);}}}>Merge contract locally</button></div></div>)}
+            <button disabled={busy} onClick={async()=>{if(await confirmAction('Merge this reviewed contract into the local registry as unlocked?')){void run('cloud_merge_feature',{project,id:c.cloud.id,remote_revision:c.cloud.revision,local_revision:featureReview.registry_revision,approved:true});setFeatureReview(undefined);}}}>Merge contract locally</button></div></div>)}
           {!featureReview.candidates.length && <p>No differing feature contracts.</p>}
           {featureReview.has_more && <p>Review the first 100 differences, then refresh.</p>}
         </div>}

@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 import {useEffect,useState} from 'react';
 import {adm,type Project} from './adm';
@@ -26,7 +27,7 @@ export function BrowserLab({project}:{project:Project}) {
   useEffect(()=>{void refresh().catch(e=>setError(String(e)));},[project.id]);
   const run=async(action:()=>Promise<void>)=>{setBusy(true);setError('');try{await action();await refresh();}catch(e){setError(String(e));}finally{setBusy(false);}};
   const submit=(kind:string)=>void run(async()=>{
-    if(!window.confirm('Run an authorized synthetic test on the dedicated browser environment?')) return;
+    if(!await confirmAction('Run an authorized synthetic test on the dedicated browser environment?')) return;
     const number=await adm<number>('queue',{project:project.id,kind,approved:true,...(kind==='browser_lab'?{steps:JSON.parse(steps)}:{})});
     setNotice('Queued job #'+number);setResult(undefined);setScreen('');
   });
@@ -34,7 +35,7 @@ export function BrowserLab({project}:{project:Project}) {
     <div className="section-heading"><div><ModuleTitle topic="Browser Lab" icon="Monitor"/><small>Dedicated Chromium, isolated test scenarios</small></div>
       <button disabled={busy} onClick={()=>void run(async()=>{})}>Refresh</button></div>
     <p>Use synthetic data and trusted test origins. Additional origins require explicit local approval. Redirects, downloads and WebSockets remain blocked; goto_origin supports explicit cross-origin navigation. This is not a hostile-site sandbox.</p>
-    {error&&<p role="alert" className="error">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {busy && <p role="status">Processing request…</p>}{error&&<p role="alert" className="error">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {status&&<>
       <p>{status.enabled?'Authorized origin: '+status.origin:'No test origin authorized'}</p>
       <label>Test origin<input value={origin} onChange={e=>setOrigin(e.target.value)} disabled={busy}/></label>
@@ -43,7 +44,7 @@ export function BrowserLab({project}:{project:Project}) {
       <label className="toggle"><input type="checkbox" checked={oauthTest} disabled={busy} onChange={e=>setOauthTest(e.target.checked)}/>Allow synthetic OAuth authorization-code + PKCE tests</label>
       <p>OAuth mode: {status.oauth_test?'authorized':'off'}. Use a dedicated test identity provider, not real user credentials. Redirects are bounded to approved origins; screenshots and page hierarchy are disabled for OAuth runs.</p>
       <div className="actions">
-        <button disabled={busy} onClick={()=>void run(async()=>{if(window.confirm('Authorize these exact trusted origins and the selected synthetic OAuth test mode?'))await adm('browser_configure',{project:project.id,origin,extra_origins:extra.split('\n').map(x=>x.trim()).filter(Boolean),oauth_test:oauthTest,enabled:true,approved:true});})}>Authorize origin</button>
+        <button disabled={busy} onClick={()=>void run(async()=>{if(await confirmAction('Authorize these exact trusted origins and the selected synthetic OAuth test mode?'))await adm('browser_configure',{project:project.id,origin,extra_origins:extra.split('\n').map(x=>x.trim()).filter(Boolean),oauth_test:oauthTest,enabled:true,approved:true});})}>Authorize origin</button>
         <button disabled={busy||!status.enabled} onClick={()=>void run(async()=>{await adm('browser_configure',{project:project.id,enabled:false,approved:true});setScreen('');setResult(undefined);})}>Disable</button>
         <button disabled={busy||!status.enabled} onClick={()=>submit('browser_install')}>Install / verify runtime</button>
       </div>
@@ -60,7 +61,7 @@ export function BrowserLab({project}:{project:Project}) {
         {status.profiles?.[provider]?.last_check&&<small>Last check: {status.profiles[provider].last_check!.passed?'passed':'failed'} · {new Date(status.profiles[provider].last_check!.at*1000).toLocaleString()}</small>}
         <div className="actions">
           <button disabled={busy||!status.enabled||!status.runtime_present||!['ready','reauthentication_required','expired_or_changed'].includes(status.profiles?.[provider]?.state||'')} onClick={()=>void run(async()=>{
-            if(!window.confirm('Clear the dedicated profile and open the official provider for local reauthentication?'))return;
+            if(!await confirmAction('Clear the dedicated profile and open the official provider for local reauthentication?'))return;
             const number=await adm<number>('browser_renew_provider_profile',{project:project.id,provider,approved:true});
             setNotice('Queued reauthentication #'+number);
           })}>Reauthenticate</button>
@@ -69,11 +70,11 @@ export function BrowserLab({project}:{project:Project}) {
             setNotice('Queued retained session check #'+number);
           })}>Verify retained session</button>
           <button disabled={busy||!status.profiles?.[provider]||status.profiles[provider].state==='empty'} onClick={()=>void run(async()=>{
-            if(window.confirm('Delete only this dedicated local test browser profile? Provider-side sessions are not revoked.'))await adm('browser_clear_provider_profile',{project:project.id,provider,approved:true});
+            if(await confirmAction('Delete only this dedicated local test browser profile? Provider-side sessions are not revoked.'))await adm('browser_clear_provider_profile',{project:project.id,provider,approved:true});
           })}>Clear local session</button>
         </div>
         <button disabled={busy||!status.enabled||!status.runtime_present||!marker.trim()} onClick={()=>void run(async()=>{
-          if(!window.confirm('Open an isolated local browser for actual-provider acceptance? Use a test account only.'))return;
+          if(!await confirmAction('Open an isolated local browser for actual-provider acceptance? Use a test account only.'))return;
           const number=await adm<number>('browser_provider_acceptance',{project:project.id,provider,start_path:loginPath,return_path:returnPath,marker,retain_session:retain,checks:retain?JSON.parse(checks):[],approved:true});
           setNotice('Queued actual-provider acceptance #'+number);setResult(undefined);setScreen('');
         })}>Run actual-provider acceptance</button>

@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 import {useEffect,useState} from 'react';
 import {adm} from './adm';
@@ -37,13 +38,13 @@ export function TestAccounts({project,paired,refreshDevices}:{project:string;pai
     if(await perform('save',{account:editing,label,email,password:value})){clear();setNotice('Test account saved locally.');}
   };
   const copy=async(account:Account,field:'email'|'password')=>{
-    if(field==='password'&&!window.confirm('Copy this saved password to the Mac clipboard? Other local apps may read the clipboard. Paste only into the official Google sign-in window, then replace the clipboard contents.'))return;
+    if(field==='password'&&!await confirmAction('Copy this saved password to the Mac clipboard? Other local apps may read the clipboard. Paste only into the official Google sign-in window, then replace the clipboard contents.'))return;
     if(await perform('copy',{account:account.id,field,approved:true},false))setNotice(field==='password'?'Password copied locally. Paste into Google sign-in, then replace the clipboard.':'Email copied locally.');
   };
   return <section className="panel">
     <div className="section-heading"><div><ModuleTitle topic="Test accounts" icon="Users">Test accounts</ModuleTitle><small>Local dedicated Google accounts · macOS Keychain</small></div></div>
     <p>Save existing test accounts, assign each to one device, then sign in through Google's actual sign-in screen. Passwords are never returned to the UI or made available to MCP. Google account creation, MFA and CAPTCHA remain manual.</p>
-    {error&&<p className="error" role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {busy&&<p role="status">Updating test accounts…</p>}{error&&<p className="error" role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     <div className="fields">
       {roles.map(role=><label key={role}>{role==='client'?'Client · Device 01':'Tasker · Device 02'}
         <select disabled={busy||!paired||!vault} value={vault?.assignments[role]??''} onChange={e=>void perform('assign',{role,account:e.target.value||null})}>
@@ -54,7 +55,7 @@ export function TestAccounts({project,paired,refreshDevices}:{project:string;pai
       <div className="actions"><button disabled={busy} onClick={()=>void copy(a,'email')}>Copy email</button>
         <button disabled={busy} onClick={()=>void copy(a,'password')}>Copy password</button>
         <button disabled={busy} onClick={()=>{setEditing(a.id);setLabel(a.label);setEmail(a.email);setPassword('');}}>Edit</button>
-        <button disabled={busy} onClick={()=>{if(window.confirm('Remove this local account and its saved password? This does not delete the Google account or sign out the emulator.'))void perform('delete',{account:a.id}).then(ok=>{if(ok&&editing===a.id)clear();});}}>Remove</button></div></div>)}
+        <button disabled={busy} onClick={async()=>{if(await confirmAction('Remove this local account and its saved password? This does not delete the Google account or sign out the emulator.'))void perform('delete',{account:a.id}).then(ok=>{if(ok){if(editing===a.id)clear();setNotice('Test account removed locally.');}});}}>Remove</button></div></div>)}
     <form onSubmit={e=>{e.preventDefault();void save();}}>
       <div className="fields">
         <label>Test account label<input required maxLength={80} value={label} onChange={e=>setLabel(e.target.value)} placeholder="Client test 01"/></label>

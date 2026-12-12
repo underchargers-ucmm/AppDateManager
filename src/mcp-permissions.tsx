@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 import {useCallback, useEffect, useState} from 'react';
 import {adm, stamp, type Project} from './adm';
@@ -37,7 +38,7 @@ export function McpPermissions({projects}: {projects: Project[]}) {
   }, [load]);
 
   const update = async (mode: Mode) => {
-    if (!access && mode !== 'load') return;
+    if (busy || (!access && mode !== 'load')) return;
     setBusy(true); setError(''); setNotice('');
     try {
       if (mode === 'attach') {
@@ -46,18 +47,20 @@ export function McpPermissions({projects}: {projects: Project[]}) {
       } else if (mode !== 'load') {
         await adm('mcp_permissions_save', {profile, revision: access?.revision, projects: policy,
           selected: Object.keys(policy), routine: false});
-        setNotice('Grants saved.');
+        setNotice('Grants saved. Refreshing effective permissions…');
       }
       await load();
+      if (mode === 'save') setNotice('Grants saved and refreshed.');
+      if (mode === 'load') setNotice('Permission status refreshed.');
     } catch (err) {setError(String(err));}
     finally {setBusy(false);}
   };
 
   const selected = Object.keys(policy);
   const operations = access ? operationCatalog(access) : [];
-  const selectGrants = (ids: string[], all: boolean) => {
+  const selectGrants = async (ids: string[], all: boolean) => {
     if (!access || !ids.length) return;
-    if (all && !window.confirm(`Select every available permission for ${ids.length} project(s), including sensitive release, credential-related and device operations? Review and save the draft. Existing action-level approval requirements still apply.`)) return;
+    if (all && !await confirmAction(`Select every available permission for ${ids.length} project(s), including sensitive release, credential-related and device operations? Review and save the draft. Existing action-level approval requirements still apply.`)) return;
     const grants = all ? operationCatalog(access) : access.routine;
     setPolicy(previous => {
       const next = {...previous};
@@ -86,6 +89,7 @@ export function McpPermissions({projects}: {projects: Project[]}) {
     <label>Tunnel profile<select value={profile} disabled={busy} onChange={e => setProfile(e.target.value)}>
       <option value="homebrew-arm">Homebrew · Apple silicon</option><option value="homebrew-intel">Homebrew · Intel</option>
     </select></label>
+    {busy && <p role="status">Updating MCP permissions…</p>}
     {error && <p role="alert" className="error">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {access && <>

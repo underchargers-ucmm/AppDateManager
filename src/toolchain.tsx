@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 import {useEffect, useState} from 'react';
 import {adm, type Project} from './adm';
@@ -145,26 +146,26 @@ export function ProjectEnvironment({project, restore, busy}: {
         await adm('environment_validate', {project: project.id});
       })}>Validate values</button>
       <button disabled={disabled} onClick={() => configure('backup')}>Back up assignments</button>
-      {state?.has_snapshot && <button disabled={disabled} onClick={() => {
-        if (window.confirm('Restore the saved environment and credential assignments?')) configure('restore');
+      {state?.has_snapshot && <button disabled={disabled} onClick={async () => {
+        if (await confirmAction('Restore the saved environment and credential assignments?')) configure('restore');
       }}>Restore assignments</button>}
       {state?.can_restore && <button disabled={disabled} onClick={() => restore(state.revision)}>Restore previous public values</button>}
     </div>
     <div className="actions shell-settings">
-      <label>Import .env or .env.local<input type="file" disabled={disabled} onChange={e => {
+      <label>Import .env or .env.local<input type="file" disabled={disabled} onChange={async e => {
         const file = e.target.files?.[0];
         e.target.value = '';
         if (!file) return;
         const target = state?.environment ?? 'development';
-        if (!window.confirm(`Import the values into Keychain for ${target}?`)) return;
+        if (!await confirmAction(`Import the values into Keychain for ${target}?`)) return;
         void change(async () => {
           if (file.size > 262144) throw new Error('Choose a dotenv file under 256 KiB.');
           const result = await adm<{imported: string[]}>('environment_import', {project: project.id, text: await file.text(), filename: file.name, environment: target});
           return `Imported ${result.imported.length} variables.`;
         });
       }}/></label>
-      <button disabled={disabled || !state} onClick={() => {
-        if (!window.confirm('Write the selected environment values to a private local file outside Git?')) return;
+      <button disabled={disabled || !state} onClick={async () => {
+        if (!await confirmAction('Write the selected environment values to a private local file outside Git?')) return;
         void change(async () => 'Local environment file saved at ' + await adm<string>('environment_export',
           {project: project.id, environment: state?.environment}));
       }}>Generate local environment file</button>

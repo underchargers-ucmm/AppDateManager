@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {Terminal as Xterm} from '@xterm/xterm';
@@ -63,8 +64,8 @@ export function ProjectShell({project}: {project: Project}) {
         </div>
         <div className="actions shell-settings">
           <button className="primary" disabled={busy} onClick={() => void launch(false)}>New shell</button>
-          <button disabled={busy} onClick={() => {
-            if (window.confirm('Start a local shell with the development credentials allowed in Key Manager and read-only checkout access?'))
+          <button disabled={busy} onClick={async () => {
+            if (await confirmAction('Start a local shell with the development credentials allowed in Key Manager and read-only checkout access?'))
               void launch(true);
           }}>New protected shell</button>
         </div>

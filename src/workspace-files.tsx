@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 import {NavIcon} from './nav-icon';
 import {useEffect, useState} from 'react';
@@ -101,7 +102,7 @@ export function WorkspaceFiles({project, prepare, edit}: {project: Project; prep
           <label className="wide">Text content<textarea rows={12} spellCheck={false} value={content}
             onChange={event => setContent(event.target.value)}/></label>
           <details className="wide"><summary>Coordinated workspace lease (when required)</summary>
-            <button type="button" disabled={busy} onClick={()=>{if(window.confirm('Disable local workspace coordination requirement for this project?'))void run(async()=>{await adm('cloud_coordination',{project:id,enabled:false,approved:true});setNotice('Local workspace lease requirement disabled.');});}}>Disable requirement locally</button>
+            <button type="button" disabled={busy} onClick={async()=>{if(await confirmAction('Disable local workspace coordination requirement for this project?'))void run(async()=>{await adm('cloud_coordination',{project:id,enabled:false,approved:true});setNotice('Local workspace lease requirement disabled.');});}}>Disable requirement locally</button>
             <label>Lease UUID<input value={leaseId} onChange={e=>setLeaseId(e.target.value)}/></label>
             <label>Fence<input type="number" min={1} step={1} value={fence} onChange={e=>setFence(e.target.value)}/></label>
           </details>

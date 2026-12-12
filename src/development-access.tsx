@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 import {useEffect, useState} from 'react';
 import {adm, type Project} from './adm';
@@ -12,6 +13,7 @@ export function DevelopmentAccess({project}: {project: Project}) {
   const [selection, setSelection] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
   useEffect(() => {
     let live = true;
     void adm<Access>('project_access', {project: project.id}).then(value => {
@@ -21,6 +23,7 @@ export function DevelopmentAccess({project}: {project: Project}) {
   }, [project.id]);
   return <section className="panel">
     <div className="section-heading"><div><ModuleTitle topic="Project access" icon="Shield"/><small>{project.name}</small></div></div>
+    {busy && <p role="status">Saving access…</p>}{notice && <p role="status">{notice}</p>}
     {error && <p className="error" role="alert">{error}</p>}
     {status && <>
       <p className="muted">Access applies to this project and to tunnel connections authorized for it. Production releases have a separate approval.</p>
@@ -32,9 +35,9 @@ export function DevelopmentAccess({project}: {project: Project}) {
         <button className="primary" disabled={busy || (selection || null) === status.profile} onClick={async () => {
           const added = (status.profile_operations[selection] ?? []).filter(name => !status.automatic.includes(name));
           const changes = added.length ? '\n\nAdds ' + added.map(name => name.replaceAll('_', ' ')).join(', ') : '';
-          if (!window.confirm(`Apply ${accessNames[selection] ?? 'existing permission grants'} to ${project.name}?` + changes)) return;
-          setBusy(true); setError('');
-          try {setStatus(await adm<Access>('save_project_access', {project: project.id, profile: selection || null, revision: status.revision, confirmed: true}));}
+          if (!await confirmAction(`Apply ${accessNames[selection] ?? 'existing permission grants'} to ${project.name}?` + changes)) return;
+          setBusy(true); setError(''); setNotice('');
+          try {setStatus(await adm<Access>('save_project_access', {project: project.id, profile: selection || null, revision: status.revision, confirmed: true})); setNotice('Project access saved.');}
           catch (reason) {setError(String(reason));}
           finally {setBusy(false);}
         }}>Save access</button>

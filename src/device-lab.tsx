@@ -1,3 +1,4 @@
+import {confirmAction} from './action-feedback';
 import {useEffect, useState} from 'react';
 import {adm, type Project} from './adm';
 import {TestAccounts} from './test-accounts';
@@ -196,7 +197,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
   },[job,project.id]);
 
   const authorize = async (enabled:boolean) => {
-    if(enabled && !window.confirm('Authorize ADM and explicitly granted MCP tools to control only these two dedicated test devices and capture test-app evidence? Do not use personal accounts or real customer data.')) return;
+    if(enabled && !await confirmAction('Authorize ADM and explicitly granted MCP tools to control only these two dedicated test devices and capture test-app evidence? Do not use personal accounts or real customer data.')) return;
     setBusy(true);setError('');
     try {await adm('device_lab_enable',{project:project.id,enabled});if(!enabled)setScreens({});await refresh();}
     catch(e){setError(String(e));}finally{setBusy(false);}
@@ -209,7 +210,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
     const removes = steps.filter(step => step.action === 'gallery_remove').length;
     const confirmation = removes ? 'Remove ' + removes + ' named ADM test fixture(s) from the assigned emulator?'
       : 'Run ' + steps.length + ' step(s) on the assigned test devices? This may interact with the configured app and its backend. Use synthetic accounts only.';
-    if (!window.confirm(confirmation)) return;
+    if (!await confirmAction(confirmation)) return;
     setBusy(true);setScreens({});setResult(undefined);
     try{const id=await adm<number>('queue',{project:project.id,kind:'device_lab',steps,artifact:needsApk?artifact:undefined,approved:true});setJob(id);}
     catch(e){setError(String(e));}finally{setBusy(false);}
@@ -273,7 +274,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
     <ModuleTitle topic="Screen previews" icon="Monitor" level={3}>Screen previews</ModuleTitle>
     <p>Open a 60-second read-only scrcpy window for the selected dedicated emulator. It is local-only, shows the whole emulator, and is not recorded or sent to MCP. Install scrcpy with Homebrew if it is missing.</p>
     <button disabled={disabled||!artifact||!inventory.pair?.[role].avd} onClick={async()=>{
-      if(!window.confirm('Show this dedicated test emulator locally for 60 seconds? Never use personal accounts or sensitive data.'))return;
+      if(!await confirmAction('Show this dedicated test emulator locally for 60 seconds? Never use personal accounts or sensitive data.'))return;
       setBusy(true);setError('');setResult(undefined);setScreens({});
       try{setJob(await adm<number>('device_lab_local_mirror',{project:project.id,role,artifact,seconds:60,approved:true}));}catch(e){setError(String(e));}finally{setBusy(false);}
     }}>Open continuous video</button>
@@ -333,7 +334,7 @@ function LivePreview({project,artifact,role,disabled}:{project:Project;artifact:
     return()=>{active=false;clearTimeout(timer);};
   },[job,project.id]);
   const authorize=async(next:boolean)=>{
-    if(next&&!window.confirm('Allow scoped AI access to ephemeral frames of this dedicated app? Do not display sensitive data.'))return;
+    if(next&&!await confirmAction('Allow scoped AI access to ephemeral frames of this dedicated app? Do not display sensitive data.'))return;
     try{await adm('device_lab_preview_consent',{project:project.id,enabled:next,approved:true});setEnabled(next);if(!next)setFrame('');}catch(e){setError(String(e));}
   };
   return <div><h3>Remote live preview</h3><p>Bounded 60-second preview; newest frame only. AI clients poll the scoped MCP tool. No retained video.</p>
@@ -376,10 +377,10 @@ function ContinuousVideo({project,artifact,disabled}:{project:Project;artifact:n
   };
   return <div><h3>Continuous video · Client / Tasker</h3>
     <p>Continuous H.264 capture → 12 FPS MJPEG target. Loopback-only, no video recordings. Install FFmpeg locally. A remote viewer needs a separately authorized secure tunnel; MCP manages the session, not the video bytes. Dedicated test accounts only.</p>
-    <button onClick={async()=>{try{if(!enabled&&!window.confirm('Authorize continuous video and scoped remote viewer access for dedicated test emulators only?'))return;await adm('device_lab_preview_consent',{project:project.id,enabled:!enabled,approved:true});setEnabled(!enabled);if(enabled)setStatus(undefined);}catch(e){setError(String(e));}}}>{enabled?'Revoke live sharing':'Authorize live sharing'}</button>
+    <button onClick={async()=>{try{if(!enabled&&!await confirmAction('Authorize continuous video and scoped remote viewer access for dedicated test emulators only?'))return;await adm('device_lab_preview_consent',{project:project.id,enabled:!enabled,approved:true});setEnabled(!enabled);if(enabled)setStatus(undefined);}catch(e){setError(String(e));}}}>{enabled?'Revoke live sharing':'Authorize live sharing'}</button>
     {roles.map(r=><label key={r}><input type="checkbox" checked={selected.includes(r)} disabled={job!==null||starting} onChange={e=>setSelected(old=>e.target.checked?[...old,r]:old.filter(x=>x!==r))}/>{r}</label>)}
     <button disabled={disabled||!enabled||!artifact||!selected.length||job!==null||starting} onClick={async()=>{
-      if(!window.confirm('Start continuous video of the selected verified dedicated app screens for 120 seconds?'))return;
+      if(!await confirmAction('Start continuous video of the selected verified dedicated app screens for 120 seconds?'))return;
       setStarting(true);setError('');setStatus(undefined);
       try{setJob(await adm<number>('queue',{project:project.id,kind:'device_lab',artifact,approved:true,steps:selected.map(role=>({role,action:'continuous_video',seconds:120}))}));}catch(e){setError(String(e));}finally{setStarting(false);}
     }}>Start video</button>

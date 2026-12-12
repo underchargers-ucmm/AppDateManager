@@ -21,6 +21,7 @@ export function inspectUi() {
 }
 
 export function interact(cmd: UiCommand, pickJob: (id: number) => boolean) {
+  if (document.querySelector('dialog[open], [aria-modal="true"]')) return false;
   if (cmd.operation === 'click') {
     const el = target(cmd.target);
     if (!el || el.matches(':disabled')) return false;

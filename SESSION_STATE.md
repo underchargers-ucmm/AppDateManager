@@ -1,5 +1,12 @@
 # Repository Session State
 
+## v0.5.5 action-feedback hardening — 2026-12-12
+
+- Owner approved ADM-first remediation. Based on main `12167de`. Consolidate all 39 remaining browser-native confirmation calls across 16 modules into a shared local modal. Default focus Cancel; Escape cancels; trusted local click required to approve; no remote UI targets; remote interaction blocked while a modal is open. Existing Host File Manager exact-plan confirmation and backend permission checks preserved.
+- Add explicit processing/response feedback for selected UI mutation requests, and more specific feedback in permissions, development access, approvals, test accounts and Web Lab. This is not proof every button in the app has been exercised.
+- Version 0.5.5 manifests synchronized; native signed build, click-through regression and deployment pending. Current installed v0.5.4 remains working except the reported enrollment defect. Preserve existing tunnel services, state, and emulators.
+
+
 ## Host File Manager action feedback remediation
 
 - Owner reported Enroll folder does nothing in installed v0.5.4; live MCP list_host_roots returned empty for all four projects. Native window.confirm is a suspected WebView issue, not a proven root cause.
