@@ -8,6 +8,8 @@
 - Remote Git keeps existing project configurations, provider credentials, and polling. Enrollment de-duplicates repeated requests while named project configurations can share a source.
 - A disposable Node fixture with no Git repository passed offline npm ci, preflight, tests, build, and artifact inspection. The pinned folder revision was c194955a5b0af4e604cfb7362c8976ffa138f5c5 and dist/app.txt had SHA-256 ca2d3ff6d5883dbc00de96c748a1ccc8f417a3a2425faf1c9c2196c3f1ccc660.
 - Linux regression passed 213 tests and 61 subtests with one macOS-only sandbox test skipped. The final artifact-inspection adjustment passed the 27-test focused source, workspace, and bridge suite. TypeScript and Vite passed.
+- Mac ADM job #3020 validated the implementation commit 8be2eedca63deb633293cf900d827b11727679be with 214 Python tests, 61 subtests, TypeScript, and Vite. The existing branch watcher fetched this commit and reported its duplicate automatic observation as skipped in job #3021. The installed MCP retained TSKR Android, TSKR Admin, Above All, and AppDateManager on main.
+- Mac build job #3023 ran the exact implementation commit and passed validation again. The configured ADM project has no build command and output paths for desktop packaging, so the job stopped before compilation. The release Mac's local signing workflow in docs/RELEASE_0_5_6.md is the remaining route for the signed updater and DMG.
 - Locked Cargo metadata reports 0.5.6. Linux cargo check stopped at missing GLib development metadata. ARM64 compilation, the signed installer, installed bridge acceptance, and mobile device acceptance require the release Mac. No updater has been published.
 
 ## v0.5.5 action-feedback hardening — 2026-12-12
