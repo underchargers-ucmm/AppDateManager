@@ -16,6 +16,8 @@ import adm_android
 import adm_remote
 import adm_permissions as permissions
 import adm_workflow as workflow
+import adm_cleanup as cleanup
+import adm_file_manager as host_files
 
 mcp = FastMCP("AppDateManager")
 WRITES = permissions.OPERATIONS
@@ -264,6 +266,7 @@ def get_adm_capabilities() -> dict:
                              "device_lab", "emulator_provisioning", "adm_ui_control", "build_log_search",
                              "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",
                              "project_toolchain", "android_sdk_packages", "project_environment", "development_files",
+                             "project_cleanup", "host_file_manager",
                              "terminal_recipes", "interactive_pty", "key_manager", "artifact_recovery", "physical_devices", "ota_classification", "local_release_approval", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames", "continuous_device_video", "retained_oauth_sessions"]}
 
 
@@ -366,6 +369,95 @@ def write_project_file(project: str, path: str, content: str, expected_sha256: s
     approved = routine_approval(project, approved)
     return call("workspace_write", {"project": project, "path": path, "content": content,
                                     "expected_sha256": expected_sha256, "approved": approved,"lease_id":lease_id,"fence":fence})
+
+
+@mcp.tool()
+def scan_project_cleanup(project: str, path: str = "", limit: int = 100) -> dict:
+    """Inventory an approved development workspace directory; no removal. Review candidates, not verified dead code."""
+    grant("scan_project_cleanup", project)
+    return cleanup.scan(project, caller(), path, limit)
+
+
+@mcp.tool()
+def get_cleanup_plan(project: str, scan_id: str, paths: list[str]) -> dict:
+    """Select exact scanned files and freeze a short-lived cleanup review. No removal."""
+    grant("scan_project_cleanup", project)
+    return cleanup.plan(project, caller(), scan_id, paths)
+
+
+@mcp.tool()
+def delete_project_files(project: str, plan_id: str, approved: bool = False,
+                         lease_id: str | None = None, fence: int | None = None) -> dict:
+    """After explicit Owner approval, remove exactly the reviewed files into recoverable quarantine. No permanent deletion."""
+    grant("delete_project_files", project)
+    return cleanup.remove(project, caller(), plan_id, approved, lease_id, fence)
+
+
+@mcp.tool()
+def get_cleanup_history(project: str, limit: int = 30) -> list[dict]:
+    """Read cleanup receipts for the authorized project only."""
+    grant("scan_project_cleanup", project)
+    return cleanup.history(project, caller(), limit)
+
+
+@mcp.tool()
+def restore_project_files(project: str, batch_id: str, paths: list[str], approved: bool = False,
+                          lease_id: str | None = None, fence: int | None = None) -> dict:
+    """Restore exact quarantined files after explicit approval, without overwriting existing files."""
+    grant("restore_project_files", project)
+    return cleanup.restore(project, caller(), batch_id, paths, approved, lease_id, fence)
+
+
+@mcp.tool()
+def list_host_roots(project: str) -> list[dict]:
+    """List locally enrolled host directories for this scoped project. Never enroll remotely."""
+    grant("scan_host_files", project)
+    return host_files.list_roots(project, caller())
+
+
+@mcp.tool()
+def list_host_directory(project: str, root_id: str, path: str = "", after: str = "", limit: int = 100) -> dict:
+    """Browse one enrolled directory, using relative paths and a continuation cursor."""
+    grant("scan_host_files", project)
+    return host_files.browse(project, caller(), root_id, path, after, limit)
+
+
+@mcp.tool()
+def scan_host_files(project: str, root_id: str, path: str = "", limit: int = 100) -> dict:
+    """Inventory bounded candidates and exact duplicate hashes; never remove files automatically."""
+    grant("scan_host_files", project)
+    return host_files.scan(project, caller(), root_id, path, limit)
+
+
+@mcp.tool()
+def read_host_file(project: str, root_id: str, path: str) -> dict:
+    """Read bounded eligible UTF-8 text within the locally enrolled root."""
+    grant("read_host_file", project)
+    return host_files.read(project, caller(), root_id, path)
+
+
+@mcp.tool()
+def prepare_host_file_operation(project: str, root_id: str, operation: Literal["remove", "move", "write", "restore"],
+                                scan_id: str | None = None, paths: list[str] | None = None,
+                                destination: str | None = None, content: str | None = None,
+                                batch_id: str | None = None) -> dict:
+    """Prepare an exact file plan; local ADM must approve it before execution."""
+    grant("manage_host_files", project)
+    return host_files.new_plan(project, caller(), root_id, operation, scan_id, paths, destination, content, batch_id)
+
+
+@mcp.tool()
+def execute_host_file_operation(project: str, root_id: str, plan_id: str, content: str | None = None) -> dict:
+    """Execute one exact locally approved plan; no remote approval shortcut or permanent purge."""
+    grant("manage_host_files", project)
+    return host_files.execute(project, caller(), root_id, plan_id, content)
+
+
+@mcp.tool()
+def get_host_cleanup_history(project: str, root_id: str) -> list[dict]:
+    """Read recoverable removal and move receipts for this enrolled root."""
+    grant("scan_host_files", project)
+    return host_files.history(project, caller(), root_id)
 
 
 @mcp.tool()

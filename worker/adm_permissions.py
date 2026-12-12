@@ -15,9 +15,11 @@ PROTOCOL = 6
 ROUTINE = frozenset({
     "fetch_repository", "run_tests", "start_build", "cancel_build", "retry_build", "run_preflight",
     "verify_project_signing", "run_device_lab", "provision_emulators", "control_adm_ui", "export_artifacts", "refresh_android_sdk",
-    "prepare_project_workspace", "read_regression_guard", "read_cloud_context", "read_browser_lab",
+    "scan_project_cleanup", "prepare_project_workspace", "read_regression_guard", "read_cloud_context", "read_browser_lab",
 })
 APPROVAL = frozenset({
+    "delete_project_files", "restore_project_files",
+    "scan_host_files", "read_host_file", "manage_host_files",
     "run_standalone_qa", "publish_ota", "rollback_release", "update_project_release_config", "rollout_release", "distribute_artifact",
     "reconcile_release", "capture_ota_baseline", "remove_test_media", "install_project_node", "install_android_sdk",
     "update_project_environment", "read_project_files", "write_project_file", "start_project_terminal", "write_regression_guard", "queue_cloud_metadata", "sync_cloud_metadata", "coordinate_cloud_lease", "install_browser_runtime", "run_browser_lab", "view_device_live_frames", "verify_retained_oauth_session", "manage_device_video",
@@ -75,7 +77,7 @@ def save(name, policy, expected, routine=False, selected=None):
                     existing = {project: operations for project in scopes}
                 except (ValueError, OSError):
                     pass
-            policy = {project: sorted(ROUTINE | (set(existing.get(project, [])) & APPROVAL)) for project in selected}
+            policy = {project: sorted(ROUTINE | (set(existing.get(project, [])) & OPERATIONS)) for project in selected}
         if not isinstance(policy, dict) or len(policy) > 200:
             raise ValueError("Choose the projects and operations to authorize")
         for project, operations in policy.items():
@@ -241,7 +243,7 @@ def attach(name):
 
 
 PROFILES = ("read_only", "standard_development", "full_development")
-READ = frozenset({"read_project_files", "read_project_keys", "read_regression_guard", "read_cloud_context", "read_browser_lab"})
+READ = frozenset({"scan_project_cleanup", "read_project_files", "read_project_keys", "read_regression_guard", "read_cloud_context", "read_browser_lab"})
 STANDARD = READ | frozenset({
     "fetch_repository", "run_tests", "start_build", "cancel_build", "retry_build", "run_preflight",
     "prepare_project_workspace", "read_project_files", "write_project_file", "read_regression_guard",

@@ -1288,6 +1288,18 @@ def call(action, data):
         if action == "key_manager_list":
             return adm_keys.listing(data.get("project"), data.get("id"))
         return adm_keys.mutate(data["operation"], data)
+    if action in ("host_file_status", "host_file_enroll", "host_file_revoke", "host_file_approve"):
+        import adm_file_manager as host_files
+        if data.get("_actor"):
+            raise ValueError("Host file enrollment and approval are local desktop operations")
+        project = data["project"]
+        if action == "host_file_status":
+            return host_files.local_status(project)
+        if action == "host_file_enroll":
+            return host_files.enroll(project, data["path"], data["mode"], data.get("confirmed"))
+        if action == "host_file_revoke":
+            return host_files.revoke(project, data["root_id"], data.get("confirmed"))
+        return host_files.approve(project, data["root_id"], data["plan_id"], data.get("confirmed"))
     if action in ("project_access", "save_project_access"):
         import adm_permissions
         if action == "project_access":

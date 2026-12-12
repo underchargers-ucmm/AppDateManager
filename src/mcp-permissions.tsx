@@ -1,6 +1,7 @@
 import {ModuleTitle} from './module-guide';
 import {useCallback, useEffect, useState} from 'react';
 import {adm, stamp, type Project} from './adm';
+import {HostFileManager} from './host-file-manager';
 
 type Policy = Record<string, string[]>;
 type Access = {
@@ -60,7 +61,7 @@ export function McpPermissions({projects}: {projects: Project[]}) {
     const grants = all ? operationCatalog(access) : access.routine;
     setPolicy(previous => {
       const next = {...previous};
-      for (const id of ids) next[id] = [...new Set([...(next[id] ?? []), ...grants])];
+      for (const id of ids) next[id] = all ? [...grants] : [...new Set([...(next[id] ?? []), ...grants])];
       return next;
     });
     setNotice(all ? 'All available grants selected in draft. Review and save to authorize.' : 'Routine grants selected in draft. Separate grants were not changed.');
@@ -134,6 +135,7 @@ export function McpPermissions({projects}: {projects: Project[]}) {
         </button>
       </div>
     </>}
+    <HostFileManager projects={projects}/>
   </section>;
 }
 

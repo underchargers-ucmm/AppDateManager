@@ -1,5 +1,11 @@
 # Repository Session State
 
+## Pending 0.5.4 validation
+
+- Host File Manager and project cleanup candidate based on `82d7132`. Explicit local directory enrollment, scoped MCP operations, reviewed batch approval, reversible quarantine and restore; All Permissions includes new grants. No live folder grants or removal performed.
+- Validation: isolated tests previously reported 19/19; full worker suite, frontend build, macOS installation and live acceptance required before marking complete. Owner authorized local install and main push on December 12, 2026. Preserve existing data and signing configuration.
+- See docs/HOST_FILE_MANAGER.md and docs/PROJECT_CLEANUP.md.
+
 ## Current Baseline
 
 - Repository: underchargers-ucmm/AppDateManager
