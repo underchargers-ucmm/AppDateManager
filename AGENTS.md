@@ -70,3 +70,8 @@ Keep diagnostics in the assigned Device Lab queue. Restore display on the origin
 ### Streaming and network acceptance
 
 Use a dedicated synthetic application when testing automatic evidence. Keep capture consent local and bound to project, role and signed APK hash. Preserve the worker process guard, stream limits and exact device grants. Never infer device throughput from host tests or emulator presets. Use the owner's existing connection for acceptance. Native installation and release builds require separate owner handling.
+
+
+## Mandatory action feedback QA
+
+Every interactive mutation must use a visible in-app review when consequential (do not rely on browser-native window.confirm), explicit submitting state with duplicate-submit prevention, persisted-state verification where available, and visible success/cancellation/failure feedback. Keep local consent and exact-plan approval intact. Validate click → confirm → submit → result, cancellation, duplicate click, errors, and refresh/reopen persistence in the actual desktop UI before marking UI QA complete. Apply to new and revised modules; audit existing legacy actions separately.

@@ -1,5 +1,12 @@
 # Repository Session State
 
+## Host File Manager action feedback remediation
+
+- Owner reported Enroll folder does nothing in installed v0.5.4; live MCP list_host_roots returned empty for all four projects. Native window.confirm is a suspected WebView issue, not a proven root cause.
+- Replace Host File Manager enroll/revoke/approve with explicit in-app review, single-flight submission, saved-state readback and accessible status/error/cancel messages. Preserve local-only authorization and exact plan semantics. No real enrollment, file removal or installation performed by this patch.
+- Native build, actual click-through acceptance and broader legacy action-feedback audit remain pending. Do not describe native QA as passed based on compile tests.
+
+
 ## v0.5.4 source checkpoint — 2026-12-12
 
 - Host File Manager and project cleanup candidate based on `82d7132`. Explicit local directory enrollment, scoped MCP operations, reviewed batch approval, reversible quarantine and restore; All Permissions includes new grants. No live folder grants or removal performed.
