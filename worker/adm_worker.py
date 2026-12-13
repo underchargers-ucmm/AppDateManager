@@ -293,7 +293,8 @@ def prepare_android(runner, checkout, cwd, project, sha):
                 runner.log("Reusing Expo Android native project")
             else:
                 clean_tracked(runner, checkout, sha)
-                package = contained(cwd, "package.json")
+                package = cwd / "package.json"
+                contained(cwd, "package.json")
                 if package.is_symlink() or not package.is_file():
                     raise ValueError("Expo prebuild requires a regular package.json")
                 original_package = package.read_bytes()
