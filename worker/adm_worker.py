@@ -243,6 +243,28 @@ def expo_config_preflight(runner, cwd, project):
     runner.log("Expo configuration preflight passed (configuration values omitted)")
 
 
+def restore_expo_prebuild_scripts(package, original):
+    """Undo only Expo's known start-to-run script rewrites in the build checkout."""
+    if package.is_symlink() or not package.is_file():
+        raise ValueError("Expo prebuild replaced package.json with an unsafe path")
+    current = package.read_bytes()
+    if current == original:
+        return
+    before, after = json.loads(original), json.loads(current)
+    expected = json.loads(original)
+    changed = False
+    for platform in ("android", "ios"):
+        old = f"expo start --{platform}"
+        new = f"expo run:{platform}"
+        if (before.get("scripts", {}).get(platform) == old
+                and after.get("scripts", {}).get(platform) == new):
+            expected["scripts"][platform] = new
+            changed = True
+    if not changed or after != expected:
+        raise ValueError("Expo prebuild changed package.json beyond permitted native script rewrites")
+    package.write_bytes(original)
+
+
 def prepare_android(runner, checkout, cwd, project, sha):
     if runner.env.get("ANDROID_HOME") and runner.env.get("ANDROID_SDK_ROOT") not in (None, runner.env["ANDROID_HOME"]):
         raise ValueError("ANDROID_HOME and ANDROID_SDK_ROOT point to different installations")
@@ -270,8 +292,16 @@ def prepare_android(runner, checkout, cwd, project, sha):
             if fingerprint and stamp.is_file() and stamp.read_text() == fingerprint and (native / "gradlew").is_file():
                 runner.log("Reusing Expo Android native project")
             else:
+                clean_tracked(runner, checkout, sha)
+                package = contained(cwd, "package.json")
+                if package.is_symlink() or not package.is_file():
+                    raise ValueError("Expo prebuild requires a regular package.json")
+                original_package = package.read_bytes()
+                stamp.unlink(missing_ok=True)
                 runner.run(cwd, ["npx", "--no-install", "expo", "prebuild", "--clean", "--platform", "android", "--no-install"],
                            "Generate Android project with the existing Expo configuration")
+                restore_expo_prebuild_scripts(package, original_package)
+                clean_tracked(runner, checkout, sha)
                 stamp.write_text(fingerprint or "")
         if project["ota"]["channel"]:
             # Expo CNG does not set the EAS build channel on local Gradle builds.
