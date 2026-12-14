@@ -4,6 +4,7 @@
 # Later updates go through ADM itself (Settings → MCP access → ADM maintenance, or start_adm_self_update).
 #
 # Usage: bash bootstrap-0.5.8.sh <full commit SHA on main>
+#        ADM_PYTHON=/path/to/python bash bootstrap-0.5.8.sh <sha>   (choose the worker Python explicitly)
 #
 # What it does: checks tools and disk space, verifies the pinned commit is on main, then runs the supervisor:
 # worker tests, npm ci + build, native Tauri build, bundle + codesign + isolated worker smoke checks,
@@ -16,6 +17,34 @@ STATE="$HOME/Library/Application Support/com.underchargers.appdatemanager"
 SHA=${1:-${ADM_BOOTSTRAP_SHA:-}}
 fail() { printf '\n✗ %s\n' "$1" >&2; exit 1; }
 ok() { printf '✓ %s\n' "$1"; }
+
+# The supervisor runs on this interpreter: it needs Python 3.11+ and the mcp package (tests, MCP probe).
+python_ok() { [ -x "$1" ] && "$1" -c 'import sys, mcp; assert sys.version_info >= (3, 11)' >/dev/null 2>&1; }
+find_python() {
+  if [ -n "${ADM_PYTHON:-}" ]; then
+    python_ok "$ADM_PYTHON" && { echo "$ADM_PYTHON"; return 0; }
+    echo "ADM_PYTHON=$ADM_PYTHON is not an executable Python 3.11+ with the mcp package." >&2; return 1
+  fi
+  local plist="$HOME/Library/LaunchAgents/com.underchargers.appdatemanager.worker.plist" found candidate
+  local candidates=()
+  # Only stdout of a successful lookup is a path; PlistBuddy prints its errors on stdout too.
+  if [ -f "$plist" ] && [ -x /usr/libexec/PlistBuddy ] &&
+     found=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$plist" 2>/dev/null); then
+    candidates+=("$found")
+  fi
+  candidates+=("$HOME/.venvs/adm-qa/bin/python")
+  for candidate in python3.13 python3.12 python3.11 python3; do
+    found=$(command -v "$candidate" 2>/dev/null) && candidates+=("$found")
+  done
+  candidates+=(/opt/homebrew/bin/python3 /usr/local/bin/python3)
+  for candidate in "${candidates[@]}"; do
+    python_ok "$candidate" && { echo "$candidate"; return 0; }
+  done
+  echo "No Python 3.11+ with the mcp package found (tried: ${candidates[*]})." >&2
+  echo "Set ADM_PYTHON=/path/to/python, or install it: python3 -m pip install 'mcp<2'" >&2
+  return 1
+}
+if [ "${1:-}" = "--find-python" ]; then find_python; exit; fi
 
 [[ $SHA =~ ^[0-9a-f]{40}$ ]] || fail "Pass the reviewed 40-character main commit: bash bootstrap-0.5.8.sh <sha>"
 [ "$(uname)" = Darwin ] || fail "Run this on the Mac that has ADM installed."
@@ -35,11 +64,8 @@ FREE_GB=$(df -g "$HOME" | awk 'NR==2 {print $4}')
 [ "$FREE_GB" -ge 10 ] || fail "At least 10 GB free disk space is needed for the build (found ${FREE_GB} GB)."
 ok "Disk: ${FREE_GB} GB free"
 
-# The login worker's interpreter runs the supervisor, so tests and the MCP probe use ADM's own dependencies.
-PY=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' \
-  "$HOME/Library/LaunchAgents/com.underchargers.appdatemanager.worker.plist" 2>/dev/null || command -v python3)
-"$PY" -c 'import sys; assert sys.version_info >= (3, 11)' 2>/dev/null || fail "$PY must be Python 3.11 or newer."
-"$PY" -c 'import mcp' 2>/dev/null || fail "$PY lacks the MCP package. Install it with: \"$PY\" -m pip install 'mcp<2'"
+# The supervisor, its tests and the MCP probe run on ADM's worker Python (override with ADM_PYTHON=...).
+PY=$(find_python) || fail "No usable Python for the supervisor (see above)."
 ok "Worker Python: $PY ($("$PY" -V 2>&1))"
 pgrep -f "self-maintain.*adm_self_update.py run" >/dev/null && fail "An ADM self-maintenance run is already active."
 

@@ -16,6 +16,7 @@ import sys
 import time
 import uuid
 
+import adm_store as store
 from adm_store import ROOT
 
 TERMINAL_APP = pathlib.Path("/System/Applications/Utilities/Terminal.app")
@@ -65,7 +66,8 @@ class AppleTerminal:
     def launch_command(self, folder, session, cwd):
         env = f"ZDOTDIR={shlex.quote(str(folder))} ADM_SESSION={session} ADM_DIR={shlex.quote(str(folder))}"
         return (f"cd -- {shlex.quote(str(cwd))} && exec /usr/bin/env {env} "
-                f"/usr/bin/script -q {shlex.quote(str(folder / 'session.log'))} /bin/zsh -l -i")
+                # BSD script flushes its log only every 30 s by default; -t 0 writes each event so readiness and output are live.
+                f"/usr/bin/script -q -t 0 {shlex.quote(str(folder / 'session.log'))} /bin/zsh -l -i")
 
     def tab(self, tty):
         return (f'set found to missing value\nrepeat with w in windows\nrepeat with t in tabs of w\n'
@@ -166,8 +168,12 @@ def available():
     """Reason the visible Terminal cannot be used, or None."""
     if BACKEND is None:
         return "No Terminal backend"
-    if isinstance(BACKEND, AppleTerminal) and (sys.platform != "darwin" or not TERMINAL_APP.is_dir()):
-        return "Native Terminal.app needs macOS"
+    if isinstance(BACKEND, AppleTerminal):
+        if sys.platform != "darwin" or not TERMINAL_APP.is_dir():
+            return "Native Terminal.app needs macOS"
+        # Tests, fixtures and smoke checks run on a temporary state folder: they must never open owner windows.
+        if os.environ.get("ADM_NATIVE_TERMINAL") == "off" or ROOT != store.DEFAULT_ROOT:
+            return "Native Terminal.app is only driven by the installed ADM (this run uses isolated state)"
     return None
 
 
@@ -426,5 +432,5 @@ def revoke_all():
 
 def diagnostics():
     reason = available()
-    result = BACKEND.diagnostics() if BACKEND else {}
+    result = BACKEND.diagnostics() if BACKEND and not reason else {}
     return {**result, "available": reason is None, "reason": reason, "sessions": len(records())}

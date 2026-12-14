@@ -63,6 +63,8 @@ Large and binary transfers: write 4 MiB base64 chunks with `mode="offset"` at th
 
 ## Native Terminal (0.5.8)
 
+Tests, fixtures and the supervisor's smoke checks run on a temporary state folder; the real Terminal.app backend refuses to run there (and whenever `ADM_NATIVE_TERMINAL=off`), so automated runs never open windows on the owner's desktop. Only the installed ADM, using its real state folder, drives Terminal.app.
+
 `host_run` and the `native_terminal` tool can run commands in a visible Terminal.app window. Settings → MCP access → Owner host access → **Native Terminal**: *Visible Terminal* (default) or *Background*. `host_run(mode="preference")` follows that setting and falls back to the background shell with `fallback_reason` when Terminal is unavailable; `mode="visible"` fails instead of falling back.
 
 - Each session runs `/usr/bin/script` recording a login `zsh`. ADM's prompt hooks print markers so output and exit status come from the real shell, never from inference.
@@ -91,7 +93,7 @@ SHA=<full main commit>; curl -fsSL "https://raw.githubusercontent.com/undercharg
 
 The script itself is downloaded from that commit. It then:
 
-1. checks Xcode command line tools, git, Node 18+, Rust, 10 GB free disk, and that the login worker's Python is 3.11+ with the `mcp` package (it prints the exact fix when something is missing and changes nothing);
+1. checks Xcode command line tools, git, Node 18+, Rust and 10 GB free disk, and picks the worker Python: `ADM_PYTHON` if set, else the login worker's interpreter (when its LaunchAgent exists), `~/.venvs/adm-qa/bin/python`, then `python3.13`…`python3` on PATH and Homebrew. Each candidate must be Python 3.11+ with `mcp`. Missing pieces are reported with the fix and nothing is changed;
 2. clones main, verifies the commit exists and is on main, and runs `git fsck`;
 3. asks once for confirmation, then starts the 0.5.8 supervisor pinned to that commit: worker tests, `npm ci`, frontend build, `tauri build`, bundle file checks, `codesign --verify` (ADM is ad-hoc signed), an isolated worker smoke test, verified app and database backups, atomic swap, worker/tunnel/app restart, health and permission checks, automatic rollback;
 4. follows the supervisor until it finishes and prints the result, the log location and recovery steps on failure.

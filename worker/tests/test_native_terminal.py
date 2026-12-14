@@ -28,7 +28,10 @@ class FakeTerminal:
         self.tabs, self.titles, self.closed = {}, {}, []
 
     def launch_command(self, folder, session, cwd):
+        if sys.platform == "darwin":  # the exact production chain: BSD script + /bin/zsh
+            return native.AppleTerminal.launch_command(self, folder, session, cwd)
         env = f"ZDOTDIR={shlex.quote(str(folder))} ADM_SESSION={session} ADM_DIR={shlex.quote(str(folder))}"
+        # util-linux script: -f flushes each write, -c runs the command (BSD takes the command after the file).
         return (f"cd -- {shlex.quote(str(cwd))} && exec env {env} "
                 f"script -q -f -c 'zsh -l -i' {shlex.quote(str(folder / 'session.log'))}")
 
@@ -68,6 +71,8 @@ class FakeTerminal:
         with contextlib.suppress(ProcessLookupError):
             process.kill()
         process.wait(5)
+        with contextlib.suppress(OSError):
+            os.close(master)
         self.closed.append(tty)
         return "closed"
 
@@ -169,6 +174,41 @@ class NativeTerminalTests(unittest.TestCase):
         self.assertEqual(host.terminal_mode(), "visible")
         host.set_terminal_mode("background")
         self.assertEqual(host.status()["terminal_mode"], "background")
+
+
+class NativeTerminalIsolationTests(unittest.TestCase):
+    """Tests and fixtures must never reach the owner's real Terminal.app."""
+
+    def test_real_backend_refuses_isolated_state_and_explicit_off(self):
+        real = native.AppleTerminal()
+        with mock.patch.object(native, "BACKEND", real), mock.patch.object(native.sys, "platform", "darwin"), \
+                mock.patch.object(native, "TERMINAL_APP", pathlib.Path(tempfile.gettempdir())), \
+                mock.patch.object(real, "osa", side_effect=AssertionError("osascript must not run")):
+            with mock.patch.object(native, "ROOT", pathlib.Path(tempfile.gettempdir()) / "adm-test-state"):
+                self.assertIn("isolated state", native.available())
+                with self.assertRaisesRegex(ValueError, "isolated state"):
+                    native.open_session("p", "Test", tempfile.gettempdir())
+                self.assertFalse(native.diagnostics()["available"])
+            with mock.patch.object(native, "ROOT", store.DEFAULT_ROOT), mock.patch.dict(os.environ):
+                os.environ.pop("ADM_NATIVE_TERMINAL", None)  # the supervisor's test run sets it
+                self.assertIsNone(native.available())  # the installed ADM keeps visible Terminal
+                with mock.patch.dict(os.environ, {"ADM_NATIVE_TERMINAL": "off"}):
+                    self.assertIn("isolated state", native.available())
+
+    def test_production_launch_uses_bsd_script_with_live_flush(self):
+        command = native.AppleTerminal().launch_command(pathlib.Path("/tmp/s"), "abc", pathlib.Path("/tmp/w"))
+        self.assertIn("/usr/bin/script -q -t 0 /tmp/s/session.log /bin/zsh -l -i", command)
+        self.assertNotIn(" -c ", command)
+
+    def test_host_run_subprocess_falls_back_to_background_under_test_state(self):
+        with tempfile.TemporaryDirectory() as folder:
+            code = ("import adm_native_terminal as n, sys; "
+                    "n.BACKEND = n.AppleTerminal(); n.sys.platform = 'darwin'; n.TERMINAL_APP = __import__('pathlib').Path('/'); "
+                    "print(n.available())")
+            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                                 env={**os.environ, "ADM_DATA_DIR": folder,
+                                      "PYTHONPATH": str(pathlib.Path(__file__).resolve().parents[1])}).stdout
+            self.assertIn("isolated state", out)
 
 
 if __name__ == "__main__":

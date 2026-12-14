@@ -218,7 +218,7 @@ class Run:
             self.write("tests skipped by request\n")
             return
         with tempfile.TemporaryDirectory(prefix="adm-self-test-") as state_dir:
-            env = self.env({"PYTHONPATH": str(src / "worker"), "ADM_DATA_DIR": state_dir})
+            env = self.env({"PYTHONPATH": str(src / "worker"), "ADM_DATA_DIR": state_dir, "ADM_NATIVE_TERMINAL": "off"})
             self.sh([sys.executable, "-m", "unittest", "discover", "-s", "worker/tests"], cwd=src, env=env)
         self.sh(["npm", "ci", "--no-audit", "--no-fund"], cwd=src, env=self.env(), timeout=1800)
         self.sh(["npm", "run", "build"], cwd=src, env=self.env(), timeout=1800)

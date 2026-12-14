@@ -1,5 +1,22 @@
 # Repository Session State
 
+## v0.5.8 bootstrap blockers fixed — 2026-12-14
+
+- The first real Mac bootstrap at 867ee13 aborted safely before replacing the app: 199 tests ran with 2 errors in test_native_terminal, and real Terminal.app windows opened. The owner verified `$HOME/.venvs/adm-qa/bin/python` (3.12.16, mcp imports). The Mac is still on 0.5.6.
+- BUG-01 interpreter: `PY=$(PlistBuddy … || command -v python3)` captured PlistBuddy's "Does Not Exist" stdout into the path. `find_python` now tries, in order:
+  - `ADM_PYTHON` (if set and invalid, it fails clearly);
+  - the LaunchAgent's interpreter, only when the plist exists;
+  - `~/.venvs/adm-qa/bin/python`;
+  - python3.13…python3 on PATH;
+  - Homebrew / `/usr/local`.
+
+  Each candidate must be 3.11+ with mcp. Tests: worker/tests/test_bootstrap.py (fake interpreters: missing LaunchAgent, override, invalid override, PATH fallback, nothing usable).
+- BUG-02 readiness: production bug. macOS `/usr/bin/script` flushes its log every 30 s by default, so the 15 s readiness check could never pass. The launch command is now `/usr/bin/script -q -t 0 <log> /bin/zsh -l -i`. The fake test backend used GNU `script -c` syntax; on macOS it now runs the exact production launch command, and on Linux the util-linux form.
+- BUG-03 real windows: the MCP stdio test ran `host_run` in a worker subprocess with the default Visible preference, which reached the real AppleTerminal. `available()` now refuses the real backend unless the state folder is the installed ADM's (`ROOT == DEFAULT_ROOT`) and `ADM_NATIVE_TERMINAL` is not `off`. Diagnostics no longer call osascript in that case, and the supervisor's test run sets `ADM_NATIVE_TERMINAL=off`. Production Visible remains the default. The fake backend now closes its pty fds.
+- Validation (Linux): pytest 244 passed, 1 skipped, 72 subtests. The supervisor-style `unittest discover` (isolated ADM_DATA_DIR, ADM_NATIVE_TERMINAL=off) ran 205 tests OK with 1 skipped. npm build and shellcheck pass. Not re-run on a Mac yet.
+- Owner cleanup: close any leftover "ADM ·" Terminal windows from the failed run. They point at deleted temporary folders.
+- Next action on the Mac: the bootstrap command recorded below.
+
 ## v0.5.8 installation readiness — 2026-12-14
 
 - Based on d2b0def. Source only; no Mac attached to this cloud session. The Mac still runs 0.5.6; nothing was built, installed or restarted there.
