@@ -848,6 +848,7 @@ class LabRun:
 
     def foreground(self, base):
         state = self.text(base + ["shell", "dumpsys", "activity", "activities"], "Verify foreground app")
+        state = diag.primary_display(state, r"^Display #(\d+)\b")
         rows = [line for line in state.splitlines() if "topResumedActivity" in line or "mResumedActivity" in line]
         packages = {match for line in rows for match in re.findall(r"([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+", line)}
         if packages == {self.package}:
@@ -963,7 +964,7 @@ class LabRun:
                     return current
                 saved = {"row":row,"state":current}
                 put_setting(db,key,saved)
-        if action == "display_layout" and "ignore_request" not in saved.get("layout", {}):
+        if action == "display_layout" and "fixed_rotation" not in saved.get("layout", {}):
             if "layout" not in saved:
                 saved["layout"] = diag.layout(shell)
             try:
@@ -971,7 +972,13 @@ class LabRun:
             except Failed:
                 policy = None  # Older images only support user-rotation.
             if policy is not None:
-                saved["layout"]["ignore_request"] = policy
+                saved["layout"].setdefault("ignore_request", policy)
+            try:
+                fixed = shell(["wm", "fixed-to-user-rotation"])
+            except Failed:
+                fixed = None
+            if fixed in ("default", "enabled", "disabled", "enabled_if_no_auto_rotation"):
+                saved["layout"]["fixed_rotation"] = fixed
             with database() as db:
                 put_setting(db, key, saved)
         if action=="display_layout":
@@ -983,6 +990,8 @@ class LabRun:
                 desired["angle"] = str(angle ^ int(width > height))
             if "ignore_request" in saved["layout"]:
                 desired["ignore_request"] = saved["layout"]["ignore_request"] if desired["auto"] == "1" else "true"
+            if "fixed_rotation" in saved["layout"]:
+                desired["fixed_rotation"] = saved["layout"]["fixed_rotation"] if desired["auto"] == "1" else "enabled"
             if step["cutout"]!="keep":
                 desired["cutout"] = step["cutout"]
             self.report["simulated"] = True
@@ -1102,6 +1111,7 @@ class LabRun:
             expected = step.get("orientation", "auto").removeprefix("reverse_")
             for _ in range(12):
                 raw = self.text(base+["shell","dumpsys","window","displays"],"Read Android display geometry",limit=2097152)
+                raw = diag.primary_display(raw, r"^[ \t]*Display: mDisplayId=(\d+)\b")
                 viewport = diag.viewport(raw)
                 if expected == "auto" or viewport and viewport["orientation"] == expected:
                     break

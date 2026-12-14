@@ -104,6 +104,7 @@ def test_rotate_tracks_baseline_and_actual_size(tmp_path, monkeypatch):
     settings = {"accelerometer_rotation": "1", "user_rotation": "0", "font_scale": "1"}
     original = settings.copy()
     policy = ["false"]
+    fixed = ["default"]
 
     def text(args, *_, **kwargs):
         cmd = args[2:]
@@ -112,6 +113,10 @@ def test_rotate_tracks_baseline_and_actual_size(tmp_path, monkeypatch):
         if cmd[:2] == ["settings", "put"]:
             settings[cmd[-2]] = cmd[-1]
             return ""
+        if cmd[:2] == ["wm", "fixed-to-user-rotation"]:
+            if len(cmd) == 3:
+                fixed[0] = cmd[2]
+            return fixed[0]
         if cmd[:2] == ["wm", "get-ignore-orientation-request"]:
             return "ignoreOrientationRequest " + policy[0] + " for displayId=0"
         if cmd[:2] == ["wm", "set-ignore-orientation-request"]:
@@ -125,7 +130,9 @@ def test_rotate_tracks_baseline_and_actual_size(tmp_path, monkeypatch):
         if cmd[0] == "wm":
             return "Physical size: 1080x2400" if cmd[1] == "size" else "Physical density: 420"
         if cmd[0] == "dumpsys":
-            return "private title cur=" + ("2400x1080" if policy[0] == "true" and settings["user_rotation"] == "1" else "1080x2400")
+            rotated = fixed[0] == "enabled" and policy[0] == "true" and settings["user_rotation"] == "1"
+            return ("Display: mDisplayId=2\ncur=2160x3840\nDisplay: mDisplayId=0\nprivate title cur="
+                    + ("2400x1080" if rotated else "1080x2400"))
         assert cmd[:3] == ["cmd", "overlay", "list"]
         return ""
 
@@ -134,7 +141,7 @@ def test_rotate_tracks_baseline_and_actual_size(tmp_path, monkeypatch):
     assert result["viewport"] == dict(width=2400, height=1080, orientation="landscape")
     assert "private" not in json.dumps(result)
     run.step(dict(action="display_reset", role="client"), 2)
-    assert settings == original and policy == ["false"]
+    assert settings == original and policy == ["false"] and fixed == ["default"]
     assert diag.viewport("no geometry") is None
 
 

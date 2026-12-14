@@ -10,6 +10,19 @@ import adm_store
 from adm_device_lab import parse_devices, validate_pair, verification_rows
 
 class DeviceLabTests(unittest.TestCase):
+    def test_foreground_is_bound_to_the_primary_display(self):
+        import adm_device_lab as device_lab
+        run = object.__new__(device_lab.LabRun)
+        run.package = "example.app"
+        for primary, secondary in (("example.app", "other.app"), ("other.app", "example.app")):
+            run.text = lambda *_: (f"Display #2 (activities)\n topResumedActivity={secondary}/.Main\n"
+                                   f"Display #0 (activities)\n topResumedActivity={primary}/.Main")
+            if primary == run.package:
+                self.assertEqual(run.foreground([]), {run.package})
+            else:
+                with self.assertRaises(ValueError):
+                    run.foreground([])
+
     def test_profiles(self):
         pair = {"client": {"avd": "Client", "serial": "emulator-5554"}, "tasker": {"avd": "Tasker", "serial": "emulator-5556"}}
         self.assertEqual(validate_pair(pair), pair)

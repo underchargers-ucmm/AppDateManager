@@ -266,16 +266,29 @@ def apply_layout(shell, target):
                 shell(["cmd","overlay",command,"--user","0",PREFIX+name])
     if "ignore_request" in target:
         shell(["wm", "set-ignore-orientation-request", target["ignore_request"]])
+    if "fixed_rotation" in target:
+        shell(["wm", "fixed-to-user-rotation", target["fixed_rotation"]])
     shell(["wm", "user-rotation", "lock", target["angle"]])
     if target["auto"] == "1":
         shell(["wm", "user-rotation", "free"])
     for _ in range(10):
         actual = layout(shell)
         if all(actual[k] == target[k] for k in ("angle", "auto", "cutout")):
-            if "ignore_request" not in target or orientation_policy(shell) == target["ignore_request"]:
+            if (("ignore_request" not in target or orientation_policy(shell) == target["ignore_request"])
+                    and ("fixed_rotation" not in target or shell(["wm", "fixed-to-user-rotation"]) == target["fixed_rotation"])):
                 return actual
         time.sleep(0.2)
     raise ValueError("Layout mismatch. Restore display on original AVD")
+
+
+def primary_display(raw, header):
+    sections = re.split(header, raw, flags=re.MULTILINE)
+    if len(sections) == 1:
+        return raw
+    matches = [body for ident, body in zip(sections[1::2], sections[2::2]) if ident == "0"]
+    if len(matches) != 1:
+        raise ValueError("Cannot identify a unique primary Android display")
+    return matches[0]
 
 
 def viewport(raw):

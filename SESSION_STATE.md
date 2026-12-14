@@ -1,5 +1,12 @@
 # Repository Session State
 
+## Device display follow-up · 2026-12-14
+
+- The Mac installed bfb3c0d6eec0b015743a455dd44e4e434546d759 as 0.5.10 through self-maintenance. Linux 251 passed, 1 skipped. Recovery job 3699 verified TRIF artifact 370 from compilation 3689, package trif.app 1.0.0 (1), SHA-256 3a2ac4232afbe6f9e8b1a715c936ec8717c94236d91a6d040dfa7231b20f700a, QA provenance true. Job 3703 verified streamed installation and installed bytes on 5560, then foreground verification stopped on a second display.
+- All five AVD configs checked. TSKR 5554 and 5556 passed jobs 3702 and 3706 with resize to 1080 × 2400, landscape 2400 × 1080 across restart, portrait and restoration to 1080 × 1920 at 420 dpi. Standalone-QA has portrait 1080 × 2400 at 420 dpi, no extra display and no assigned project role. No standalone control attempted.
+- TRIF 5560 had an extra 2160 × 3840 display and mixed primary and secondary app records. 5562 reported NOSENSOR despite a rotation lock. Job 3707 reset both baselines and 3710 stopped 5560. Backed up its AVD config to config.ini.adm-20261214121128, disabled only its extra display and selected cold boot. No user data wiped.
+- 0.5.11 selects primary display 0 for geometry and app checks, rejects ambiguous display records and saves/restores fixed-to-user-rotation for images that support it. Linux device suites 68 passed, 10 subtests. TypeScript and Vite passed. Native checks pending.
+
 ## 0.5.9 Mac acceptance · 2026-12-14
 
 - Pushed 5733ad586b2eb0ceaf7832e0df9cc8776de0f073 fast-forward to main. Final Linux run on this commit: 251 passed, 1 skipped, 72 subtests. TypeScript and Vite passed.
