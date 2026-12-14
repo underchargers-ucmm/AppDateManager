@@ -1,5 +1,16 @@
 # Repository Session State
 
+## v0.5.8 installed on the Mac — 2026-12-14
+
+- Owner ran the pinned bootstrap for 9744d0de286f4f6688e5b50fcc2c4d64c59cf7cb with `ADM_PYTHON=$HOME/.venvs/adm-qa/bin/python`. Owner's Terminal output:
+  - preflight passed: git 2.56.1, node v24.22.2, cargo 1.100.1, Xcode CLT, 35 GB free, Python 3.12.16;
+  - source integrity verified;
+  - supervisor state `succeeded done`;
+  - "ADM 0.5.8 installed from 9744d0d…".
+- So on macOS the worker tests (including the native Terminal contract tests), Tauri build, codesign verify, smoke test, backup, swap, restart and health checks all passed inside the supervisor. Acceptance step I1 passed. The full supervisor log is on the Mac at `~/Library/Application Support/com.underchargers.appdatemanager/self-maintain/log.txt`.
+- Owner reports that Owner Host Access and the macOS prompts were already accepted. Confirm with I2–I4 and T1 through ADM.
+- Next: ChatGPT runs docs/NATIVE_ACCEPTANCE_0_5_8.md from I2 onward through ADM's MCP tools, recording real evidence here. Later ADM updates use ADM maintenance (Settings) or `start_adm_self_update`, not the bootstrap.
+
 ## v0.5.8 bootstrap blockers fixed — 2026-12-14
 
 - The first real Mac bootstrap at 867ee13 aborted safely before replacing the app: 199 tests ran with 2 errors in test_native_terminal, and real Terminal.app windows opened. The owner verified `$HOME/.venvs/adm-qa/bin/python` (3.12.16, mcp imports). The Mac is still on 0.5.6.
