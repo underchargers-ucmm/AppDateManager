@@ -1244,8 +1244,10 @@ def local_host_action(action, data):
         record = native.meta(session)
         return native.manage(record["project"], session, operation, remote=False)
     if action == "host_maintenance_status":
+        # health() runs a real MCP handshake, so it only runs when the owner asks for it.
         return {"state": updater.state(), "log": updater.log_tail(data.get("offset", 0)),
-                "health": adm_host.health()}
+                "health": adm_host.health() if data.get("health") else
+                {"installed_app_version": adm_host.installed_version(), "running_bundle_version": START_WORKER_VERSION}}
     if action == "host_maintenance_start":
         if data.get("confirmed") is not True:
             raise ValueError("Confirm the ADM maintenance run locally")
@@ -1315,7 +1317,21 @@ def ui_control(action, data):
     capture = action == "ui_control_capture"
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        project = project_row(db, data["project"])["id"]
+        project = data["project"]
+        if project == UI_ALL:
+            # The All Projects view is enabled and driven only by the local webview.
+            if action not in ("ui_control_enable", "ui_control_poll", "ui_control_ack", "ui_control_capture") or data.get("_actor"):
+                raise ValueError("Unsupported UI bridge request")
+        else:
+            project = project_row(db, project)["id"]
+            if action in ("ui_control_submit", "ui_control_status", "ui_control_screen") \
+                    and not ui_live(setting(db, "ui_control:" + project, {})) and ui_live(setting(db, "ui_control:" + UI_ALL, {})):
+                # All Projects shows every project, so the caller must hold UI control for every one of them.
+                ids = {row["id"] for row in db.execute("SELECT id FROM projects")}
+                if not ids <= set(data.get("covers") or ()):
+                    raise ValueError("Remote UI control in All Projects needs control_adm_ui granted for every configured project. "
+                                     "Select this project in ADM to control it alone.")
+                project = UI_ALL
         key = "ui_control:" + project
         state = setting(db, key, {})
         now = time.time()
@@ -1364,7 +1380,7 @@ def ui_control(action, data):
                         command["screenshot"] = {"sha256": digest_file(path), "bytes": path.stat().st_size}
         elif action == "ui_control_submit":
             if not state.get("enabled") or now - state.get("heartbeat", 0) > 15 or state.get("page") not in UI_PAGES:
-                raise ValueError("Open ADM, select this project and enable remote UI control locally")
+                raise ValueError("Open ADM and enable remote UI control locally for this project or All Projects")
             if command and command["state"] in ("pending", "dispatched") and command["expires"] >= now:
                 raise ValueError("A UI operation is already in flight")
             operation = data.get("operation")
@@ -1418,8 +1434,15 @@ def ui_control(action, data):
     return True
 
 
+UI_ALL = "*"
+
+
+def ui_live(state):
+    return bool(state.get("enabled")) and time.time() - state.get("heartbeat", 0) <= 15
+
+
 def ui_screenshot_path(project, ticket):
-    return ROOT / "ui-evidence" / project / (ticket + ".png")
+    return ROOT / "ui-evidence" / ("all-projects" if project == UI_ALL else project) / (ticket + ".png")
 
 
 def call(action, data):

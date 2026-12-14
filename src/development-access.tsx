@@ -1,7 +1,7 @@
 import {confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 import {useEffect, useState} from 'react';
-import {adm, type Project} from './adm';
+import {adm, stamp, type Project} from './adm';
 
 export type Access = {profile: string | null; revision: number; automatic: string[]; requires_separate_grant: string[];
   consequential: string[]; profile_operations: Record<string, string[]>; interactive_platform: boolean};
@@ -28,10 +28,11 @@ export function DevelopmentAccess({project}: {project: Project}) {
     {status && <>
       <p className="muted">Access applies to this project and to tunnel connections authorized for it. Production releases have a separate approval.</p>
       <div className="actions">
-        <select aria-label="Project access profile" value={selection} onChange={e => setSelection(e.target.value)}>
-          <option value="">Existing permission grants</option>
-          {Object.entries(accessNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select>
+        <div className="tabs" role="radiogroup" aria-label="Project access profile">
+          {Object.entries({'': 'Existing permission grants', ...accessNames}).map(([value, label]) => <button key={value} type="button"
+            role="radio" aria-checked={selection === value} className={selection === value ? 'selected' : ''}
+            onClick={() => setSelection(value)}>{label}</button>)}
+        </div>
         <button className="primary" disabled={busy || (selection || null) === status.profile} onClick={async () => {
           const added = (status.profile_operations[selection] ?? []).filter(name => !status.automatic.includes(name));
           const changes = added.length ? '\n\nAdds ' + added.map(name => name.replaceAll('_', ' ')).join(', ') : '';
@@ -52,29 +53,148 @@ export function DevelopmentAccess({project}: {project: Project}) {
   </section>;
 }
 
-type HostAccess = {enabled: boolean; revision: number; default_profile: string | null; roots: string[]};
+type Registered = Record<string, {caller?: string; profile?: string; at?: number; name?: string}>;
+type HostAccess = {enabled: boolean; revision: number; default_profile: string | null; roots: string[];
+  terminal_mode: 'visible' | 'background'; registered: Registered; terminal?: Record<string, unknown> | null};
+type Session = {id: string; name?: string; project: string; alive: boolean; busy: boolean; owner_control: boolean;
+  closed?: boolean; revoked?: boolean; last_exit_code?: number | null};
+type Maintenance = {state: {state: string; mode?: string; phase?: string; error?: string; previous?: string; target?: string; [key: string]: unknown};
+  log: {output: string}; health?: {connection?: Record<string, unknown>; running_bundle_version?: string;
+    installed_app_version?: string; audit_intact?: boolean; install_journal?: unknown}};
+
+/** Owner Host Access: local-only switch, native Terminal preference and sessions, ADM self-maintenance and emergency controls. */
 export function OwnerHostAccess() {
   const [status, setStatus] = useState<HostAccess>();
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [maintenance, setMaintenance] = useState<Maintenance>();
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    void adm<HostAccess>('host_access_status').then(setStatus).catch(reason => setError(String(reason)));
-  }, []);
-  if (!status) return error ? <p className="error" role="alert">{error}</p> : null;
-  const toggle = async () => {
-    const enable = !status.enabled;
-    if (!await confirmAction(enable
-      ? 'Enable Owner Host Access?\n\nAuthorized MCP connections with host grants can run commands as you, manage files in your development locations, register projects and update, restart or roll back ADM. New projects get Full Development Access.'
-      : 'Disable Owner Host Access? Host commands, files, project registration and self-maintenance stop for all connections.')) return;
-    setBusy(true); setError('');
-    try {setStatus(await adm<HostAccess>('host_access_set', {enabled: enable, revision: status.revision, confirmed: true, default_profile: 'full_development'}));}
-    catch (reason) {setError(String(reason));}
-    finally {setBusy(false);}
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState('');
+  const load = async (diagnose = false) => {
+    const [next, list] = await Promise.all([adm<HostAccess>('host_access_status', {diagnose}), adm<Session[]>('host_terminal_sessions')]);
+    setStatus(previous => ({...next, terminal: next.terminal ?? previous?.terminal}));
+    setSessions(list);
   };
+  useEffect(() => {
+    void load().catch(reason => setError(String(reason)));
+    void adm<Maintenance>('host_maintenance_status').then(setMaintenance).catch(() => undefined);
+  }, []);
+  const running = maintenance?.state.state === 'running';
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => void adm<Maintenance>('host_maintenance_status').then(setMaintenance).catch(() => undefined), 3000);
+    return () => clearInterval(timer);
+  }, [running]);
+  if (!status) return error ? <p className="error" role="alert">{error}</p> : null;
+  // Every control reports the backend's own result; nothing is shown as done before the worker confirms it.
+  const act = async (label: string, run: () => Promise<unknown>, done: string, review?: string) => {
+    if (busy || (review && !await confirmAction(review))) return;
+    setBusy(label); setError(''); setNotice('');
+    try {await run(); await load(); setNotice(done);}
+    catch (reason) {setError(String(reason));}
+    finally {setBusy('');}
+  };
+  const control = (session: string, operation: string) => adm('host_terminal_control', {session, operation});
+  const maintain = (mode: string) => act(mode, async () => {
+    await adm('host_maintenance_start', {mode, confirmed: true});
+    setMaintenance(await adm<Maintenance>('host_maintenance_status'));
+  }, `ADM ${mode} started. Progress is shown below.`, mode === 'update'
+    ? 'Update ADM from the latest main?\n\nADM tests, builds and verifies the new version, backs up the installed app and database, swaps it in, and rolls back automatically if health checks fail.'
+    : mode === 'repair' ? 'Reinstall the current ADM version from source? The installed app and database are backed up first.'
+    : mode === 'rollback' ? 'Roll ADM back to the previous verified backup?'
+    : 'Recover an interrupted ADM install? The journal decides which bundle and database to restore.');
+  const live = sessions.filter(item => !item.closed);
+  const registered = Object.entries(status.registered ?? {});
+  const terminal = status.terminal;
+  const connection = maintenance?.health?.connection;
   return <section className="panel">
-    <div className="section-heading"><div><ModuleTitle topic="Owner host access" icon="Shield"/><small>{status.enabled ? 'Enabled' : 'Disabled'}</small></div></div>
-    <p className="muted">One local switch for host commands, host files, project registration and ADM self-maintenance over the authenticated tunnel. Per-project grants still apply. Locations: {status.roots.join(', ')}.</p>
+    <div className="section-heading"><div><ModuleTitle topic="Owner host access" icon="Shield"/><small>{status.enabled ? 'Enabled' : 'Disabled'}</small></div>
+      <button disabled={!!busy} onClick={() => void act('refresh', () => load(), 'Status refreshed.')}>Refresh</button></div>
+    <p className="muted">One local switch for host commands, host files, project registration and ADM self-maintenance over the authenticated tunnel. Per-project grants still apply. Authorization here does not bypass macOS Automation, Accessibility or administrator prompts. Locations: {status.roots.join(', ')}.</p>
+    {busy && <p role="status">Working…</p>}
+    {notice && <p role="status">{notice}</p>}
     {error && <p className="error" role="alert">{error}</p>}
-    <button className={status.enabled ? '' : 'primary'} disabled={busy} onClick={toggle}>{status.enabled ? 'Disable owner host access' : 'Enable owner host access'}</button>
+    <div className="actions">
+      <button className={status.enabled ? '' : 'primary'} disabled={!!busy} onClick={() => void act('access',
+        () => adm('host_access_set', {enabled: !status.enabled, revision: status.revision, confirmed: true, default_profile: 'full_development'}),
+        status.enabled ? 'Owner host access disabled. Remote host activity stopped.' : 'Owner host access enabled.',
+        status.enabled ? 'Disable Owner Host Access? Host commands, files, project registration and self-maintenance stop for all connections. Running host jobs are cancelled and remote Terminal control is revoked.'
+          : 'Enable Owner Host Access?\n\nAuthorized MCP connections with host grants can run commands as you, manage files in your development locations, register projects and update, restart or roll back ADM. A host shell runs with your full user rights and does not isolate credentials. New projects get Full Development Access.')}>
+        {status.enabled ? 'Disable owner host access' : 'Enable owner host access'}</button>
+    </div>
+
+    <div className="setting-row"><div>
+      <strong>Native Terminal</strong>
+      <p className="muted">Visible runs AI commands in a Terminal.app window you can watch, interrupt and take over. Background runs them in a hidden ADM shell.</p>
+      <div className="tabs" role="radiogroup" aria-label="Host command terminal">
+        {(['visible', 'background'] as const).map(mode => <button key={mode} type="button" role="radio" aria-checked={status.terminal_mode === mode}
+          className={status.terminal_mode === mode ? 'selected' : ''} disabled={!!busy} onClick={() => status.terminal_mode !== mode &&
+          void act('mode', () => adm('host_terminal_mode', {mode}), `Host commands now run in ${mode === 'visible' ? 'visible Terminal.app' : 'the background'}.`)}>
+          {mode === 'visible' ? 'Visible Terminal (default)' : 'Background'}</button>)}
+      </div>
+      <div className="actions">
+        <button disabled={!!busy} onClick={() => void act('open', () => adm('host_terminal_open', {name: 'Owner'}), 'Terminal window opened.')}>Open Terminal</button>
+        <button disabled={!!busy} onClick={() => void act('diagnose', () => load(true), 'Terminal permissions checked.')}>Check Terminal permissions</button>
+      </div>
+      {terminal && <div className="diagnostics">
+        {Object.entries(terminal).filter(([key]) => key !== 'sessions').map(([key, value]) =>
+          <div key={key}><span>{key.replaceAll('_', ' ')}</span><span>{String(value ?? '—')}</span></div>)}
+      </div>}
+      {live.length ? live.map(item => <div className="project-row" key={item.id}>
+        <div className="project-identity"><strong>{item.name ?? item.id}</strong>
+          <small>{item.project} · {!item.alive ? 'Shell exited' : item.busy ? 'Running a command' : 'Idle'}
+            {item.owner_control ? ' · You have control' : ''}{item.revoked ? ' · Remote control revoked' : ''}
+            {item.last_exit_code != null ? ` · Last exit ${item.last_exit_code}` : ''}</small></div>
+        <div className="actions">
+          <button disabled={!!busy || !item.alive} onClick={() => void act('take', () => control(item.id, item.owner_control ? 'release' : 'takeover'),
+            item.owner_control ? 'Control returned to AI.' : 'You have control. AI input is paused.')}>{item.owner_control ? 'Release to AI' : 'Take over'}</button>
+          <button disabled={!!busy || !item.busy} onClick={() => void act('interrupt', () => control(item.id, 'interrupt'), 'Interrupt sent.')}>Interrupt</button>
+          <button disabled={!!busy} onClick={() => void act('focus', () => control(item.id, 'focus'), 'Terminal brought forward.')}>Show</button>
+          <button disabled={!!busy} onClick={() => void act('close', () => control(item.id, 'close'), 'Terminal session closed.',
+            `Close ${item.name ?? item.id}? Its shell and any running command end.`)}>Close</button>
+        </div>
+      </div>) : <p className="muted">No ADM Terminal sessions.</p>}
+    </div></div>
+
+    <div className="setting-row"><div>
+      <strong>ADM maintenance</strong>
+      <p className="muted">Installed {maintenance?.health?.installed_app_version ?? '—'} · Running {maintenance?.health?.running_bundle_version ?? '—'} · Last run {maintenance?.state.state ?? 'idle'}
+        {maintenance?.state.phase ? ` · ${maintenance.state.phase}` : ''}{maintenance?.state.error ? ` · ${maintenance.state.error}` : ''}</p>
+      <div className="actions">
+        <button className="primary" disabled={!!busy || running} onClick={() => void maintain('update')}>Update from main</button>
+        <button disabled={!!busy || running} onClick={() => void maintain('repair')}>Repair</button>
+        <button disabled={!!busy || running} onClick={() => void maintain('rollback')}>Roll back</button>
+        <button disabled={!!busy || running} onClick={() => void maintain('recover')}>Recover install</button>
+        <button disabled={!!busy} onClick={() => void act('health', async () =>
+          setMaintenance(await adm<Maintenance>('host_maintenance_status', {health: true})), 'Health checked.')}>Check health</button>
+      </div>
+      {connection && <div className="diagnostics">
+        {Object.entries(connection).map(([key, value]) => <div key={key}><span>{key.replaceAll('_', ' ')}</span>
+          <span>{typeof value === 'number' && key !== 'mcp_initialized' ? stamp(value) : String(value ?? '—')}</span></div>)}
+        <div><span>audit log</span><span>{maintenance?.health?.audit_intact ? 'intact' : 'check failed'}</span></div>
+      </div>}
+      {!!maintenance?.log.output && <details open={running}><summary>Maintenance log</summary><pre className="terminal">{maintenance.log.output}</pre></details>}
+    </div></div>
+
+    {!!registered.length && <div className="setting-row"><div>
+      <strong>Remotely registered projects</strong>
+      {registered.map(([id, record]) => <div className="project-row" key={id}>
+        <div className="project-identity"><strong>{record.name ?? id}</strong>
+          <small>{record.caller ?? 'MCP'} · {record.profile ?? 'no profile'}{record.at ? ' · ' + stamp(record.at) : ''}</small></div>
+        <button disabled={!!busy} onClick={() => void act('revoke', () => adm('host_registration_revoke', {project: id, confirmed: true}),
+          'Registration revoked.', `Revoke MCP access ${record.name ?? id} received when it was registered? The project stays in ADM.`)}>Revoke access</button>
+      </div>)}
+    </div></div>}
+
+    <div className="setting-row"><div>
+      <strong>Emergency stop</strong>
+      <p className="muted">Disables owner host access, cancels running host jobs and revokes AI control of every Terminal session. Works without the tunnel.</p>
+      <div className="actions">
+        <button className="danger" disabled={!!busy} onClick={() => void act('stop', () => adm('host_emergency_stop', {confirmed: true}),
+          'Remote host activity stopped.', 'Stop all remote host activity now?')}>Stop remote activity</button>
+        <button className="danger" disabled={!!busy} onClick={() => void act('stop', () => adm('host_emergency_stop', {confirmed: true, stop_tunnel: true}),
+          'Remote host activity and the tunnel stopped.', 'Stop all remote host activity and the MCP tunnel? Reconnect later from MCP permissions.')}>Stop and disconnect tunnel</button>
+      </div>
+    </div></div>
   </section>;
 }

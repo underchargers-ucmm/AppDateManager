@@ -1,10 +1,10 @@
-# Owner Host Access (0.5.7)
+# Owner Host Access (0.5.7, updated 0.5.8)
 
 ADM can act as the full development bridge between authorized AI connections (ChatGPT, Claude, Codex) and the owner's Mac. One local switch turns it on. The existing per-project tunnel permission profile still decides which connection can use which tool.
 
 ## Enable once
 
-Settings → MCP permissions → **Owner host access** → Enable. This is a local-only setting (the MCP bridge cannot change it). It is stored in ADM's SQLite settings and survives restarts and ADM updates. While it is on, newly enrolled projects get **Full Development Access** automatically.
+Settings → MCP access → **Owner host access** → Enable. This is a local-only setting (the MCP bridge cannot change it). It is stored in ADM's SQLite settings and survives restarts and ADM updates. While it is on, newly enrolled projects get **Full Development Access** automatically.
 
 Local CLI equivalent (same confirmation semantics):
 
@@ -49,5 +49,50 @@ Large and binary transfers: write 4 MiB base64 chunks with `mode="offset"` at th
 8. starts the new worker through the existing post-update health path, restarts the Homebrew and Work tunnels, reopens the app,
 9. checks the worker version, MCP tool registration and that projects, profiles, tunnel grants and Owner Host Access are unchanged,
 10. rolls back to the previous bundle automatically if anything after the swap fails.
+
+### Crash safety (0.5.8)
+
+- Before anything is stopped the supervisor writes an fsynced journal (`self-maintain/journal.json`) and installs a watchdog LaunchAgent (`com.underchargers.appdatemanager.recovery`, every 60 s) that runs a standalone copy of `adm_recover.py` (stdlib only, independent of the app bundle).
+- The bundle swap uses `renamex_np(RENAME_SWAP)` on APFS, so there is never a moment with no app installed. The verified backup is copied, never moved, during recovery.
+- If the supervisor dies, the watchdog (or the next app start, or `mode="recover"`) restores the previous bundle, restores the database backup when the new version changed the schema (`PRAGMA user_version`), releases the queue reservation and restarts services. The current database is kept as `jobs.sqlite.rolled-back-<time>`.
+- `start.lock`/`run.lock` stop concurrent runs; a stale lock from a dead process is ignored. A new run is refused while an unfinished journal exists.
+
+## Connection health
+
+`get_adm_health.connection` reports each level only with its own evidence: `local_worker`, `mcp_initialized` (a real stdio initialize + tools/list), `tunnel_service`, and `remote` (`verified` only when an MCP call arrived after the latest restart, else `not_yet_verified`). A running process alone is never reported as connected.
+
+## Native Terminal (0.5.8)
+
+`host_run` and the `native_terminal` tool can run commands in a visible Terminal.app window. Settings → MCP access → Owner host access → **Native Terminal**: *Visible Terminal* (default) or *Background*. `host_run(mode="preference")` follows that setting and falls back to the background shell with `fallback_reason` when Terminal is unavailable; `mode="visible"` fails instead of falling back.
+
+- Each session runs `/usr/bin/script` recording a login `zsh`. ADM's prompt hooks print markers so output and exit status come from the real shell, never from inference.
+- `native_terminal` operations: status, open, list, command, read, input, interrupt (Ctrl+C to the foreground process group), clear, rename, resize, focus, close, plus `native_terminal_screenshot`. Close only ends ADM's own session; another tab in the same window is left open.
+- **Owner takeover**: typing your own command in the window (or `adm-takeover`, or *Take over* in Settings) pauses AI input until you run `adm-release` or click *Release to AI*. Revocation and emergency stop end AI control of every session.
+- Input sent with `input` is never written to the audit log. Output is redacted for token formats and `NAME=value` secrets, but a shell running as you does not isolate credentials.
+- macOS approvals: **Automation** (ADM → Terminal) is needed for every visible operation; **Accessibility** (System Events) only for opening new tabs; **Screen Recording** only for screenshots. ADM never bypasses these prompts. *Check Terminal permissions* shows the current state; `denied` means System Settings → Privacy & Security → Automation.
+
+## Emergency controls (local, work without the tunnel)
+
+Settings → MCP access → Owner host access:
+- **Disable owner host access**: cancels running host jobs and revokes AI control of Terminal sessions.
+- **Stop remote activity** / **Stop and disconnect tunnel**: the same, and optionally stops the Homebrew and launchd tunnel services.
+- **Remotely registered projects → Revoke access**: removes a project registered over MCP from the profile scope it inherited, including legacy `--project` tunnels.
+- **ADM maintenance**: Update from main, Repair, Roll back, Recover install, Check health, with the live supervisor log.
+
+The audit log is hash-chained (`prev`/`hash`), rotated at 5 MiB (4 generations) and redacted; `get_adm_health.audit_intact` reports tampering.
+
+## One-time bootstrap from 0.5.6
+
+0.5.6 has no self-maintenance. On the Mac, in Terminal:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/underchargers-ucmm/AppDateManager/main/scripts/bootstrap-0.5.8.sh
+```
+
+```bash
+ADM_BOOTSTRAP_SHA=<reviewed main commit> bash bootstrap-0.5.8.sh
+```
+
+It clones that exact commit, asks for confirmation, and runs the 0.5.8 supervisor (tests, build, verify, backup, atomic swap, health, automatic rollback) against `/Applications/AppDateManager.app`. It does not enable Owner Host Access; turn it on afterwards in Settings. Native acceptance steps: [NATIVE_ACCEPTANCE_0_5_8.md](NATIVE_ACCEPTANCE_0_5_8.md).
 
 Poll `get_adm_self_update` (reconnect after the tunnel restart). `simulate_failure="health"` exercises the rollback path; `mode="rollback"` restores the most recent retained bundle.

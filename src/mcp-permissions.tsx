@@ -83,13 +83,22 @@ export function McpPermissions({projects}: {projects: Project[]}) {
   const toggleGrant = (id: string, op: string, checked: boolean) => setPolicy(previous => ({
     ...previous, [id]: checked ? [...previous[id], op] : previous[id].filter(item => item !== op),
   }));
+  const setGroup = (id: string, ops: string[], checked: boolean) => setPolicy(previous => ({
+    ...previous, [id]: checked ? [...new Set([...previous[id], ...ops])] : previous[id].filter(item => !ops.includes(item)),
+  }));
+  const groups = access ? [
+    ['Routine', operations.filter(op => access.routine.includes(op))],
+    ['Development', operations.filter(op => !access.routine.includes(op) && !access.approval.includes(op))],
+    ['Separate authorization', operations.filter(op => access.approval.includes(op))],
+  ] as const : [];
 
   return <section className="panel">
     <div className="section-heading"><ModuleTitle topic="MCP permissions" icon="Shield"/>
       <button disabled={busy} onClick={() => void update('load')}>Refresh status</button></div>
-    <label>Tunnel profile<select value={profile} disabled={busy} onChange={e => setProfile(e.target.value)}>
-      <option value="homebrew-arm">Homebrew · Apple silicon</option><option value="homebrew-intel">Homebrew · Intel</option>
-    </select></label>
+    <div className="tabs" role="radiogroup" aria-label="Tunnel profile">
+      {Object.entries(tunnelProfiles).map(([value, name]) => <button key={value} type="button" role="radio" aria-checked={profile === value}
+        className={profile === value ? 'selected' : ''} disabled={busy} onClick={() => setProfile(value)}>{name}</button>)}
+    </div>
     {busy && <p role="status">Updating MCP permissions…</p>}
     {error && <p role="alert" className="error">{error}</p>}
     {notice && <p role="status">{notice}</p>}
@@ -125,10 +134,19 @@ export function McpPermissions({projects}: {projects: Project[]}) {
               <button disabled={busy} onClick={() => selectGrants([project.id],false)}>Select routine only</button>
             </div>
             <details><summary>Operation grants</summary>
-            <div className="actions">{operations.map(op => <label className="toggle" key={op}>
-              <input type="checkbox" checked={policy[project.id].includes(op)}
-                disabled={busy} onChange={e => toggleGrant(project.id, op, e.target.checked)}/>{label(op)}{access.approval.includes(op) ? ' (separate authorization)' : access.routine.includes(op) ? '' : ' (development)'}{access.development_profiles?.[project.id]?.automatic.includes(op) ? ' · included by profile' : ''}
-            </label>)}</div>
+            {groups.map(([group, ops]) => !!ops.length && <fieldset className="grant-group" key={group} disabled={busy}>
+              <legend>{group} · {ops.filter(op => policy[project.id].includes(op)).length}/{ops.length}</legend>
+              <div className="actions">
+                <button type="button" onClick={async () => (group !== 'Separate authorization' || await confirmAction(
+                  `Select every separate-authorization grant for ${project.name}? Action-level approvals still apply.`)) && setGroup(project.id, ops, true)}>Select all</button>
+                <button type="button" onClick={() => setGroup(project.id, ops, false)}>Clear all</button>
+              </div>
+              <div className="grant-grid">{ops.map(op => <label className="toggle" key={op}>
+                <input type="checkbox" checked={policy[project.id].includes(op)}
+                  onChange={e => toggleGrant(project.id, op, e.target.checked)}/>
+                <span>{label(op)}{access.development_profiles?.[project.id]?.automatic.includes(op) ? <small className="muted"> · included by profile</small> : null}</span>
+              </label>)}</div>
+            </fieldset>)}
           </details></>}
         </div>
       </div>)}
@@ -146,3 +164,4 @@ export function McpPermissions({projects}: {projects: Project[]}) {
 }
 
 const label = (operation: string) => operation.replaceAll('_', ' ');
+const tunnelProfiles = {'homebrew-arm': 'Homebrew · Apple silicon', 'homebrew-intel': 'Homebrew · Intel'};

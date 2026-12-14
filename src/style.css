@@ -347,6 +347,7 @@ button.file-entry[aria-current="true"] { color: var(--accent); background: var(-
 @media (max-width: 680px) {
   .app-shell { grid-template-columns: 60px minmax(0, 1fr); }
   .workspace-main { padding: 20px 13px 26px; }
+  .editor > .editor-footer { bottom: -26px; }
   .sidebar { padding: 12px 6px; gap: 12px; }
   .brand { justify-content: center; padding: 0; }
   .brand > div, .nav-label, .nav-text, .worker-status > div {
@@ -395,3 +396,11 @@ dialog.panel { max-height: 85vh; overflow-y: auto; }
   .editor input[type="checkbox"], .project-source input, .project-source select, #adm-action-feedback) {
   visibility: hidden !important;
 }
+.grant-group { min-width: 0; border: 1px solid var(--border); border-radius: 9px; margin: 10px 0; padding: 8px 12px 12px; }
+.grant-group legend { font-weight: 600; padding: 0 4px; }
+.grant-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 6px 14px; margin-top: 8px; }
+.grant-grid label.toggle { align-items: flex-start; }
+.grant-grid input { margin-top: 2px; flex: 0 0 auto; }
+.editor > .editor-footer { position: sticky; bottom: -32px; z-index: 2; background: var(--surface); border-top: 1px solid var(--border); padding-bottom: 44px; margin-bottom: -22px; }
+.editor-section { scroll-margin-top: 12px; }
+.editor-section > h3 { margin: 18px 0 0; font-size: 15px; }

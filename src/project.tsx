@@ -44,7 +44,6 @@ export function ProjectEditor({initial, save, cancel, busy}: {
   const [workspacePaths, setWorkspacePaths] = useState((project.workspace_paths ?? []).join('\n'));
   const [recipes, setRecipes] = useState(JSON.stringify(project.terminal_recipes ?? {}, null, 2));
   const [problem, setProblem] = useState('');
-  const [tab, setTab] = useState<EditorTab>('General');
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
   const type = sourceType(project);
@@ -76,12 +75,11 @@ export function ProjectEditor({initial, save, cancel, busy}: {
     finally {inFlight.current = false; setSubmitting(false);}
   }}>
     <fieldset className="project-editor-fields" disabled={submitting || busy}>
-    <div className="tabs" aria-label="Project settings">
-      {tabs.map(item => <button key={item} type="button" className={tab === item ? 'selected' : ''} aria-pressed={tab === item}
-        onClick={() => setTab(item)}>{item}</button>)}
-      <ModuleInfo topic={editorGuides[tab]} icon={tab === 'Android' ? 'Device Lab' : tab === 'Expo Updates' ? 'OTA Updates' : 'Projects'}/>
-    </div>
-    {tab === 'General' && <div className="fields">
+    <nav className="tabs" aria-label="Project settings sections">
+      {tabs.map(item => <button key={item} type="button" onClick={event =>
+        event.currentTarget.form?.querySelector(`[data-section="${item}"]`)?.scrollIntoView({behavior: 'smooth', block: 'start'})}>{item}</button>)}
+    </nav>
+    <section className="editor-section" data-section="General"><h3>General <ModuleInfo topic={editorGuides['General']} icon="Projects"/></h3><div className="fields">
       <Field label="Project name"><input data-adm-target="project-name" required maxLength={120} value={project.name} onChange={e => set('name', e.target.value)}/></Field>
       <Field label="Source type"><select data-adm-target="source-type" value={type} disabled={!!initial} onChange={e => {
         const next = e.target.value as SourceType;
@@ -128,8 +126,8 @@ export function ProjectEditor({initial, save, cancel, busy}: {
         </select></Field>
         <label className="toggle wide"><input type="checkbox" checked={project.auto} onChange={e => set('auto', e.target.checked)}/> Watch the tracked branch and queue new commits</label>
       </>}
-    </div>}
-    {tab === 'Pipeline' && <div className="fields">
+    </div></section>
+    <section className="editor-section" data-section="Pipeline"><h3>Pipeline <ModuleInfo topic={editorGuides['Pipeline']} icon="Projects"/></h3><div className="fields">
       <p className="muted wide">Enter one argument per line, starting with the executable. At least one validation command is required. Only run repositories and commands you trust.</p>
       {commandNames.map(key => <Field key={key} label={stepTitles[key]}>
         <textarea rows={3} spellCheck={false} value={commands[key]} onChange={e => setCommands({...commands, [key]: e.target.value})}/>
@@ -157,8 +155,8 @@ export function ProjectEditor({initial, save, cancel, busy}: {
           placeholder='{"typecheck":{"argv":["npm","run","typecheck"],"timeout":180}}'/>
       </Field>
       <label className="toggle wide"><input type="checkbox" checked={project.cache_prepare} onChange={e => set('cache_prepare', e.target.checked)}/> Reuse npm ci output when lockfiles and toolchain match</label>
-    </div>}
-    {tab === 'Android' && <div className="fields">
+    </div></section>
+    {tabs.includes('Android') && <section className="editor-section" data-section="Android"><h3>Android <ModuleInfo topic={editorGuides['Android']} icon="Device Lab"/></h3><div className="fields">
       {Object.entries(androidNames).map(([key, name]) => <Field key={key} label={name}>
         <input autoComplete="off" spellCheck={false} value={project.android[key as keyof typeof androidNames]}
           onChange={e => set('android', {...project.android, [key]: e.target.value})}/>
@@ -174,8 +172,8 @@ export function ProjectEditor({initial, save, cancel, busy}: {
       <Field label="NDK version (optional)"><input value={project.android.ndk ?? ''}
         onChange={e => set('android', {...project.android, ndk: e.target.value})}/></Field>
       <p className="muted wide">Use the existing signing key. Store its passwords in Key Manager as ADM_STORE_PASSWORD and ADM_KEY_PASSWORD.</p>
-    </div>}
-    {tab === 'iOS' && <div className="fields">
+    </div></section>}
+    {tabs.includes('iOS') && <section className="editor-section" data-section="iOS"><h3>iOS <ModuleInfo topic={editorGuides['iOS']} icon="Projects"/></h3><div className="fields">
       {Object.entries(iosInputs).map(([key, label]) => <Field key={key} label={label}><input autoComplete="off" spellCheck={false}
         value={project.env[key] ?? ''} onChange={e => {
           const value = e.target.value;
@@ -185,15 +183,15 @@ export function ProjectEditor({initial, save, cancel, busy}: {
             catch {return previous;}
           });
         }}/></Field>)}
-    </div>}
-    {tab === 'Expo Updates' && <div className="fields">
+    </div></section>}
+    {tabs.includes('Expo Updates') && <section className="editor-section" data-section="Expo Updates"><h3>Expo Updates <ModuleInfo topic={editorGuides['Expo Updates']} icon="OTA Updates"/></h3><div className="fields">
       {Object.entries(otaNames).map(([key, name]) => <Field key={key} label={name}>
         <input spellCheck={false} value={project.ota[key as keyof typeof otaNames]} onChange={e => set('ota', {...project.ota, [key]: e.target.value})}/>
       </Field>)}
       <Field label="Initial rollout (%)"><input type="number" min={1} max={100} value={project.ota.rollout} onChange={e => set('ota', {...project.ota, rollout: e.target.valueAsNumber})}/></Field>
       <label className="toggle wide"><input type="checkbox" checked={project.ota.auto} onChange={e => set('ota', {...project.ota, auto: e.target.checked})}/> Authorize compatible automatic updates to this exact Expo project and channel</label>
       <p className="muted wide">Capture the installed APK from a connected Android device in OTA Updates. ADM checks the runtime and signing certificate before publishing.</p>
-    </div>}
+    </div></section>}
     </fieldset>
     {problem && <p className="error" role="alert" data-adm-private>{problem}</p>}
     {submitting && <p role="status">{initial ? 'Saving project…' : 'Verifying source and enrolling project…'}</p>}

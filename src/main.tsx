@@ -324,7 +324,7 @@ function App() {
   }
   useEffect(() => {
     setRemoteEnabled(false);
-    if (!projectId) return;
+    const scope = projectId || '*';
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
@@ -332,7 +332,7 @@ function App() {
         const view = remoteView.current;
         if (disposed || view.project !== projectId) return;
         const result = await adm<{enabled: boolean; command: UiCommand | null}>(
-          'ui_control_poll', {project: projectId, page: view.page,
+          'ui_control_poll', {project: scope, page: view.page,
             ready: view.ready && document.visibilityState === 'visible' && !document.querySelector('.module-guide[open]'),
             interactive: view.interactive && !modalOpen()});
         if (disposed || remoteView.current.project !== projectId) return;
@@ -359,7 +359,7 @@ function App() {
               && !modalOpen()) {
               captureVersion = remoteGeneration.current.version;
               try {
-                const capture = (redacted: boolean) => adm('ui_control_capture', {project: projectId, id: cmd.id, redacted});
+                const capture = (redacted: boolean) => adm('ui_control_capture', {project: scope, id: cmd.id, redacted});
                 if (latest.page === 'Projects') await redactProjectsEvidence(() => capture(true));
                 else await capture(false);
                 verified = !disposed && captureVersion === remoteGeneration.current.version && remoteView.current.ready
@@ -381,7 +381,7 @@ function App() {
             if (captureVersion !== undefined && (captureVersion !== remoteGeneration.current.version || document.visibilityState !== 'visible')) {
               applied = false; verified = false;
             }
-            await adm('ui_control_ack', {project: projectId, id: cmd.id, applied, verified, page: remoteView.current.page, result: details});
+            await adm('ui_control_ack', {project: scope, id: cmd.id, applied, verified, page: remoteView.current.page, result: details});
           }
         }
       } catch (err) {
@@ -460,10 +460,13 @@ function App() {
               {eligibleProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </label>}
-          {!editing && projectId && page !== 'Settings' && <label className="toggle remote-toggle"><input type="checkbox" disabled={busy} aria-label="Allow remote UI control for selected project" checked={remoteEnabled} onChange={e => {
+          {!editing && page !== 'Settings' && <label className="toggle remote-toggle" title={projectId ? undefined
+            : 'Accepts commands only from connections granted ADM UI control for every configured project'}><input type="checkbox" disabled={busy}
+            aria-label={projectId ? 'Allow remote UI control for selected project' : 'Allow remote UI control for all projects'} checked={remoteEnabled} onChange={e => {
             const enabled = e.target.checked;
-            void perform(async () => {await adm('ui_control_enable', {project: projectId, enabled}); setRemoteEnabled(enabled);}, enabled ? 'Remote UI enabled for this project.' : 'Remote UI disabled.');
-          }}/> Remote UI</label>}
+            void perform(async () => {await adm('ui_control_enable', {project: projectId || '*', enabled}); setRemoteEnabled(enabled);},
+              enabled ? (projectId ? 'Remote UI enabled for this project.' : 'Remote UI enabled for All Projects. Only connections authorized for every project can use it.') : 'Remote UI disabled.');
+          }}/> Remote UI{projectId ? '' : ' · all projects'}</label>}
           {!editing && ['Dashboard', 'Projects'].includes(page) && <button className="primary" disabled={busy}
             data-adm-target={page === 'Projects' ? 'project-enroll' : undefined} onClick={() => {
               go('Projects'); setProjectTab('Overview'); setEditing('new');
@@ -580,9 +583,10 @@ function App() {
         jobs={jobs} choose={setLogJob} names={names} query={logQuery} setQuery={setLogQuery}/>}
 
       {snapshot && page === 'Build History' && <section className="panel">
-        <div className="section-heading"><h2>Completed jobs</h2><select aria-label="Filter by result" value={history} onChange={e => setHistory(e.target.value)}>
-          <option value="">All outcomes</option>{['success', 'failed', 'cancelled', 'uncertain'].map(s => <option key={s}>{s}</option>)}
-        </select></div>{showJobs(finished.filter(job => !history || job.state === history))}
+        <div className="section-heading"><h2>Completed jobs</h2><div className="tabs" role="radiogroup" aria-label="Filter by result">
+          {['', 'success', 'failed', 'cancelled', 'uncertain'].map(s => <button key={s} type="button" role="radio" aria-checked={history === s}
+            className={history === s ? 'selected' : ''} onClick={() => setHistory(s)}>{s || 'All outcomes'}</button>)}
+        </div></div>{showJobs(finished.filter(job => !history || job.state === history))}
       </section>}
 
       {snapshot && page === 'Artifacts' && <ModuleSections key={projectId} label="Artifact sections" sections={[

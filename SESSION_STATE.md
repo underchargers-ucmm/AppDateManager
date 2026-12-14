@@ -1,9 +1,15 @@
 # Repository Session State
 
-## v0.5.8 in progress — 2026-12-14
+## v0.5.8 operational autonomy, native Terminal, UI refinement — 2026-12-14
 
-- Stage 1 pushed (backend): crash-safe self-update journal + standalone adm_recover.py watchdog, DB schema rollback, start/run locks, real MCP stdio probe and connection levels in get_adm_health, legacy --project registration scope (mcp_registered, revocable), hash-chained rotating audit, env-dump redaction, emergency stop, native Terminal.app sessions (adm_native_terminal.py, native_terminal MCP tool, host_run mode=preference/visible/background, Visible default).
-- Next: UI stage (permissions layout, consolidated project editor, Remote UI from All Projects, host/terminal/maintenance controls), bootstrap script, docs.
+- Based on 0.5.7 (9d7b7a0). Stage 1 backend 29417ff; stage 2 (this checkpoint) UI, bootstrap, docs. Source only: no Mac was attached to this cloud session, so nothing was built, installed or restarted on the Owner's Mac, which still runs 0.5.6.
+- Backend: crash-safe self-update (journal, RENAME_SWAP, retained backup, standalone adm_recover.py watchdog LaunchAgent, schema-aware DB restore, locks), real MCP stdio probe and separate connection levels, hash-chained rotating redacted audit, legacy --project registration scope with revoke, emergency stop, native Terminal.app sessions (adm_native_terminal.py, native_terminal tool, host_run mode preference/visible/background, Visible default).
+- Remote UI from All Projects: webview mailbox `ui_control:*`, enabled only locally; MCP commands for project P use it only when P has no live mailbox of its own and the caller holds control_adm_ui for every configured project (mcp_server passes `covers`).
+- UI: Settings → MCP access → Owner host access now holds Terminal mode (segmented), Open Terminal, permission diagnostics, session takeover/release/interrupt/show/close, ADM maintenance (update/repair/rollback/recover/health, live log), registration revoke, emergency stop. Grants grouped Routine / Development / Separate authorization with counts and Select all/Clear all. Project editor is one scrolling form with a section jump bar and sticky Save/Cancel. Segmented controls replace the tunnel profile, project access profile and Build History filter selects. `host_maintenance_status` runs the MCP health probe only when `health: true`.
+- Bootstrap: scripts/bootstrap-0.5.8.sh (owner runs once on the Mac; pins ADM_BOOTSTRAP_SHA; does not enable Owner Host Access). Docs: docs/OWNER_HOST_ACCESS.md (crash safety, health, native Terminal, Automation/Accessibility, emergency controls, bootstrap), docs/NATIVE_ACCEPTANCE_0_5_8.md (N1–N22, all pending).
+- Validation (Linux): 237 passed, 1 skipped (macOS sandbox), 72 subtests; TypeScript + Vite build passed; Playwright: scripts/validate-project-enrollment.py passed against the new dist; scripts/capture-settings-ui.py captured before/after screenshots (All Projects header, project editor, MCP access) against the real worker CLI. Native Terminal tests are mock-tested only (FakeTerminal with a real zsh/script pty). Self-update tests use fixture bundles.
+- NOT validated: cargo check, tauri build, codesign, real /Applications swap, launchd watchdog, Homebrew/launchd tunnel restarts, Terminal.app AppleScript, Automation/Accessibility/Screen Recording prompts, devices.
+- Exact next action on the Mac: run scripts/bootstrap-0.5.8.sh with ADM_BOOTSTRAP_SHA set to the reviewed main commit, then work through docs/NATIVE_ACCEPTANCE_0_5_8.md and record real evidence here.
 
 ## v0.5.7 owner host access and self-maintenance — 2026-12-14
 

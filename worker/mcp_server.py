@@ -926,11 +926,15 @@ def get_device_lab_screenshot(project: str, job: int, artifact: int) -> Image:
     data = call("device_lab_screen", {"project": project, "job": job, "artifact": artifact})
     return Image(data=base64.b64decode(data, validate=True), format="png")
 
+def ui_scope():
+    return sorted(project for project, ops in access().items() if "control_adm_ui" in ops)
+
+
 @mcp.tool()
 def get_adm_ui_status(project: str) -> dict:
     """Read authorized ADM desktop bridge status, current safe page and last operation receipt."""
     grant("control_adm_ui", project)
-    return call("ui_control_status", {"project": project})
+    return call("ui_control_status", {"project": project, "covers": ui_scope()})
 
 
 @mcp.tool()
@@ -942,14 +946,14 @@ def control_adm_ui(project: str, operation: str, value: str = "", interaction: d
     """
     grant("control_adm_ui", project)
     return call("ui_control_submit", {"project": project, "operation": operation, "value": value,
-                                      "interaction": interaction})
+                                      "interaction": interaction, "covers": ui_scope()})
 
 
 @mcp.tool()
 def get_adm_ui_screenshot(project: str, interaction_id: str) -> Image:
     """Return the current verified ADM window screenshot from its interaction receipt."""
     grant("control_adm_ui", project)
-    data = call("ui_control_screen", {"project": project, "id": interaction_id})
+    data = call("ui_control_screen", {"project": project, "id": interaction_id, "covers": ui_scope()})
     return Image(data=base64.b64decode(data, validate=True), format="png")
 
 

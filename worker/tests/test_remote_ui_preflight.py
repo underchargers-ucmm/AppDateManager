@@ -46,6 +46,26 @@ class UiMailboxTests(unittest.TestCase):
         self.call("poll", page="Dashboard", ready=True)
         self.assertTrue(self.call("status")["connected"])
 
+    def test_all_projects_mailbox_requires_every_project_grant(self):
+        self.db.execute("CREATE TABLE projects(id TEXT PRIMARY KEY)")
+        self.db.executemany("INSERT INTO projects VALUES(?)", [("p1",), ("p2",)])
+        self.db.commit()
+        self.call("enable", project="*", enabled=True)
+        self.call("poll", project="*", page="Dashboard", ready=True)
+        with self.assertRaisesRegex(ValueError, "every configured project"):
+            self.call("submit", operation="navigate", value="Artifacts", covers=["p1"])
+        with self.assertRaisesRegex(ValueError, "Unsupported"):
+            self.call("submit", project="*", operation="navigate", value="Artifacts")
+        with self.assertRaisesRegex(ValueError, "Unsupported"):
+            self.call("enable", project="*", enabled=True, _actor={"source": "mcp"})
+        cmd = self.call("submit", operation="navigate", value="Artifacts", covers=["p1", "p2"])
+        self.assertEqual(self.call("poll", project="*", page="Dashboard", ready=True)["command"]["id"], cmd["id"])
+        self.call("ack", project="*", id=cmd["id"], applied=True)
+        self.assertEqual(self.call("status", project="p2", covers=["p1", "p2"])["command"]["state"], "applied")
+        # A live project-specific mailbox takes precedence over All Projects.
+        self.connect()
+        self.assertIsNone(self.call("status", covers=[])["command"])
+
     def test_dispatch_ack_and_project_isolation(self):
         self.connect()
         cmd = self.call("submit", operation="log_filter", value="error")

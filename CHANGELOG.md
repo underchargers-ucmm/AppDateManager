@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.8
+
+- Crash-safe self-update: fsynced install journal, atomic APFS bundle swap, retained verified backup, a standalone recovery watchdog LaunchAgent, database restore when a new version changed the schema, start/run locks with stale-lock handling, fault-injection tests.
+- Honest connection health: local worker, MCP initialized (real stdio handshake), tunnel service, and remote verified / not yet verified are reported separately.
+- Native Terminal.app sessions for AI commands (Visible by default, Background available): real output and exit status, input, Ctrl+C, owner takeover, rename, resize, focus, screenshot, safe close, revocation.
+- Security: hash-chained, rotating, redacted host audit log; `NAME=value` secret redaction; legacy `--project` tunnels get revocable per-project registration scope; emergency stop.
+- UI: Owner host access panel with Terminal preference and sessions, ADM maintenance (update, repair, roll back, recover, health, live log), registration revoke and emergency stop; grouped permission grants with counts and per-group Select all/Clear all; one scrolling project editor with a sticky Save/Cancel footer; Remote UI usable from All Projects (only for connections authorized on every project); segmented controls replace the tunnel-profile, access-profile and history-filter dropdowns.
+- One-time bootstrap from 0.5.6: `scripts/bootstrap-0.5.8.sh`.
+
+[Owner Host Access](docs/OWNER_HOST_ACCESS.md) · [Native acceptance](docs/NATIVE_ACCEPTANCE_0_5_8.md)
+
 ## 0.5.7
 
 - Owner Host Access: one local switch lets authorized MCP connections manage host files (binary, large, resumable, archives), run shell commands and durable background jobs, and use a persistent host PTY.
