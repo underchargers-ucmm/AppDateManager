@@ -1,5 +1,10 @@
 # Repository Session State
 
+## v0.5.8 in progress — 2026-12-14
+
+- Stage 1 pushed (backend): crash-safe self-update journal + standalone adm_recover.py watchdog, DB schema rollback, start/run locks, real MCP stdio probe and connection levels in get_adm_health, legacy --project registration scope (mcp_registered, revocable), hash-chained rotating audit, env-dump redaction, emergency stop, native Terminal.app sessions (adm_native_terminal.py, native_terminal MCP tool, host_run mode=preference/visible/background, Visible default).
+- Next: UI stage (permissions layout, consolidated project editor, Remote UI from All Projects, host/terminal/maintenance controls), bootstrap script, docs.
+
 ## v0.5.7 owner host access and self-maintenance — 2026-12-14
 
 - Based on main 54649fc. Source only; this cloud session had no Mac attached (list_computer_folders returned none), so nothing was built, installed or restarted on the Owner's Mac.

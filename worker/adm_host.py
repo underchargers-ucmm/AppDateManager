@@ -47,23 +47,74 @@ def status():
     with database() as db:
         record = setting(db, KEY, {"enabled": False, "revision": 0})
     return {**record, "default_profile": record.get("default_profile", "full_development"),
-            "roots": [str(path) for path in roots()], "audit": str(ROOT / "host-audit.jsonl")}
+            "terminal_mode": record.get("terminal_mode", "visible"),
+            "roots": [str(path) for path in roots()], "audit": str(ROOT / "host-audit.jsonl"),
+            "registered": registered_projects()}
 
 
-def configure(enabled, confirmed, expected, default_profile="full_development"):
-    """Local-only owner switch. Never call from MCP."""
+def configure(enabled, confirmed, expected, default_profile="full_development", terminal_mode=None):
+    """Local-only owner switch. Never call from MCP. Disabling also stops active remote activity."""
     if confirmed is not True or type(expected) is not int or type(enabled) is not bool:
         raise ValueError("Review and confirm owner host access locally")
-    if default_profile not in (None, *permissions.PROFILES):
-        raise ValueError("Choose a supported default project profile")
+    if default_profile not in (None, *permissions.PROFILES) or terminal_mode not in (None, "visible", "background"):
+        raise ValueError("Choose a supported default project profile and terminal mode")
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         current = setting(db, KEY, {"enabled": False, "revision": 0})
         if current["revision"] != expected:
             raise ValueError("Owner host access changed. Reload it before saving.")
-        put_setting(db, KEY, {"enabled": enabled, "revision": expected + 1, "changed": time.time(),
-                              "default_profile": default_profile})
+        put_setting(db, KEY, {**current, "enabled": enabled, "revision": expected + 1, "changed": time.time(),
+                              "default_profile": default_profile,
+                              "terminal_mode": terminal_mode or current.get("terminal_mode", "visible")})
+    if current.get("enabled") and not enabled:
+        stop_remote_activity()
     return status()
+
+
+def set_terminal_mode(mode):
+    """Local preference; persists in SQLite across restarts and updates."""
+    if mode not in ("visible", "background"):
+        raise ValueError("Use visible or background")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = setting(db, KEY, {"enabled": False, "revision": 0})
+        put_setting(db, KEY, {**current, "terminal_mode": mode})
+    return status()
+
+
+def terminal_mode():
+    return status()["terminal_mode"]
+
+
+def stop_remote_activity():
+    """Emergency stop: cancel host jobs and stop remote Terminal input. PTY sessions end at the broker's next check."""
+    import adm_native_terminal as native
+    cancelled = [item["id"] for item in jobs(200) if item["state"] == "running"]
+    for identifier in cancelled:
+        with contextlib.suppress(ValueError, OSError):
+            cancel_job("owner", identifier)
+    revoked = native.revoke_all()
+    audit("owner", "emergency_stop", jobs=cancelled, terminals=revoked)
+    return {"cancelled_jobs": cancelled, "revoked_terminals": revoked}
+
+
+def emergency_stop(confirmed, stop_tunnel=False):
+    """Local owner control: disable host access, cancel jobs, stop remote terminals, optionally stop the tunnel."""
+    if confirmed is not True:
+        raise ValueError("Confirm the emergency stop locally")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = setting(db, KEY, {"enabled": False, "revision": 0})
+        put_setting(db, KEY, {**current, "enabled": False, "revision": current["revision"] + 1, "changed": time.time()})
+    result = stop_remote_activity()
+    if stop_tunnel and sys.platform == "darwin":
+        for prefix in ("/opt/homebrew", "/usr/local"):
+            if os.access(f"{prefix}/bin/brew", os.X_OK):
+                subprocess.run([f"{prefix}/bin/brew", "services", "stop", permissions.SERVICE], capture_output=True, timeout=60)
+        for label in TUNNEL_AGENTS:
+            subprocess.run(["/bin/launchctl", "bootout", f"gui/{os.getuid()}/{label}"], capture_output=True, timeout=20)
+        result["tunnel_stopped"] = True
+    return {**result, "owner_host_access": status()}
 
 
 def require(db=None):
@@ -72,11 +123,52 @@ def require(db=None):
         raise ValueError("Enable Owner Host Access once in ADM Settings on the Mac")
 
 
+AUDIT_LIMIT = 5 * 1024 * 1024
+
+
 def audit(project, operation, **fields):
+    """Append-only, hash-chained and rotated (5 MiB x 4). Values are redacted before they are written."""
+    import fcntl
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
-    entry = {"at": time.time(), "project": project, "operation": operation, **fields}
-    with os.fdopen(os.open(ROOT / "host-audit.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as out:
-        out.write(json.dumps(entry, default=str) + "\n")
+    path = ROOT / "host-audit.jsonl"
+    with (ROOT / "host-audit.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        previous = last_hash(path)
+        if path.exists() and path.stat().st_size > AUDIT_LIMIT:
+            for index in (3, 2, 1):
+                older = path.with_name(f"host-audit.{index}.jsonl")
+                if older.exists():
+                    os.replace(older, path.with_name(f"host-audit.{index + 1}.jsonl"))
+            os.replace(path, path.with_name("host-audit.1.jsonl"))
+            path.with_name("host-audit.5.jsonl").unlink(missing_ok=True)
+        clean = {key: redact(value) if isinstance(value, str) else value for key, value in fields.items()}
+        entry = {"at": time.time(), "project": project, "operation": operation, **clean, "prev": previous}
+        entry["hash"] = hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).hexdigest()
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as out:
+            out.write(json.dumps(entry, default=str) + "\n")
+
+
+def last_hash(path):
+    with contextlib.suppress(FileNotFoundError, ValueError, IndexError, KeyError):
+        with path.open("rb") as stream:
+            stream.seek(max(0, path.stat().st_size - 8192))
+            return json.loads(stream.read().splitlines()[-1])["hash"]
+    return None
+
+
+def verify_audit():
+    """True when every entry still matches its hash and links to the previous one."""
+    previous = None
+    with contextlib.suppress(FileNotFoundError):
+        for line in (ROOT / "host-audit.jsonl").read_text().splitlines():
+            entry = json.loads(line)
+            claimed = entry.pop("hash", None)
+            if previous is not None and entry.get("prev") != previous:
+                return False
+            if hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).hexdigest() != claimed:
+                return False
+            previous = claimed
+    return True
 
 
 def history(limit=100):
@@ -363,8 +455,12 @@ def directory(value):
     return folder
 
 
+ENV_SECRET = re.compile(r"(?im)^((?:export\s+)?[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_KEY|PRIVATE_KEY|CREDENTIAL|AUTH)[A-Z0-9_]*=)\S.*$")
+
+
 def redact(text):
-    return files.PRIVATE_TEXT.sub("[REDACTED]", text)
+    """Best effort for known token formats and NAME=value environment dumps; not a credential boundary."""
+    return files.PRIVATE_TEXT.sub("[REDACTED]", ENV_SECRET.sub(r"\1[REDACTED]", text))
 
 
 def check_command(command):
@@ -550,18 +646,62 @@ def health():
         update_health = setting(db, "self_update_health", None)
         active = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running','publishing')").fetchone()[0]
         paused = setting(db, "paused", False)
+        seen = [json.loads(row["value"]) for row in db.execute("SELECT value FROM settings WHERE key LIKE 'mcp_seen:%'")]
+        restarts = [json.loads(row["value"]) for row in db.execute("SELECT value FROM settings WHERE key LIKE 'mcp_restarted:%'")]
+    last_seen = max((item["at"] for item in seen), default=None)
+    last_restart = max([value for value in restarts if isinstance(value, (int, float))]
+                       + [(update_health or {}).get("finished") or 0], default=0)
+    worker_ok = worker.worker_active() and heartbeat.get("bundle_version") == installed_version()
+    tunnel = {"homebrew_running": permissions.service_running(), **{label: launchd(label) for label in TUNNEL_AGENTS}}
+    import adm_recover
     return {
         "running_bundle_version": worker.START_WORKER_VERSION, "installed_app_version": installed_version(),
         "protocol": permissions.PROTOCOL, "platform": sys.platform,
         "worker": {"active": worker.worker_active(), "pid": heartbeat.get("pid"),
                    "bundle_version": heartbeat.get("bundle_version"), "schema": heartbeat.get("schema"),
                    "heartbeat": heartbeat.get("updated"), "login_agent": launchd(worker.LABEL)},
-        "tunnel": {"homebrew_running": permissions.service_running(),
-                   **{label: launchd(label) for label in TUNNEL_AGENTS}},
+        "tunnel": tunnel,
+        # Each level is only claimed with its own evidence; a local process check never reads as "connected".
+        "connection": {
+            "local_worker": "running" if worker_ok else "not_running_or_mismatched",
+            "mcp_initialized": mcp_probe()["initialized"],
+            "tunnel_service": "running" if tunnel["homebrew_running"] or "running" in tunnel.values() else "not_running",
+            "remote": "verified" if last_seen and last_seen >= last_restart else "not_yet_verified",
+            "remote_last_call": last_seen, "last_restart": last_restart or None},
         "queue": {"paused": paused, "active_jobs": active},
         "self_update_pending": pending, "last_signed_update": update_health,
-        "self_maintenance": updater.state(), "owner_host_access": status(),
+        "self_maintenance": updater.state(), "install_journal": adm_recover.journal(),
+        "owner_host_access": status(), "audit_intact": verify_audit(),
     }
+
+
+EXPECTED_TOOLS = {"get_adm_capabilities", "host_run", "host_shell", "native_terminal", "get_adm_health",
+                  "start_adm_self_update", "list_projects"}
+
+
+def mcp_probe(worker_dir=None, python=None):
+    """Start the stdio MCP server and complete a real initialize + tools/list handshake."""
+    worker_dir = pathlib.Path(worker_dir or pathlib.Path(__file__).resolve().parent)
+    code = ("import asyncio,json,sys\n"
+            "from mcp import ClientSession, StdioServerParameters\n"
+            "from mcp.client.stdio import stdio_client\n"
+            "async def main():\n"
+            "    p=StdioServerParameters(command=sys.executable,args=[sys.argv[1]],env=dict(__import__('os').environ))\n"
+            "    async with stdio_client(p) as (r,w), ClientSession(r,w) as s:\n"
+            "        info=await s.initialize()\n"
+            "        tools=[t.name for t in (await s.list_tools()).tools]\n"
+            "        print(json.dumps({'protocol':info.protocolVersion,'tools':tools}))\n"
+            "asyncio.run(main())\n")
+    try:
+        result = subprocess.run([python or sys.executable, "-c", code, str(worker_dir / "mcp_server.py")],
+                                capture_output=True, text=True, timeout=60,
+                                env={**os.environ, "ADM_DATA_DIR": str(ROOT), "PYTHONPATH": str(worker_dir)})
+        reply = json.loads(result.stdout.strip().splitlines()[-1])
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as error:
+        return {"initialized": False, "tools": 0, "missing_tools": sorted(EXPECTED_TOOLS),
+                "error": redact(type(error).__name__)}
+    return {"initialized": True, "protocol": reply["protocol"], "tools": len(reply["tools"]),
+            "missing_tools": sorted(EXPECTED_TOOLS - set(reply["tools"]))}
 
 
 def restart_service(project, name):
@@ -578,6 +718,9 @@ def restart_service(project, name):
     if name in ("tunnel", "app"):
         # Restarting the tunnel ends this MCP call; schedule it in a separate session and reconnect.
         script = {"tunnel": restart_tunnel_script(), "app": restart_app_script()}[name]
+        if name == "tunnel":
+            with database() as db:
+                put_setting(db, "mcp_restarted:scheduled", time.time() + 2)
         subprocess.Popen(["/bin/sh", "-c", "sleep 2; " + script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
         return {"service": name, "scheduled": True, "reconnect_after_seconds": 10}
@@ -610,13 +753,13 @@ def inherit(db, identifier):
         put_setting(db, "development_access:" + identifier, {"profile": default, "revision": current["revision"] + 1})
 
 def register_project(caller_project, actor, draft):
-    """Enroll a project remotely and inherit the owner's default profile and the caller's MCP grants."""
+    """Enroll a project remotely. It inherits the owner's default profile (inherit) and the caller's MCP scope:
+    the tunnel profile's grants, or for --project tunnels membership in that tunnel's scope. Revocable per project."""
     import adm_sources as sources
     if not isinstance(draft, dict) or draft.get("id"):
         raise ValueError("Provide a new project definition")
     with database() as db:
         require(db)
-        default = status()["default_profile"]
     project = sources.enroll({"project": draft, "confirmed": True})
     identifier = project["id"]
     with database() as db:
@@ -629,11 +772,37 @@ def register_project(caller_project, actor, draft):
                 scopes[identifier] = sorted(scopes[caller_project])
                 put_setting(db, permissions.key(profile), {**policy, "projects": scopes,
                                                            "revision": policy.get("revision", 0) + 1})
+        registered = setting(db, "mcp_registered", {})
+        registered[identifier] = {"caller": caller_project, "profile": profile, "at": time.time(), "name": project["name"]}
+        put_setting(db, "mcp_registered", registered)
+        default = permissions.development(db, identifier)["profile"]
     audit(caller_project, "register_project", registered=identifier, profile=default)
     with database() as db:
-        return {"project": project_row(db, identifier), "profile": default,
-                "mcp_scope_inherited_from": caller_project if actor.get("profile") else None,
-                "note": None if actor.get("profile") else "Legacy --project tunnels need the new project added locally"}
+        return {"project": project_row(db, identifier), "profile": default, "mcp_scope_inherited_from": caller_project}
+
+
+def registered_projects():
+    with database() as db:
+        return setting(db, "mcp_registered", {})
+
+
+def revoke_registration(identifier, confirmed):
+    """Local owner control: remove a remotely registered project from every MCP scope it inherited."""
+    if confirmed is not True:
+        raise ValueError("Confirm the revocation locally")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        registered = setting(db, "mcp_registered", {})
+        record = registered.pop(identifier, None)
+        if record is None:
+            raise ValueError("This project was not registered remotely")
+        put_setting(db, "mcp_registered", registered)
+        if record.get("profile"):
+            policy = setting(db, permissions.key(record["profile"]), {})
+            if policy.get("projects", {}).pop(identifier, None) is not None:
+                put_setting(db, permissions.key(record["profile"]), {**policy, "revision": policy.get("revision", 0) + 1})
+    audit("owner", "revoke_registration", registered=identifier)
+    return status()
 
 
 if __name__ == "__main__":

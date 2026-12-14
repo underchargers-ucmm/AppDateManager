@@ -18,6 +18,7 @@ from unittest import mock
 import adm_files as files
 import adm_host as host
 import adm_permissions as permissions
+import adm_recover
 import adm_self_update as updater
 import adm_shell as shell
 import adm_store as store
@@ -35,7 +36,7 @@ class HostAccessCase(unittest.TestCase):
         self.home.mkdir()
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        for module in (store, files, worker, shell, host, updater):
+        for module in (store, files, worker, shell, host, updater, adm_recover):
             stack.enter_context(mock.patch.object(module, "ROOT", self.root))
         stack.enter_context(mock.patch.object(host, "HOME", self.home))
         stack.enter_context(mock.patch.object(shell, "SOCKET", self.root / "tty.sock"))
@@ -201,6 +202,75 @@ class ProjectRegistrationTests(HostAccessCase):
             self.assertEqual(store.setting(db, permissions.key("work"))["projects"][new], ["fetch_repository"])
 
 
+class HardeningTests(HostAccessCase):
+    def test_legacy_tunnel_registration_is_scoped_and_revocable(self):
+        self.enable()
+        actor = {"source": "mcp", "profile": None, "legacy": [self.project], "allowed": ["run_tests"]}
+        new = host.register_project(self.project, actor, {"name": "Legacy new", "repo": "https://github.com/example/l"})
+        identifier = new["project"]["id"]
+        with store.database() as db:
+            self.assertIn(identifier, permissions.legacy_projects(db, [self.project]))
+            self.assertNotIn(identifier, permissions.legacy_projects(db, ["someone-else"]))
+            self.assertIn("host_terminal", permissions.mcp_grants(db, identifier, actor))
+        with self.assertRaises(ValueError):
+            host.revoke_registration(identifier, False)
+        host.revoke_registration(identifier, True)
+        with store.database() as db, self.assertRaisesRegex(ValueError, "no longer has access"):
+            permissions.mcp_grants(db, identifier, actor)
+
+    def test_audit_is_chained_rotated_and_redacted(self):
+        host.audit(self.project, "command", command="export GITHUB_TOKEN=ghp_abcdefghijklmnopqrst")
+        host.audit(self.project, "command", command="ls")
+        entries = host.history()
+        self.assertNotIn("ghp_", json.dumps(entries))
+        self.assertEqual(entries[1]["prev"], entries[0]["hash"])
+        self.assertTrue(host.verify_audit())
+        path = self.root / "host-audit.jsonl"
+        path.write_text(path.read_text().replace('"ls"', '"rm -rf ~"'))
+        self.assertFalse(host.verify_audit())
+        with mock.patch.object(host, "AUDIT_LIMIT", 10):
+            host.audit(self.project, "rotate")
+        self.assertTrue((self.root / "host-audit.1.jsonl").is_file())
+        self.assertEqual(len(host.history()), 1)
+
+    def test_environment_dump_redaction(self):
+        text = "PATH=/bin\nAWS_SECRET_ACCESS_KEY=abc\nexport NPM_TOKEN=xyz\nGH_PASSWORD=p"
+        cleaned = host.redact(text)
+        self.assertIn("PATH=/bin", cleaned)
+        for secret in ("abc", "xyz", "=p"):
+            self.assertNotIn(secret, cleaned.replace("=[REDACTED]", ""))
+
+    def test_emergency_stop_ends_active_remote_work(self):
+        self.enable()
+        actor = {"source": "local"}
+        base = {"project": self.project, "host": True}
+        opened = shell.request("open", {**base, "shell": "bash"}, actor)
+        job = host.start_job(self.project, "sleep 60", shell_name="bash")
+        deadline = time.monotonic() + 10
+        while host.job(job["id"])["state"] == "running" and not host.job(job["id"]).get("pid") and time.monotonic() < deadline:
+            time.sleep(.1)
+        result = host.emergency_stop(True)
+        self.assertIn(job["id"], result["cancelled_jobs"])
+        self.assertFalse(host.status()["enabled"])
+        with self.assertRaisesRegex(ValueError, "Enable Owner Host Access"):
+            host.run(self.project, "true") if host.require() else None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            sessions = {item["id"]: item for item in host_sessions(self.project)}
+            if sessions.get(opened["id"], {}).get("status") == "revoked":
+                break
+            time.sleep(.2)
+        else:
+            self.fail("active host PTY was not revoked")
+        self.assertEqual(host.job(job["id"])["state"], "cancelled")
+
+
+def host_sessions(project):
+    with store.database() as db:
+        return [json.loads(row["value"]) for row in
+                db.execute("SELECT value FROM settings WHERE key LIKE ?", ("shell_receipt:" + project + ":%",))]
+
+
 def fake_app(path, version):
     worker_dir = path / "Contents/Resources/worker"
     shutil.copytree(WORKER, worker_dir, ignore=shutil.ignore_patterns("tests", "__pycache__"))
@@ -229,30 +299,56 @@ class SelfUpdateTests(HostAccessCase):
         self.app = fake_app(base / "Applications/AppDateManager.app", "0.5.6")
         self.new = fake_app(base / "build/AppDateManager.app", "0.5.7")
         self.repo = source_repo(base / "origin", "0.5.7")
-        stack = contextlib.ExitStack()
-        self.addCleanup(stack.close)
-        stack.enter_context(mock.patch.object(worker, "START_WORKER_VERSION", "0.5.6"))
-        stack.enter_context(mock.patch.object(worker, "HERE", self.app / "Contents/Resources/worker"))
         self.addCleanup(self.stop_worker)
         self.enable()
         with store.database() as db:
             store.put_setting(db, permissions.key("work"), {"revision": 1, "projects": {self.project: ["run_tests"]}})
             store.put_setting(db, "development_access:" + self.project, {"profile": "full_development", "revision": 1})
+        # The installed 0.5.6 worker is running before the update, as on the Mac.
+        self.call(self.app, "wake")
+        self.wait_worker("0.5.6")
+
+    def call(self, app, action, data=None):
+        script = app / "Contents/Resources/worker/adm_worker.py"
+        reply = subprocess.run([sys.executable, str(script), "call"], input=json.dumps({"action": action, "data": data or {}}),
+                               text=True, capture_output=True, env={**os.environ, "ADM_DATA_DIR": str(self.root)}, timeout=60)
+        return json.loads(reply.stdout)
+
+    def wait_worker(self, version, seconds=15):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            with store.database() as db:
+                if store.setting(db, "worker", {}).get("bundle_version") == version and worker.worker_active():
+                    return
+            time.sleep(.1)
+        self.fail(f"worker {version} is not running")
 
     def stop_worker(self):
-        with store.database() as db:
-            pid = store.setting(db, "worker", {}).get("pid")
-        if pid:
-            with contextlib.suppress(ProcessLookupError):
+        with contextlib.suppress(Exception):
+            with store.database() as db:
+                pid = store.setting(db, "worker", {}).get("pid")
+            if pid:
                 os.kill(pid, signal.SIGTERM)
             deadline = time.monotonic() + 10
             while worker.worker_active() and time.monotonic() < deadline:
                 time.sleep(.1)
 
+    def options(self, **extra):
+        return {"mode": "update", "ref": "main", "skip_tests": True, "project": self.project,
+                "app": str(self.app), "repo": str(self.repo), "prebuilt": str(self.new), **extra}
+
     def run_update(self, **extra):
-        options = {"mode": "update", "ref": "main", "skip_tests": True, "project": self.project,
-                   "app": str(self.app), "repo": str(self.repo), "prebuilt": str(self.new), **extra}
-        return updater.Run(options).execute()
+        return updater.Run(self.options(**extra)).execute()
+
+    def assert_previous_operational(self):
+        self.assertEqual(updater.installed_version(self.app), "0.5.6")
+        with store.database() as db:
+            self.assertIsNone(store.setting(db, "self_update_pending"))
+            self.assertFalse(store.setting(db, "paused"))
+            self.assertEqual(permissions.development(db, self.project)["profile"], "full_development")
+            self.assertTrue(store.setting(db, host.KEY)["enabled"])
+        self.wait_worker("0.5.6")
+        self.assertEqual(adm_recover.journal()["state"], "recovered")
 
     def test_update_installs_restarts_and_keeps_permissions(self):
         result = self.run_update()
@@ -266,33 +362,92 @@ class SelfUpdateTests(HostAccessCase):
             self.assertTrue(store.setting(db, host.KEY)["enabled"])
         self.assertTrue(pathlib.Path(result["artifact"]).is_file())
         self.assertEqual(updater.installed_version(pathlib.Path(result["backup"])), "0.5.6")
+        self.assertEqual(adm_recover.journal()["state"], "committed")
+        self.assertFalse(self.app.with_name(".AppDateManager.app.adm-old").exists())
         with self.assertRaisesRegex(ValueError, "not newer"):
             updater.Run({"mode": "update", "ref": "main", "app": str(self.app)}).version(self.repo)
 
-    def test_failed_health_rolls_back_to_previous_bundle(self):
+    def test_post_install_failures_roll_back_to_an_operational_previous_install(self):
+        for failure in ("health", "worker_start", "tunnel"):
+            with self.subTest(failure=failure):
+                result = self.run_update(simulate_failure=failure)
+                self.assertEqual(result["state"], "rolled_back", (result, updater.log_tail()["output"]))
+                self.assert_previous_operational()
+
+    def test_failures_before_install_leave_the_installation_untouched(self):
+        for failure in ("tests", "copy"):
+            with self.subTest(failure=failure):
+                result = self.run_update(simulate_failure=failure)
+                self.assertEqual(result["state"], "failed")
+                self.assertEqual(updater.installed_version(self.app), "0.5.6")
+                self.wait_worker("0.5.6")
+                with store.database() as db:
+                    self.assertIsNone(store.setting(db, "self_update_pending"))
+
+    def test_newer_schema_is_rolled_back_with_the_bundle(self):
+        store_file = self.new / "Contents/Resources/worker/adm_store.py"
+        store_file.write_text(store_file.read_text().replace("SCHEMA_VERSION = 3", "SCHEMA_VERSION = 4"))
+        with store.database() as db:
+            store.put_setting(db, "owner_marker", "kept")
         result = self.run_update(simulate_failure="health")
         self.assertEqual(result["state"], "rolled_back", (result, updater.log_tail()["output"]))
-        self.assertEqual(updater.installed_version(self.app), "0.5.6")
+        self.assertTrue(result["database_restored"])
+        self.assert_previous_operational()
         with store.database() as db:
-            self.assertIsNone(store.setting(db, "self_update_pending"))
-            self.assertFalse(store.setting(db, "paused"))
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            with store.database() as db:
-                if store.setting(db, "worker", {}).get("bundle_version") == "0.5.6" and worker.worker_active():
-                    break
-            time.sleep(.1)
-        else:
-            self.fail("previous worker did not restart")
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(store.setting(db, "owner_marker"), "kept")
+        self.assertTrue(list(self.root.glob("jobs.sqlite.rolled-back-*")))
 
-    def test_test_failure_leaves_installation_untouched(self):
-        result = self.run_update(simulate_failure="tests")
-        self.assertEqual(result["state"], "failed")
+    def test_supervisor_killed_after_swap_is_recovered_by_the_watchdog_script(self):
+        env = {**os.environ, "ADM_DATA_DIR": str(self.root), "PYTHONPATH": str(WORKER)}
+        crashed = subprocess.run([sys.executable, str(WORKER / "adm_self_update.py"), "run",
+                                  json.dumps(self.options(simulate_failure="crash_after_swap"))], env=env, timeout=120)
+        self.assertEqual(crashed.returncode, 9)
+        self.assertEqual(updater.installed_version(self.app), "0.5.7")
+        self.assertEqual(updater.state()["state"], "interrupted")
+        with self.assertRaisesRegex(ValueError, "did not finish"):
+            updater.start(self.project)
+        # What launchd's watchdog runs: the copy outside the bundle.
+        script = self.root / "self-maintain/recover.py"
+        self.assertTrue(script.is_file())
+        subprocess.run([sys.executable, str(script), "watchdog"], env={**os.environ, "ADM_DATA_DIR": str(self.root)},
+                       check=True, timeout=120)
+        self.assert_previous_operational()
+        self.assertEqual(updater.state()["state"], "rolled_back")
+
+    def test_interrupted_swap_without_installed_bundle_restores_from_backup(self):
+        entry = {"state": "open", "phase": "swapping", "app": str(self.app), "previous": "0.5.6",
+                 "backup": str(self.root / "kept/AppDateManager.app"), "schema_before": 3,
+                 "old": str(self.app.with_name(".AppDateManager.app.adm-old"))}
+        shutil.copytree(self.app, entry["backup"], symlinks=True)
+        self.stop_worker()
+        shutil.rmtree(self.app)  # power cut between the two renames
+        adm_recover.write_journal(entry)
+        self.assertEqual(adm_recover.recover("test")["state"], "recovered")
         self.assertEqual(updater.installed_version(self.app), "0.5.6")
+        self.assertTrue(pathlib.Path(entry["backup"]).is_dir())  # the backup is copied, never consumed
+        self.wait_worker("0.5.6")
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_concurrent_and_stale_locks(self):
+        lock_path = updater.folder() / "run.lock"
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl,sys,time\nf=open(sys.argv[1],'a')\n"
+                                   "fcntl.flock(f,fcntl.LOCK_EX)\nprint('held',flush=True)\ntime.sleep(30)", str(lock_path)],
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.kill)
+        holder.stdout.readline()
+        with self.assertRaisesRegex(ValueError, "already active"):
+            updater.start(self.project)
+        self.assertIsNone(adm_recover.recover("test"))  # never races a live supervisor (no journal here)
+        holder.kill()
+        holder.wait()
+        # The lock file remains but nobody holds it: not stale-blocking.
+        self.assertTrue(lock_path.exists())
+        self.assertFalse(updater.lock_held(lock_path))
+        with mock.patch.object(updater.subprocess, "Popen") as spawn:
+            spawn.return_value.poll.return_value = 1
+            with self.assertRaisesRegex(ValueError, "did not start"):
+                updater.start(self.project)
+            self.assertEqual(spawn.call_count, 1)
 
 
 try:

@@ -1210,6 +1210,49 @@ def finish_update(version, pending):
         raise ValueError(reason) from None
 
 
+LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mode", "host_emergency_stop",
+                      "host_registration_revoke", "host_terminal_sessions", "host_terminal_open", "host_terminal_control",
+                      "host_maintenance_status", "host_maintenance_start")
+
+
+def local_host_action(action, data):
+    """Owner controls that must keep working when the MCP connection is gone (Settings → MCP permissions)."""
+    import adm_host
+    import adm_native_terminal as native
+    import adm_self_update as updater
+    if action == "host_access_status":
+        return {**adm_host.status(), "terminal": native.diagnostics() if data.get("diagnose") else None}
+    if action == "host_access_set":
+        return adm_host.configure(data.get("enabled"), data.get("confirmed"), data.get("revision"),
+                                  data.get("default_profile", "full_development"), data.get("terminal_mode"))
+    if action == "host_terminal_mode":
+        return adm_host.set_terminal_mode(data.get("mode"))
+    if action == "host_emergency_stop":
+        return adm_host.emergency_stop(data.get("confirmed"), data.get("stop_tunnel") is True)
+    if action == "host_registration_revoke":
+        return adm_host.revoke_registration(data.get("project"), data.get("confirmed"))
+    if action == "host_terminal_sessions":
+        return native.listing()
+    if action == "host_terminal_open":
+        return native.open_session(data.get("project") or "owner", data.get("name") or "Owner", data.get("cwd"), actor="owner")
+    if action == "host_terminal_control":
+        session, operation = data.get("session"), data.get("operation")
+        if operation in ("takeover", "release"):
+            return native.owner_control(session, operation == "takeover")
+        if operation == "interrupt":
+            return native.interrupt(None, session, remote=False)
+        record = native.meta(session)
+        return native.manage(record["project"], session, operation, remote=False)
+    if action == "host_maintenance_status":
+        return {"state": updater.state(), "log": updater.log_tail(data.get("offset", 0)),
+                "health": adm_host.health()}
+    if action == "host_maintenance_start":
+        if data.get("confirmed") is not True:
+            raise ValueError("Confirm the ADM maintenance run locally")
+        return updater.start("owner", data.get("mode", "update"), local=True)
+    raise ValueError("Unsupported host action")
+
+
 def diagnostics(project):
     env = project_environment(project) if project else configured_env()
     names = ("git", "node", "npm", "java", "javac", "gradle", "adb", "apksigner", "apkanalyzer",
@@ -1699,6 +1742,14 @@ def call(action, data):
             pass
         with update_lock():
             return prepare_update(data)
+    if action == "worker_stop":
+        with database() as db:
+            heartbeat = setting(db, "worker", {})
+        if sys.platform == "darwin" and (launch_agent_path().is_file()
+                                         or launchctl("print", f"gui/{os.getuid()}/{LABEL}").returncode == 0):
+            launch_agent(False, remove=False)
+        shutdown_worker(heartbeat)
+        return True
     if action == "self_maintenance_finish":
         # Second half of a source self-update: the newly installed bundle runs the shared health path.
         with database() as db:
@@ -1709,14 +1760,10 @@ def call(action, data):
         with update_lock():
             finish_update(START_WORKER_VERSION, pending)
         return True
-    if action in ("host_access_status", "host_access_set"):
-        import adm_host
+    if action in LOCAL_HOST_ACTIONS:
         if data.get("_actor"):
-            raise ValueError("Owner host access is a local desktop setting")
-        if action == "host_access_status":
-            return adm_host.status()
-        return adm_host.configure(data.get("enabled"), data.get("confirmed"), data.get("revision"),
-                                  data.get("default_profile", "full_development"))
+            raise ValueError("Owner host controls are local desktop settings")
+        return local_host_action(action, data)
     if action == "self_update_status":
         with database() as db:
             return {"pending": setting(db, "self_update_pending", None),
@@ -1726,6 +1773,11 @@ def call(action, data):
         version = data["current"]
         with database() as db:
             pending = setting(db, "self_update_pending", None)
+        if pending and pending.get("source") == "self_maintenance":
+            # A source self-update owns this reservation. Finish nothing here; recover it if its supervisor died.
+            import adm_recover
+            adm_recover.recover("desktop_start")
+            return False
         if sys.platform == "darwin" and START_WORKER_VERSION == version:
             if pending and pending["target"] == version:
                 with update_lock():

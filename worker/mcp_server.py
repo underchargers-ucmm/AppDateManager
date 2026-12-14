@@ -31,8 +31,9 @@ PROFILE = None
 def access():
     if bundle_version() != START_VERSION:
         raise ValueError("ADM was updated. Restart the configured MCP tunnel service.")
-    policy = permissions.grants(PROFILE).get("projects", {}) if PROFILE else {project: ALLOWED for project in PROJECTS}
     with database() as db:
+        policy = permissions.grants(PROFILE).get("projects", {}) if PROFILE else {
+            project: ALLOWED for project in permissions.legacy_projects(db, PROJECTS)}
         return {project: permissions.effective(db, project, ops) for project, ops in policy.items()}
 
 
@@ -283,7 +284,8 @@ def get_adm_capabilities() -> dict:
                              "project_cleanup", "host_file_manager",
                              "terminal_recipes", "interactive_pty", "key_manager", "artifact_recovery", "physical_devices", "ota_classification", "local_release_approval", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames", "continuous_device_video", "retained_oauth_sessions",
                              "owner_host_access", "host_files", "host_terminal", "host_jobs", "self_maintenance",
-                             "service_control", "project_registration"],
+                             "service_control", "project_registration", "native_terminal", "crash_safe_self_update",
+                             "mcp_health_probe"],
             "owner_host_access": host.status()}
 
 
@@ -1222,10 +1224,26 @@ def host_file_operation(project: str, operation: Literal["mkdir", "hash", "copy"
 
 @mcp.tool()
 def host_run(project: str, command: str, cwd: str | None = None, timeout_seconds: int = 120,
-             shell: Literal["zsh", "bash", "sh"] = "zsh", env: dict[str, str] | None = None, stdin: str | None = None) -> dict:
-    """Run a shell command (pipes, scripts, any CLI) as the owner in a login shell and return exit code and output."""
+             shell: Literal["zsh", "bash", "sh"] = "zsh", env: dict[str, str] | None = None, stdin: str | None = None,
+             mode: Literal["preference", "visible", "background"] = "preference") -> dict:
+    """Run a shell command (pipes, scripts, any CLI) as the owner and return exit code and real output.
+    visible types it into an ADM-managed native Terminal.app tab the owner can watch; background runs it hidden.
+    preference uses the owner's setting (visible by default). The reply's mode says which one ran and why."""
     host_grant("host_terminal", project)
-    return host.run(project, command, cwd, timeout_seconds, shell, env, stdin)
+    import adm_native_terminal as native
+    wanted = host.terminal_mode() if mode == "preference" else mode
+    reason = None
+    if wanted == "visible":
+        reason = native.available() or ("stdin is only supported in background mode" if stdin is not None else None)
+        if reason is None:
+            try:
+                return native.run(project, command, cwd, timeout_seconds, env)
+            except (ValueError, PermissionError) as error:
+                reason = str(error)
+        if mode == "visible":
+            raise ValueError("Visible Terminal unavailable: " + reason)
+    result = host.run(project, command, cwd, timeout_seconds, shell, env, stdin)
+    return {**result, "mode": "background", **({"fallback_reason": reason} if reason else {})}
 
 
 @mcp.tool()
@@ -1275,6 +1293,44 @@ def host_shell(project: str, operation: Literal["open", "list", "read", "command
     if operation == "command":
         host.audit(project, "shell_command", session=session, command=host.redact(text or ""))
     return adm_shell.request(operation, data, caller())
+
+
+@mcp.tool()
+def native_terminal(project: str,
+                    operation: Literal["status", "open", "list", "command", "read", "input", "interrupt", "clear",
+                                       "rename", "resize", "focus", "close"],
+                    session: str | None = None, text: str | None = None, cwd: str | None = None,
+                    name: str | None = None, wait_seconds: int = 60, offset: int = 0, tab: bool = False,
+                    bounds: list[int] | None = None) -> dict | list[dict]:
+    """Drive a visible native macOS Terminal.app session the owner can watch and take over.
+    open (new window, or tab=true), command (types it; waits for real output and exit code), read (log by offset),
+    input (answer a running program), interrupt (Ctrl+C), clear, rename, resize, focus, close (ADM tabs only).
+    Refused while the owner has taken control of the session."""
+    host_grant("host_terminal", project)
+    import adm_native_terminal as native
+    if operation == "status":
+        return native.diagnostics()
+    if operation == "list":
+        return native.listing(project)
+    if operation == "open":
+        return native.open_session(project, name or "ADM", cwd, tab)
+    if operation == "command":
+        return native.command(project, session, text, wait_seconds)
+    if operation == "read":
+        return native.read(project, session, offset)
+    if operation == "input":
+        return native.input_text(project, session, text)
+    if operation == "interrupt":
+        return native.interrupt(project, session)
+    return native.manage(project, session, operation, bounds if operation == "resize" else name)
+
+
+@mcp.tool()
+def native_terminal_screenshot(project: str, session: str) -> Image:
+    """Capture the managed Terminal window (needs macOS Screen Recording permission for the MCP process)."""
+    host_grant("host_terminal", project)
+    import adm_native_terminal as native
+    return Image(data=native.manage(project, session, "screenshot"), format="png")
 
 
 @mcp.tool()

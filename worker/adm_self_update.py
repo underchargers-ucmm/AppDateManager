@@ -17,6 +17,7 @@ import tempfile
 import time
 
 import adm_permissions as permissions
+import adm_recover
 import adm_store as store
 import adm_worker as worker
 from adm_store import ROOT, database, put_setting, setting
@@ -25,7 +26,8 @@ HERE = pathlib.Path(__file__).resolve()
 REPO = "https://github.com/underchargers-ucmm/AppDateManager.git"
 APP = pathlib.Path("/Applications/AppDateManager.app")
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
-MODES = ("update", "repair", "rollback")
+MODES = ("update", "repair", "rollback", "recover")
+SIMULATIONS = ("tests", "copy", "worker_start", "tunnel", "health", "crash_after_swap")
 
 
 def folder():
@@ -71,25 +73,62 @@ def log_tail(offset=0, limit=64 * 1024):
             "next_offset": offset + len(raw), "size": path.stat().st_size}
 
 
-def start(project, mode="update", ref="main", skip_tests=False, simulate_failure=None):
+def start(project, mode="update", ref="main", skip_tests=False, simulate_failure=None, local=False):
     import adm_host
-    adm_host.require()
+    if not local:  # the owner's local controls work even with remote host access disabled
+        adm_host.require()
     if mode not in MODES or not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", ref):
-        raise ValueError("Use update, repair or rollback and a branch name")
-    if simulate_failure not in (None, "tests", "health"):
-        raise ValueError("Simulated failures: tests or health")
-    if state().get("state") == "running":
-        raise ValueError("An ADM self-maintenance run is already active")
-    options = {"mode": mode, "ref": ref, "skip_tests": bool(skip_tests), "simulate_failure": simulate_failure,
-               "project": project, "requested": time.time()}
-    save({"state": "starting", "options": options, "phases": []})
-    (folder() / "log.txt").write_text("")
-    adm_host.audit(project, "self_update", mode=mode, ref=ref)
-    subprocess.Popen([sys.executable, str(HERE), "run", json.dumps(options)], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True,
-                     env={**os.environ, "ADM_DATA_DIR": str(ROOT)})
+        raise ValueError("Use update, repair, rollback or recover and a branch name")
+    if simulate_failure not in (None, *SIMULATIONS):
+        raise ValueError("Simulated failures: " + ", ".join(SIMULATIONS))
+    if mode == "recover":
+        adm_host.audit(project, "self_update", mode=mode)
+        return adm_recover.recover("requested") or {"state": "idle"}
+    # One starter at a time; the supervisor itself holds run.lock for its whole life.
+    with (folder() / "start.lock").open("a") as starter:
+        fcntl.flock(starter, fcntl.LOCK_EX)
+        if lock_held(folder() / "run.lock"):
+            raise ValueError("An ADM self-maintenance run is already active")
+        if adm_recover.needed(adm_recover.journal()):
+            raise ValueError("A previous ADM installation did not finish. Run mode=recover first.")
+        options = {"mode": mode, "ref": ref, "skip_tests": bool(skip_tests), "simulate_failure": simulate_failure,
+                   "project": project, "requested": time.time()}
+        save({"state": "starting", "options": options, "phases": []})
+        (folder() / "log.txt").write_text("")
+        adm_host.audit(project, "self_update", mode=mode, ref=ref)
+        child = subprocess.Popen([sys.executable, str(HERE), "run", json.dumps(options)], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                                 close_fds=True, env={**os.environ, "ADM_DATA_DIR": str(ROOT)})
+        deadline = time.monotonic() + 10
+        while not lock_held(folder() / "run.lock"):
+            if child.poll() is not None or time.monotonic() > deadline:
+                raise ValueError("The self-maintenance supervisor did not start")
+            time.sleep(.05)
     return {"started": True, "mode": mode, "ref": ref,
             "note": "Poll get_adm_self_update. The MCP tunnel restarts during install; reconnect and poll again."}
+
+
+def lock_held(path):
+    return adm_recover.lock_held(path)
+
+
+def worker_python():
+    """The interpreter the login worker already uses, so updates never move it to another Python."""
+    with contextlib.suppress(OSError, ValueError, IndexError, plistlib.InvalidFileException):
+        arguments = plistlib.loads(worker.launch_agent_path().read_bytes())["ProgramArguments"]
+        if os.access(arguments[0], os.X_OK):
+            return arguments[0]
+    return sys.executable
+
+
+def rename_swap(first, second):
+    """Atomically exchange two paths on APFS; fall back to two renames elsewhere."""
+    if sys.platform == "darwin":
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.renamex_np(os.fsencode(first), os.fsencode(second), 0x2) == 0:  # RENAME_SWAP
+            return True
+    return False
 
 
 class Run:
@@ -97,8 +136,7 @@ class Run:
         self.options, self.app, self.repo = options, pathlib.Path(options.get("app", app)), options.get("repo", repo)
         self.current = {"state": "running", "pid": os.getpid(), "options": options, "phases": [], "started": time.time()}
         self.log = open(folder() / "log.txt", "ab")
-        self.installed = False
-        self.reserved = False
+        self.journal = {}
 
     def phase(self, name, **fields):
         self.current["phases"].append({"phase": name, "at": time.time(), **fields})
@@ -189,7 +227,8 @@ class Run:
         if installed_version(app) != version:
             raise ValueError("The built bundle reports a different version")
         resources = app / "Contents/Resources/worker"
-        for name in ("adm_worker.py", "mcp_server.py", "adm_host.py", "adm_self_update.py"):
+        for name in ("adm_worker.py", "mcp_server.py", "adm_host.py", "adm_self_update.py", "adm_recover.py",
+                     "adm_native_terminal.py"):
             if not (resources / name).is_file():
                 raise ValueError("The built bundle is missing " + name)
         if sys.platform == "darwin":
@@ -220,8 +259,11 @@ class Run:
             projects = [row["id"] for row in db.execute("SELECT id FROM projects ORDER BY rowid")]
             grants = {row["key"]: json.loads(row["value"]).get("projects") for row in
                       db.execute("SELECT key,value FROM settings WHERE key LIKE 'mcp_permissions:%'")}
+            host = setting(db, "owner_host_access", {})
             return {"projects": projects, "profiles": {p: permissions.development(db, p)["profile"] for p in projects},
-                    "grants": grants, "host_access": setting(db, "owner_host_access", {}).get("enabled", False)}
+                    "grants": grants, "host_access": host.get("enabled", False),
+                    "terminal_mode": host.get("terminal_mode", "visible"),
+                    "registered": setting(db, "mcp_registered", {})}
 
     def reserve(self, installed, target):
         deadline = time.monotonic() + 900
@@ -235,7 +277,6 @@ class Run:
                                                             "was_paused": setting(db, "paused", False),
                                                             "source": "self_maintenance"})
                     put_setting(db, "paused", True)
-                    self.reserved = True
                     return
             if time.monotonic() > deadline:
                 raise ValueError("Queued or active jobs did not finish within 15 minutes")
@@ -258,10 +299,60 @@ class Run:
             subprocess.run(["/usr/bin/open", "-g", str(self.app)], capture_output=True, timeout=30)
 
     def copy_app(self, source, target):
+        if self.options.get("simulate_failure") == "copy":
+            raise ValueError("Simulated bundle copy failure")
         if sys.platform == "darwin":
             self.sh(["/usr/bin/ditto", str(source), str(target)])
         else:
             shutil.copytree(source, target, symlinks=True)
+
+    def bundle_call(self, action, data=None, app=None):
+        script = (app or self.app) / "Contents/Resources/worker/adm_worker.py"
+        result = subprocess.run([self.journal.get("python", sys.executable), str(script), "call"], text=True,
+                                capture_output=True, timeout=120, input=json.dumps({"action": action, "data": data or {}}),
+                                env={**self.env(), "ADM_DATA_DIR": str(ROOT)})
+        response = json.loads(result.stdout or '{"error":"no response"}')
+        if "error" in response:
+            raise ValueError(f"{action}: {response['error']}")
+        return response["ok"]
+
+    def record(self, phase, **fields):
+        self.journal.update(phase=phase, **fields)
+        self.journal.setdefault("phases", []).append({"phase": phase, "at": time.time()})
+        adm_recover.write_journal(self.journal)
+        self.phase(phase)
+
+    def install_watchdog(self):
+        """A launchd job outside the bundle that finishes recovery if this process or the Mac stops mid-install."""
+        script = folder() / "recover.py"
+        shutil.copy2(pathlib.Path(adm_recover.__file__), script)
+        if sys.platform != "darwin":
+            return
+        plist = pathlib.Path.home() / "Library/LaunchAgents" / (adm_recover.WATCHDOG + ".plist")
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        plist.write_bytes(plistlib.dumps({
+            "Label": adm_recover.WATCHDOG, "RunAtLoad": True, "StartInterval": 60,
+            "ProgramArguments": [self.journal["python"], str(script), "watchdog"],
+            "EnvironmentVariables": {"ADM_DATA_DIR": str(ROOT), "PATH": self.env()["PATH"]}}))
+        target = f"gui/{os.getuid()}"
+        subprocess.run(["/bin/launchctl", "bootout", f"{target}/{adm_recover.WATCHDOG}"], capture_output=True, timeout=20)
+        if subprocess.run(["/bin/launchctl", "bootstrap", target, str(plist)], capture_output=True, timeout=20).returncode:
+            raise ValueError("launchd could not load the ADM recovery watchdog")
+
+    def backup(self, previous):
+        """Verified full copy of the current bundle, made before anything in /Applications changes."""
+        backups = folder() / "backups"
+        backups.mkdir(exist_ok=True)
+        target = backups / f"{previous or 'unknown'}-{int(time.time())}" / "AppDateManager.app"
+        target.parent.mkdir()
+        self.copy_app(self.app, target)
+        if previous and not adm_recover.valid(target, previous):
+            raise ValueError("The backup of the installed ADM bundle could not be verified")
+        keep = {target.parent}
+        for stale in sorted(backups.iterdir(), key=lambda p: p.stat().st_mtime)[:-3]:
+            if stale not in keep:
+                shutil.rmtree(stale, ignore_errors=True)
+        return target
 
     def swap(self, new_app):
         staged = self.app.with_name(".AppDateManager.app.adm-new")
@@ -269,108 +360,56 @@ class Run:
         for leftover in (staged, old):
             shutil.rmtree(leftover, ignore_errors=True)
         self.copy_app(new_app, staged)
-        backups = folder() / "backups"
-        backups.mkdir(exist_ok=True)
-        backup = backups / f"{installed_version(self.app) or 'unknown'}-{int(time.time())}" / "AppDateManager.app"
-        backup.parent.mkdir()
-        if self.app.exists():
-            os.rename(self.app, old)
-        self.installed = True
-        os.rename(staged, self.app)
-        if old.exists():
-            shutil.move(old, backup)
-        for stale in sorted(backups.iterdir(), key=lambda p: p.stat().st_mtime)[:-3]:
-            shutil.rmtree(stale, ignore_errors=True)
-        return backup
-
-    def bundle_call(self, action, data=None, app=None):
-        script = (app or self.app) / "Contents/Resources/worker/adm_worker.py"
-        result = subprocess.run([sys.executable, str(script), "call"], text=True, capture_output=True, timeout=120,
-                                input=json.dumps({"action": action, "data": data or {}}),
-                                env={**self.env(), "ADM_DATA_DIR": str(ROOT)})
-        response = json.loads(result.stdout or '{"error":"no response"}')
-        if "error" in response:
-            raise ValueError(f"{action}: {response['error']}")
-        return response["ok"]
+        self.record("swapping", staged=str(staged), old=str(old))
+        if self.app.exists() and rename_swap(staged, self.app):
+            os.rename(staged, old)  # staged now holds the previous bundle
+        else:
+            if self.app.exists():
+                os.rename(self.app, old)
+            os.rename(staged, self.app)
+        self.record("swapped")
+        if self.options.get("simulate_failure") == "crash_after_swap":
+            os._exit(9)
 
     def health(self, version, before):
+        import adm_host
         with database() as db:
             heartbeat = setting(db, "worker", {})
             pending = setting(db, "self_update_pending", None)
         if pending or heartbeat.get("bundle_version") != version or not worker.worker_active():
             raise ValueError("The installed worker did not report the new version")
-        probe = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import mcp_server, asyncio; "
-                                "print(len(asyncio.run(mcp_server.mcp.list_tools())))",
-                                str(self.app / "Contents/Resources/worker")], capture_output=True, text=True, timeout=60,
-                               env={**self.env(), "ADM_DATA_DIR": str(ROOT)})
-        if probe.returncode or not probe.stdout.strip().isdigit() or int(probe.stdout) < 50:
-            raise ValueError("The installed MCP server did not load its tools")
+        probe = adm_host.mcp_probe(self.app / "Contents/Resources/worker", self.journal.get("python"))
+        if not probe["initialized"] or probe["missing_tools"]:
+            raise ValueError("The installed MCP server did not initialize: " + str(probe.get("error") or probe["missing_tools"]))
         after = self.snapshot()
         if after != before:
             raise ValueError("Project registrations or permissions changed during the update")
         if self.options.get("simulate_failure") == "health":
             raise ValueError("Simulated post-install health failure")
-        return {"worker_pid": heartbeat.get("pid"), "mcp_tools": int(probe.stdout), "projects": len(after["projects"])}
+        return {"worker_pid": heartbeat.get("pid"), "mcp_tools": probe["tools"], "projects": len(after["projects"])}
 
-    def restart_tunnels(self, tunnel):
+    def restart_tunnels(self):
+        if self.options.get("simulate_failure") == "tunnel":
+            raise ValueError("Simulated tunnel restart failure")
         if sys.platform != "darwin":
             return
-        import adm_host
-        for label in adm_host.TUNNEL_AGENTS:
-            if adm_host.launchd(label) not in (None, "not_loaded"):
-                subprocess.run(["/bin/launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"], capture_output=True, timeout=20)
-        if not tunnel and not permissions.service_running():
-            # finish_update restarts the Homebrew tunnel it recorded; restart it here when it was not recorded.
-            for name in permissions.PREFIXES:
-                if (permissions.PREFIXES[name] / "bin/brew").exists():
-                    permissions.restart(name)
-                    break
-
-    def rollback(self, backup, previous):
-        self.phase("rolling_back")
-        with database() as db:
-            heartbeat = setting(db, "worker", {})
-            pending = setting(db, "self_update_pending", None) or {}
-        with contextlib.suppress(Exception):
-            if sys.platform == "darwin" and worker.launch_agent_path().is_file():
-                worker.launch_agent(False, remove=False)
-        with contextlib.suppress(ValueError):
-            worker.shutdown_worker(heartbeat)
-        if self.installed and backup and backup.exists():
-            self.quit_app()
-            failed = self.app.with_name(".AppDateManager.app.adm-failed")
-            shutil.rmtree(failed, ignore_errors=True)
-            if self.app.exists():
-                os.rename(self.app, failed)
-            self.copy_app(backup, self.app)
-            shutil.rmtree(failed, ignore_errors=True)
-        self.release(pending)
-        self.restart_tunnels(None)
-        self.open_app()
-        if installed_version(self.app) != previous:
-            raise ValueError("Rollback could not restore the previous bundle")
-
-    def release(self, pending):
-        with database() as db:
-            db.execute("BEGIN IMMEDIATE")
-            current = setting(db, "self_update_pending", None)
-            if current and current.get("source") == "self_maintenance":
-                put_setting(db, "self_update_pending", None)
-                put_setting(db, "paused", current.get("was_paused", False))
-        if pending.get("login_agent") and sys.platform == "darwin":
-            self.bundle_call("launch_agent", {"enabled": True})
-        self.bundle_call("wake")
+        for label in self.journal.get("tunnel_agents", []):
+            if subprocess.run(["/bin/launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
+                              capture_output=True, timeout=20).returncode:
+                raise ValueError("launchd could not restart " + label)
 
     def execute(self):
+        import adm_host
         options = self.options
         previous = installed_version(self.app)
-        backup = None
+        self.journal = {"python": worker_python()}
         try:
             if options["mode"] == "rollback":
                 backups = sorted((folder() / "backups").glob("*/AppDateManager.app"), key=lambda p: p.stat().st_mtime)
+                backups = [b for b in backups if installed_version(b) and installed_version(b) != previous]
                 if not backups:
-                    raise ValueError("No previous ADM bundle is retained")
-                new_app, target, sha, archive = backups[-1], installed_version(backups[-1]), None, None
+                    raise ValueError("No different previous ADM bundle is retained")
+                new_app, target = backups[-1], installed_version(backups[-1])
                 self.phase("validated", target=target, installed=previous)
             else:
                 self.phase("fetching")
@@ -385,40 +424,53 @@ class Run:
                 archive, digest = self.verify(new_app, target, sha)
                 self.phase("verified", artifact=archive, artifact_sha256=digest)
             before = self.snapshot()
-            self.phase("reserving_queue")
+            with database() as db:
+                schema = db.execute("PRAGMA user_version").fetchone()[0]
+            self.phase("backing_up")
+            backup = self.backup(previous)
+            self.journal.update(state="open", app=str(self.app), previous=previous, target=target, backup=str(backup),
+                                schema_before=schema, started=time.time(),
+                                tunnel_agents=[label for label in adm_host.TUNNEL_AGENTS
+                                               if adm_host.launchd(label) not in (None, "not_loaded")])
+            self.install_watchdog()
+            self.record("prepared")
             self.reserve(previous or target, target)
             self.phase("stopping_services")
-            worker.prepare_update({"current": worker.START_WORKER_VERSION, "target": target})
-            self.phase("installing")
-            self.quit_app()
-            backup = self.swap(new_app)
-            self.phase("installed", backup=str(backup))
-            self.phase("starting")
+            self.bundle_call("self_update_prepare", {"current": previous, "target": target})
             with database() as db:
                 pending = setting(db, "self_update_pending", None)
+            self.record("services_stopped", db_backup=pending.get("backup"), login_agent=pending.get("login_agent"),
+                        tunnel=pending.get("tunnel"))
+            self.quit_app()
+            self.swap(new_app)
+            if options.get("simulate_failure") == "worker_start":
+                raise ValueError("Simulated worker start failure")
             self.bundle_call("self_maintenance_finish", {"current": target})
-            self.restart_tunnels(pending.get("tunnel"))
+            self.restart_tunnels()
+            self.record("started")
             self.open_app()
             self.phase("health_check")
             result = self.health(target, before)
-            self.current.update(state="succeeded", finished=time.time(), result=result)
+            self.journal.update(state="committed", committed=time.time())
+            adm_recover.write_journal(self.journal)
+            adm_recover.remove_watchdog()
+            if self.journal.get("old"):
+                shutil.rmtree(self.journal["old"], ignore_errors=True)
+            self.current.update(state="succeeded", finished=time.time(), result=result, backup=str(backup))
             self.phase("done")
-        except Exception as error:  # noqa: BLE001 - any failure must end in a recoverable state
+        except Exception as error:  # noqa: BLE001 - every failure ends recoverable
             reason = str(error) if isinstance(error, (ValueError, OSError)) else type(error).__name__
             self.write(f"!! {reason}\n")
             self.current.update(error=reason)
-            try:
-                if self.installed:
-                    self.rollback(backup, previous)
-                    self.current.update(state="rolled_back", finished=time.time())
-                else:
-                    if self.reserved:
-                        with database() as db:
-                            pending = setting(db, "self_update_pending", None) or {}
-                        self.release(pending)
-                    self.current.update(state="failed", finished=time.time())
-            except Exception as failure:  # noqa: BLE001
-                self.current.update(state="recovery_failed", recovery_error=str(failure), finished=time.time())
+            save(self.current)
+            if self.journal.get("state") == "open":
+                entry = adm_recover.recover("supervisor: " + reason, held=True)
+                state = {"recovered": "rolled_back" if entry.get("phase") in adm_recover.SWAPPED else "failed"}.get(
+                    entry["state"], "recovery_failed")
+                self.current.update(state=state, recovery=entry.get("recovery_error"), finished=time.time(),
+                                    database_restored=entry.get("database_restored"))
+            else:
+                self.current.update(state="failed", finished=time.time())
             save(self.current)
         finally:
             self.log.close()

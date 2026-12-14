@@ -315,7 +315,7 @@ def terminal_identity(db, project, source, profile=None, legacy=()):
             scoped = setting(db, key(profile), {}).get("projects", {})
             if project not in scoped or "interactive_terminal" not in effective(db, project, scoped[project]):
                 raise ValueError("The local tunnel no longer scopes this project")
-        elif project not in legacy:
+        elif project not in legacy_projects(db, legacy):
             raise ValueError("The local MCP command does not scope this project")
     return record["revision"]
 
@@ -327,9 +327,15 @@ def mcp_grants(db, project, actor):
         scopes = setting(db, key(profile), {}).get("projects", {})
         if project in scopes:
             return effective(db, project, scopes[project])
-    elif project in actor.get("legacy", ()):
+    elif project in legacy_projects(db, actor.get("legacy", ())):
         return effective(db, project, actor.get("allowed", ()))
     raise ValueError("This connection no longer has access to the project")
+
+
+def legacy_projects(db, legacy):
+    """Explicit --project scopes plus projects those scopes registered remotely (owner-revocable, see adm_host)."""
+    registered = setting(db, "mcp_registered", {})
+    return set(legacy) | {project for project, record in registered.items() if record.get("caller") in legacy}
 
 
 def authorize_job(db, project, actor, operation):
