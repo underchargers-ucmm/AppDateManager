@@ -583,6 +583,23 @@ def queue(db, project, kind, request=None):
         raise ValueError("ADM self-update is holding the queue. Finish the installed update before queuing work.")
     request = {"credential_environment": setting(db, "environment_profile:" + project["id"], "development"), **(request or {})}
     import adm_sources as sources
+    if request.get("format") == "qa-apk":
+        request.update(format="apk", qa_overrides={"EXPO_PUBLIC_TEST_LISTINGS": "1"})
+    overrides = request.get("qa_overrides")
+    if overrides is not None:
+        import adm_keys
+        import adm_permissions
+        environment = request["credential_environment"]
+        if (kind not in ("preflight", "tests", "build") or request.get("format", "apk") != "apk"
+                or project["adapter"] != "expo" or environment != setting(db, "environment_profile:" + project["id"], "development")
+                or not adm_permissions.full_development(db, project["id"])):
+            raise ValueError("QA overrides require Full Development and a non-production Expo APK job")
+        choices = {"EXPO_PUBLIC_TEST_LISTINGS": ["1"], **project.get("public_inputs", {})}
+        registered = {row["name"] for row in adm_keys.assigned(db, project["id"], environment)}
+        if not isinstance(overrides, dict) or not overrides or any(
+                name in registered or value not in choices.get(name, ()) for name, value in overrides.items()):
+            raise ValueError("Select approved public QA values only")
+        project = {**project, "_qa": True, "env": {**project["env"], **overrides}}
     sha = request.get("sha")
     if sources.managed(project) and kind in ("build", "tests", "preflight", "prepare_workspace", "classify_ota"):
         sha = sha or sources.head(db, project).get("sha")

@@ -73,7 +73,9 @@ export function ProjectEditor({initial, save, cancel, busy, dirty, settled}: {
         workspace_paths: workspacePaths.split('\n').map(x => x.trim()).filter(Boolean), terminal_recipes: JSON.parse(recipes),
         commands: values as Project['commands']};
       if (!initial && !await confirmAction('Enroll ' + project.name + ' from ' + project.repo +
-        (type === 'remote_git' ? '?' : '? ADM may read this path to import source. Execution requires a separate approval for the chosen revision.'))) return;
+        (type === 'remote_git' ? '?' : type === 'local_git'
+          ? '? Full Development allows verified revisions on the tracked branch to run in development, QA and staging.'
+          : '? ADM may read this path to import source. Execution requires a separate approval for the chosen revision.'))) return;
       setSubmitting(true);
       await save(form);
       saved = true;

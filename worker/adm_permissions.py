@@ -90,6 +90,10 @@ def save(name, policy, expected, routine=False, selected=None):
         return current
 
 
+def compatible_bridge(record, installed):
+    return bool(record and record.get("protocol") == PROTOCOL and record.get("version") == installed)
+
+
 def seen(name, version):
     if not name:
         return
@@ -198,6 +202,7 @@ def status(name):
     with database() as db:
         recent = setting(db, "mcp_seen:" + name, None)
         updated = setting(db, "mcp_restarted:" + name, 0)
+    from adm_worker import bundle_version
     configured = policy.get("projects", {p: attach["legacy_operations"] for p in attach["legacy_projects"]})
     known = policy.get("known_operations", attach["legacy_operations"])
     with database() as db:
@@ -211,7 +216,7 @@ def status(name):
             "project_diagnostics": {p: operation_diagnostics(ops, known) for p, ops in actual.items()},
             "development_profiles": {p: development_status(p) for p in configured},
             "service_running": service_running(), "last_mcp_response": recent,
-            "verified_since_restart": bool(recent and recent["at"] >= updated and recent["protocol"] == PROTOCOL and updated)}
+            "verified_since_restart": bool(recent and recent["at"] >= updated and compatible_bridge(recent, bundle_version()) and updated)}
 
 
 def attach(name):
@@ -263,6 +268,15 @@ OPERATIONS |= FULL
 
 def development(db, project):
     return setting(db, "development_access:" + project, {"profile": None, "revision": 0})
+
+
+def routine_access(db, project):
+    return development(db, project)["profile"] in ("standard_development", "full_development")
+
+
+def full_development(db, project):
+    return (development(db, project)["profile"] == "full_development"
+            and setting(db, "environment_profile:" + project, "development") in ("development", "qa", "staging"))
 
 
 def profile_operations(profile, legacy=()):

@@ -90,3 +90,48 @@ def test_system_events():
     events = diag.lifecycle(log,"org.demo")
     assert [e["category"] for e in events]==["anr","crash"]
     assert "secret" not in json.dumps(events)
+
+
+def test_rotate_tracks_baseline_and_actual_size(tmp_path, monkeypatch):
+    monkeypatch.setattr(adm_store, "ROOT", tmp_path)
+    run = object.__new__(lab.LabRun)
+    run.project = {"id": "project"}
+    run.report = {}
+    run.display_receipts = {}
+    run.pair = {"client": {"avd": "A", "serial": "emulator-5560"}}
+    run.require_device = lambda role: ["adb"]
+    run.wait = lambda seconds: None
+    settings = {"accelerometer_rotation": "1", "user_rotation": "0", "font_scale": "1"}
+    original = settings.copy()
+
+    def text(args, *_, **kwargs):
+        cmd = args[2:]
+        if cmd[:2] == ["settings", "get"]:
+            return settings[cmd[-1]]
+        if cmd[:2] == ["settings", "put"]:
+            settings[cmd[-2]] = cmd[-1]
+            return ""
+        if cmd[0] == "wm":
+            return "Physical size: 1080x2400" if cmd[1] == "size" else "Physical density: 420"
+        if cmd[0] == "dumpsys":
+            return "private title cur=" + ("2400x1080" if settings["user_rotation"] == "1" else "1080x2400")
+        assert cmd[:3] == ["cmd", "overlay", "list"]
+        return ""
+
+    run.text = text
+    result = run.step(dict(action="rotate", role="client", orientation="landscape"), 1)
+    assert result["viewport"] == dict(width=2400, height=1080, orientation="landscape")
+    assert "private" not in json.dumps(result)
+    run.step(dict(action="display_reset", role="client"), 2)
+    assert settings == original
+    assert diag.viewport("no geometry") is None
+
+
+def test_physical_display_values_need_no_override():
+    def shell(cmd):
+        if cmd[0] == "settings":
+            return "1"
+        return "Physical size: 1080x2400" if cmd[1] == "size" else "Physical density: 420"
+    state = diag.display(shell)
+    actual = diag.apply_display(shell, state, dict(state, size="1080x2400", density="420"))
+    assert actual["effective_size"] == "1080x2400"

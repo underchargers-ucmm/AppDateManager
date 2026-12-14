@@ -14,6 +14,7 @@ import zipfile
 
 import adm_artifacts as artifacts
 import adm_files as files
+import adm_permissions as permissions
 import adm_sources as sources
 import adm_store as store
 import adm_worker as worker
@@ -130,6 +131,92 @@ class SourceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "older or unrelated"):
                 sources.refresh(store.project_row(db, p))
         self.assertEqual(self.status(p)["head"], newest)
+
+    def test_remote_build_only_accepts_tracked_history(self):
+        first = self.init_git()
+        self.git("switch", "-qc", "side")
+        side = self.commit("side")
+        self.git("switch", "-q", "main")
+        self.commit("new")
+        url = "https://github.com/example/synthetic.git"
+        p = self.enroll("remote_git", url)["id"]
+        config = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "url." + self.source.as_uri() + ".insteadOf",
+                  "GIT_CONFIG_VALUE_0": url}
+        with patch.object(worker, "git_credentials", return_value=config):
+            self.run_job(p, "fetch")
+            self.assertEqual(self.run_job(p, "build", sha=first)["sha"], first)
+            number = self.call("queue", p, kind="build", sha=side)
+            worker.run_worker(once=True)
+            result = worker.call("job_status", {"id": number})
+            self.assertEqual(result["state"], "failed", result)
+            self.assertIn("configured branch", result["detail"])
+
+    def test_full_development_migrates_local_history_and_rechecks_access(self):
+        first = self.init_git()
+        p = self.enroll("local_git")["id"]
+        self.approve(p, first)
+        permissions.set_development(p, "full_development", 0, True)
+        self.git("switch", "-qc", "side")
+        side = self.commit("side")
+        self.git("switch", "-q", "main")
+        second = self.commit("second")
+        self.run_job(p, "fetch")
+        # Simulate the last 0.5.8 receipt with an unapproved tip.
+        with store.database() as db:
+            project = store.project_row(db, p)
+            current = sources.head(db, project)
+            current.pop("git_identity")
+            sources.receipt(db, project, current, first)
+        self.run_job(p, "fetch")
+        self.assertTrue(next(r["approved"] for r in self.status(p)["revisions"] if r["sha"] == second))
+        with self.assertRaisesRegex(ValueError, "Approve execution"):
+            self.call("queue", p, kind="tests", sha=side)
+        self.assertEqual(self.run_job(p, "build")["sha"], second)
+        third = self.commit("third")
+        self.run_job(p, "fetch")
+        self.assertEqual(self.run_job(p, "build")["sha"], third)
+        permissions.set_development(p, "standard_development", 1, True)
+        with self.assertRaisesRegex(ValueError, "Approve execution"):
+            self.call("queue", p, kind="tests", sha=third)
+
+    def test_replaced_git_directory_needs_review(self):
+        self.init_git()
+        p = self.enroll("local_git")["id"]
+        permissions.set_development(p, "full_development", 0, True)
+        import shutil
+        self.source.rename(self.root / "old")
+        shutil.copytree(self.root / "old", self.source)
+        with self.assertRaisesRegex(ValueError, "Approve execution"):
+            self.call("queue", p, kind="tests")
+        with store.database() as db:
+            project = store.project_row(db, p)
+        with self.assertRaisesRegex(ValueError, "repository changed"):
+            sources.refresh(project)
+
+    def test_qa_apk_is_scoped_to_job(self):
+        sha = self.init_git()
+        p = self.enroll("local_git")["id"]
+        permissions.set_development(p, "full_development", 0, True)
+        with store.database() as db:
+            project = {**store.project_row(db, p), "adapter": "expo"}
+            number = store.queue(db, project, "build", {"format": "qa-apk"})
+            row = db.execute("SELECT * FROM jobs WHERE id=?", (number,)).fetchone()
+            self.assertEqual(row["sha"], sha)
+            self.assertEqual(json.loads(row["snapshot"])["env"]["EXPO_PUBLIC_TEST_LISTINGS"], "1")
+            self.assertNotEqual(sources.checkout(self.state, project), sources.checkout(self.state, json.loads(row["snapshot"])))
+            self.assertNotIn("EXPO_PUBLIC_TEST_LISTINGS", project["env"])
+            self.assertNotIn("EXPO_PUBLIC_TEST_LISTINGS", store.project_row(db, p)["env"])
+            with self.assertRaisesRegex(ValueError, "approved public"):
+                store.queue(db, project, "tests", {"qa_overrides": {"OTHER": "1"}})
+            store.put_setting(db, "environment_profile:" + p, "production")
+            with self.assertRaisesRegex(ValueError, "non-production"):
+                store.queue(db, project, "build", {"format": "qa-apk"})
+
+    def test_stale_bridge_cannot_confirm_connection(self):
+        seen = {"version": "0.5.9", "protocol": permissions.PROTOCOL}
+        self.assertTrue(permissions.compatible_bridge(seen, "0.5.9"))
+        self.assertFalse(permissions.compatible_bridge(seen, "0.5.8"))
+        self.assertFalse(permissions.compatible_bridge({**seen, "protocol": 0}, "0.5.9"))
 
     def test_incremental_bundle_verification_and_review(self):
         first = self.init_git()

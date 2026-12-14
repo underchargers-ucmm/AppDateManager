@@ -117,6 +117,9 @@ def workspace(runner, project, job):
     credentials = git_credentials(runner, project)
     if local:
         with database() as db:
+            if (project.get("_credential_environment") and job["kind"] != "fetch"
+                    and project["_credential_environment"] != setting(db, "environment_profile:" + project["id"], "development")):
+                raise ValueError("The build environment changed after queueing")
             sha = sha or sources.head(db, project).get("sha")
             origin = sources.pinned(db, project, sha, execute=job["kind"] != "fetch")
         if job["kind"] == "fetch":
@@ -136,7 +139,23 @@ def workspace(runner, project, job):
             attributes.parent.mkdir(exist_ok=True)
             attributes.write_text("* -text -crlf -ident -filter -working-tree-encoding\n")
     branch_ref = "refs/heads/" + project["branch"]
-    if sha:
+    if not local and sources.kind(project) == "remote_git" and job["kind"] in ("preflight", "tests", "build", "auto"):
+        with database() as db:
+            current = project_row(db, project["id"])
+            if any(current[field] != project[field] for field in ("repo", "branch", "directory")):
+                raise ValueError("Project source changed after queueing")
+        # Fetch only the configured branch. A cached or server-addressable side SHA is insufficient.
+        fetch = ["-c", "fetch.fsckObjects=true", "fetch", "--no-tags"]
+        if (checkout / ".git/shallow").exists():
+            fetch.append("--unshallow")
+        git(runner, checkout, [*fetch, "--", origin, "+" + branch_ref + ":refs/adm/head"],
+            "Verify tracked Git history", credentials)
+        if sha:
+            git(runner, checkout, ["merge-base", "--is-ancestor", sha, "refs/adm/head"],
+                "Verify pinned commit belongs to the configured branch")
+        else:
+            sha = git(runner, checkout, ["rev-parse", "refs/adm/head^{commit}"], "Resolve immutable remote commit")
+    elif sha:
         try:
             git(runner, checkout, ["cat-file", "-e", sha + "^{commit}"], "Locate pinned commit",
                 credentials if local else None)
@@ -390,7 +409,8 @@ def record_artifact(db, job, path, kind, metadata):
     details = {**metadata, "project_id": job["project"], "source_type": sources.kind(project),
                "source_revision": job["sha"], "build_configuration": {
                    "adapter": project["adapter"], "format": request.get("format", kind),
-                   "directory": project["directory"], "environment": request.get("credential_environment")},
+                   "directory": project["directory"], "environment": request.get("credential_environment"),
+                   "qa": bool(request.get("qa_overrides") or request.get("qa_overrides_used"))},
                "application_version": metadata.get("version_name") or metadata.get("version"),
                "signing_status": "verified" if kind in ("apk", "aab", "ios-app", "installed-apk") else "unverified",
                "checksum_sha256": checksum, "build_timestamp": time.time()}
@@ -522,10 +542,13 @@ def baseline(runner, project, job, request, work):
 
 def distribute(runner, project, request):
     with database() as db:
-        row = db.execute("""SELECT a.*,j.sha,j.state FROM artifacts a JOIN jobs j ON j.id=a.job
+        row = db.execute("""SELECT a.*,j.sha,j.state,j.request FROM artifacts a JOIN jobs j ON j.id=a.job
                            WHERE a.id=? AND a.project=?""", (request["artifact"], project["id"])).fetchone()
     if row is None or row["kind"] in ("test-report", "installed-apk") or row["state"] != "success":
         raise ValueError("Select an accepted build artifact")
+    origin = json.loads(row["request"])
+    if origin.get("qa_overrides") or origin.get("qa_overrides_used"):
+        raise ValueError("QA artifacts cannot be distributed")
     if project["distribution"] != "github-release" or not project["repo"].startswith("https://github.com/"):
         raise ValueError("Enable the GitHub Releases target on the project")
     local = pathlib.Path(row["path"])
@@ -1965,7 +1988,9 @@ def call(action, data):
             if db.execute("SELECT 1 FROM jobs WHERE project=? AND kind='recover_apk' AND state IN ('queued','running','success') AND json_extract(request,'$.source_job')=?",
                           (project["id"], old["id"])).fetchone():
                 raise ValueError("This APK recovery is already queued or completed")
-            number = queue_requested(db, project, kind, {"sha": old["sha"], "source_job": old["id"]})
+            number = queue_requested(db, project, kind, {
+                "sha": old["sha"], "source_job": old["id"],
+                "qa_overrides_used": bool(json.loads(old["request"]).get("qa_overrides"))})
             db.commit()
             ensure_worker()
             return number
@@ -2052,7 +2077,7 @@ def call(action, data):
             raise ValueError("Select a pinned source commit for OTA classification")
         if kind in ("publish", "rollback", "rollout", "distribute") and data.get("approved") is not True:
             raise ValueError("Explicit release approval is required")
-        request = {key: data[key] for key in ("sha", "release", "group", "serial", "artifact", "tag", "format", "percent") if key in data}
+        request = {key: data[key] for key in ("sha", "release", "group", "serial", "artifact", "tag", "format", "percent", "qa_overrides") if key in data}
         if kind == "baseline":
             request.setdefault("serial", project["android"]["serial"])
             if not request["serial"]:
@@ -2076,9 +2101,9 @@ def call(action, data):
             import adm_ios
             adm_ios.configuration(project)
         else:
-            if request.get("format", "apk") not in ("apk", "aab"):
+            if request.get("format", "apk") not in ("apk", "aab", "qa-apk"):
                 raise ValueError("Unknown Android artifact format")
-            if kind == "build" and project["adapter"] not in adapters.ANDROID:
+            if kind == "build" and project["adapter"] not in adapters.ANDROID and request.get("format") != "qa-apk":
                 request.pop("format", None)
         try:
             number = queue_requested(db, project, kind, request)

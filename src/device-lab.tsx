@@ -15,6 +15,7 @@ type Result = {job: Run; report: {steps: {number: number; started_ms?:number; en
 type Identity = Partial<Record<Role, {confirmed_at:number; serial:string}>>;
 type GpsSeed = {latitude:number;longitude:number;row:Pair[Role]};
 type Inventory = {
+  routine_access?: boolean;
   profiles: Record<string,{manufacturer:string;model:string;width:number;height:number;dpi:number;source:string}>;
   networks: Record<string,string[]>; overrides: Role[];
   gps_seed?: Partial<Record<Role,GpsSeed>>; gps_seed_b?: Partial<Record<Role,GpsSeed>>; physical_devices: string[]; enabled: boolean; identities: Identity; network_recovery: Role[]; artifacts: {id: number; sha: string; sha256: string; version_code?: number}[]; runs: Run[]; devices: {serial: string; state: string; virtual: boolean}[]; avds: string[]; images: string[]; pair: Pair | null;
@@ -210,7 +211,10 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
     const removes = steps.filter(step => step.action === 'gallery_remove').length;
     const confirmation = removes ? 'Remove ' + removes + ' named ADM test fixture(s) from the assigned emulator?'
       : 'Run ' + steps.length + ' step(s) on the assigned test devices? This may interact with the configured app and its backend. Use synthetic accounts only.';
-    if (!await confirmAction(confirmation)) return;
+    const routine = inventory.routine_access && steps.every(({action}) =>
+      ['boot','stop','restart','wait','rotate','display_layout','display_insets','display_state','display_reset',
+       'display_profile','display_custom','font_scale','install','launch','relaunch','assert_app_foreground','screenshot','crashes'].includes(action));
+    if (!routine && !await confirmAction(confirmation)) return;
     setBusy(true);setScreens({});setResult(undefined);
     try{const id=await adm<number>('queue',{project:project.id,kind:'device_lab',steps,artifact:needsApk?artifact:undefined,approved:true});setJob(id);}
     catch(e){setError(String(e));}finally{setBusy(false);}
@@ -249,6 +253,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
       <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>void submit([{role,action:'offline'},{role,action:'wait',seconds:5},{role,action:'online'}])}>5s offline test</button>
       <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>one('online')}>Restore network</button>
       <button disabled={disabled} onClick={()=>one('logcat',{limit:100,level:'W'})}>Collect app warnings</button>
+      <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>one('rotate',{orientation:'portrait'})}>Portrait</button>
       <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>one('rotate',{orientation:'landscape'})}>Landscape</button>
       <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>one('rotate',{orientation:'auto'})}>Automatic rotation</button>
       <button disabled={disabled||!inventory.pair?.[role].avd} onClick={()=>one('gallery_add',{fixture:'color-bars'})}>Add gallery fixture</button>
@@ -462,6 +467,7 @@ function Diagnostics({project,role,inventory,disabled,apk,submit}: {
     : network==='gsm_signal' ? step('gsm_signal',{asu:values.asu})
     : network==='intermittent' ? step('intermittent',{cycles:values.cycles,offline_seconds:values.offline_seconds,online_seconds:values.online_seconds})
     : network==='offline' ? step('offline') : step('network',{profile:network});
+  const layout = step('display_layout',{orientation,cutout});
   const selected = profile==='custom' ? step('display_custom',{width,height,dpi}) : step('display_profile',{profile});
   return <details className="control-section">
     <summary>Diagnostics · {role} {inventory.overrides.includes(role)?' · Display override active':''}</summary>
@@ -472,7 +478,7 @@ function Diagnostics({project,role,inventory,disabled,apk,submit}: {
           <option value="custom">Custom</option>
         </select></label>
         {spec?<small title={spec.source}>{spec.dpi} dpi estimate · Android geometry only</small>:<>{field('width','Width')}{field('height','Height')}{field('dpi','DPI')}</>}
-        <button onClick={()=>run(selected)}>Apply until restored</button>
+        <button onClick={()=>run(selected,layout)}>Apply size and layout</button>
         <button onClick={()=>run(step('display_state'))}>Read display</button>
         <button onClick={()=>run(step('display_reset'))}>Restore display</button>
       </div>
@@ -485,8 +491,8 @@ function Diagnostics({project,role,inventory,disabled,apk,submit}: {
           {['keep','none','corner','double','tall','waterfall','hole','punch','wide','narrow'].map(c=><option key={c}>{c}</option>)}
         </select></label>
         <button onClick={()=>run(step('display_insets'))}>Read overlays and insets</button>
-        <button onClick={()=>run(step('display_layout',{orientation,cutout}))}>Apply layout</button>
-        <button disabled={!apk} onClick={()=>run(step('screenshot'),selected,step('wait',{seconds:2}),step('screenshot'))}>Capture before and after</button>
+        <button onClick={()=>run(layout)}>Apply layout</button>
+        <button disabled={!apk} onClick={()=>run(step('screenshot'),selected,layout,step('wait',{seconds:2}),step('screenshot'))}>Capture before and after</button>
       </div>
       <div className="actions">
         <label>Simulated network<select value={network} onChange={e=>setNetwork(e.target.value)}>

@@ -648,7 +648,8 @@ def health():
         paused = setting(db, "paused", False)
         seen = [json.loads(row["value"]) for row in db.execute("SELECT value FROM settings WHERE key LIKE 'mcp_seen:%'")]
         restarts = [json.loads(row["value"]) for row in db.execute("SELECT value FROM settings WHERE key LIKE 'mcp_restarted:%'")]
-    last_seen = max((item["at"] for item in seen), default=None)
+    installed = installed_version()
+    last_seen = max((item["at"] for item in seen if permissions.compatible_bridge(item, installed)), default=None)
     last_restart = max([value for value in restarts if isinstance(value, (int, float))]
                        + [(update_health or {}).get("finished") or 0], default=0)
     worker_ok = worker.worker_active() and heartbeat.get("bundle_version") == installed_version()
@@ -690,7 +691,9 @@ def mcp_probe(worker_dir=None, python=None):
             "    async with stdio_client(p) as (r,w), ClientSession(r,w) as s:\n"
             "        info=await s.initialize()\n"
             "        tools=[t.name for t in (await s.list_tools()).tools]\n"
-            "        print(json.dumps({'protocol':info.protocolVersion,'tools':tools}))\n"
+            "        response=await s.call_tool('get_adm_capabilities',{})\n"
+            "        caps=json.loads(response.content[0].text)\n"
+            "        print(json.dumps({'protocol':info.protocolVersion,'tools':tools,'version':caps['bundle_version'],'revision':caps['protocol_revision']}))\n"
             "asyncio.run(main())\n")
     try:
         result = subprocess.run([python or sys.executable, "-c", code, str(worker_dir / "mcp_server.py")],
@@ -700,7 +703,7 @@ def mcp_probe(worker_dir=None, python=None):
     except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as error:
         return {"initialized": False, "tools": 0, "missing_tools": sorted(EXPECTED_TOOLS),
                 "error": redact(type(error).__name__)}
-    return {"initialized": True, "protocol": reply["protocol"], "tools": len(reply["tools"]),
+    return {"initialized": True, "version": reply["version"], "revision": reply["revision"], "protocol": reply["protocol"], "tools": len(reply["tools"]),
             "missing_tools": sorted(EXPECTED_TOOLS - set(reply["tools"]))}
 
 

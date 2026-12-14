@@ -15,12 +15,12 @@ def stages(values):
 def enqueue(db, project, sha, steps, artifact_format, submit=queue):
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise ValueError("Use the full pinned Git commit SHA for a validation chain")
-    if not isinstance(artifact_format, str) or artifact_format not in {"apk", "aab"}:
+    if not isinstance(artifact_format, str) or artifact_format not in {"apk", "aab", "qa-apk"}:
         raise ValueError("Choose an APK or AAB for the build stage")
     receipt = []
     for step in stages(steps):
         request = {"sha": sha}
-        if step == "build":
+        if step == "build" or artifact_format == "qa-apk":
             request["format"] = artifact_format
         if receipt:
             request["after_job"] = receipt[-1]["job"]

@@ -40,6 +40,8 @@ def managed(project):
 
 def checkout(root, project):
     key = "managed" if managed(project) else hashlib.sha256(project["repo"].encode()).hexdigest()[:20]
+    if project.get("_qa"):
+        key += "-qa"
     return root / "workspaces" / project["id"] / key
 
 
@@ -288,6 +290,15 @@ def check_tree(repo, sha, directory):
         raise ValueError("The application directory does not exist in this source revision.")
 
 
+def git_identity(project):
+    path = location(project["repo"], "local_git", existing=True)
+    repo = path / ".git" if (path / ".git").exists() else path
+    if repo.resolve() != repo:
+        raise ValueError("The enrolled Git directory changed.")
+    info = repo.stat()
+    return [str(repo), info.st_dev, info.st_ino, project["branch"], project["directory"]]
+
+
 def import_revision(repo, project, path, checksum=None):
     source_type = kind(project)
     sha256 = None
@@ -319,6 +330,8 @@ def import_revision(repo, project, path, checksum=None):
             sha, detected = snapshot(repo, root, project["directory"])
         else:
             if source_type == "local_git":
+                selected = {**project, "repo": str(path)}
+                identity = git_identity(selected)
                 path = git_directory(path)
                 source_head = output(path, "rev-parse", "--verify", "HEAD^{commit}")
                 if not branch:
@@ -346,7 +359,13 @@ def import_revision(repo, project, path, checksum=None):
         check_tree(repo, sha, project["directory"])
         for oid in {sha, *branches.values()}:
             git(repo, "update-ref", "refs/adm/revisions/" + oid, oid)
-        return {"sha": sha, "sha256": sha256, "branch": branch, "branches": branches, "source_head": source_head,
+        scope = {}
+        if source_type == "local_git":
+            identity[3] = branch
+            if identity != git_identity({**selected, "branch": branch}):
+                raise ValueError("The source changed during import.")
+            scope["git_identity"] = identity
+        return {**scope, "sha": sha, "sha256": sha256, "branch": branch, "branches": branches, "source_head": source_head,
                 "detected_adapter": detected, "observed": time.time()}
 
 
@@ -451,6 +470,17 @@ def refresh(project, details=None, check=lambda: None):
                 raise ValueError("Finish the ADM update before changing the source.")
             if store.project_row(db, active["id"])["revision"] != active["revision"]:
                 raise ValueError("Project settings changed. Retry from the current configuration.")
+            if details is None and kind(active) == "local_git":
+                if current.get("git_identity") and current["git_identity"] != candidate["git_identity"]:
+                    raise ValueError("The Git repository changed. Review the replacement in Projects.")
+                if not current.get("git_identity"):
+                    # Upgrade an old receipt only from previously approved tracked history.
+                    prior = current
+                    while prior and not store.setting(db, key(active, "approved:" + prior["sha"]), False):
+                        previous = prior.get("previous")
+                        prior = store.setting(db, key(active, "revision:" + previous), {}) if previous else {}
+                    if not prior or prior["branch"] != active["branch"] or not ancestor(repo, prior["sha"], current["sha"]):
+                        candidate.pop("git_identity")
             candidate = review_candidate(db, repo, active, candidate, current)
             if details is not None or kind(active) == "zip_archive" and candidate["sha"] != current["sha"]:
                 pending = {**candidate, "path": str(path), "config_revision": active["revision"]}
@@ -482,6 +512,21 @@ def apply_candidate(project, expected_sha, checksum, expected_head):
         return receipt(db, active, candidate, expected_head if expected_head != expected_sha else current["previous"])
 
 
+def execution_allowed(db, project, sha):
+    if store.setting(db, key(project, "approved:" + sha), False):
+        return True
+    if kind(project) != "local_git":
+        return False
+    import adm_permissions
+    if not adm_permissions.full_development(db, project["id"]):
+        return False
+    receipt = store.setting(db, key(project, "revision:" + sha), {})
+    branch = project["branch"]
+    return (receipt.get("branches", {}).get(branch) == sha and receipt.get("branch") == branch
+            and bool(receipt.get("git_identity")) and receipt["git_identity"] == head(db, project).get("git_identity")
+            and receipt["git_identity"] == git_identity(project))
+
+
 def pinned(db, project, sha, *, execute=False):
     valid_revision(sha)
     active = store.project_row(db, project["id"])
@@ -493,8 +538,12 @@ def pinned(db, project, sha, *, execute=False):
         exists = git(repo, "cat-file", "-e", sha + "^{commit}", allowed=(0, 1, 128)).returncode == 0
         if not exists or not any(ancestor(repo, sha, tip) for tip in branches.values()):
             raise ValueError("The revision is not part of the enrolled source history.")
-    if execute and not store.setting(db, key(active, "approved:" + sha), False):
+    if any(active[field] != project[field] for field in ("repo", "branch", "directory")):
+        raise ValueError("The enrolled source changed.")
+    if execute and not execution_allowed(db, active, sha):
         raise ValueError("Approve execution of this exact source revision locally in Projects.")
+    if execute:
+        check_tree(repo, sha, active["directory"])
     return repo
 
 
@@ -532,5 +581,5 @@ def status(db, project, requested=None):
             "changes": changes(current["previous"], current["sha"]) if current.get("previous") else None,
             "sha256": current.get("sha256"), "source_head": current.get("source_head"), "branches": sorted(branches),
             "detected_adapter": current.get("detected_adapter"), "pending": pending,
-            "revisions": [{"sha": sha, "approved": store.setting(db, key(project, "approved:" + sha), False)}
+            "revisions": [{"sha": sha, "approved": execution_allowed(db, project, sha)}
                           for sha in list(dict.fromkeys(revisions))[:60]]}

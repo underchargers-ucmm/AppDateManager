@@ -30,7 +30,7 @@ PROFILE = None
 
 def access():
     if bundle_version() != START_VERSION:
-        raise ValueError("ADM was updated. Restart the configured MCP tunnel service.")
+        raise ValueError("ADM was updated. Reconnect the managed tunnel or restart the external MCP client and its stdio server.")
     with database() as db:
         policy = permissions.grants(PROFILE).get("projects", {}) if PROFILE else {
             project: ALLOWED for project in permissions.legacy_projects(db, PROJECTS)}
@@ -49,7 +49,7 @@ def call(action, data):
 
 def routine_approval(project, approved):
     with database() as db:
-        persistent = permissions.development(db, project)["profile"] in ("standard_development", "full_development")
+        persistent = permissions.routine_access(db, project)
     return approved or persistent
 
 
@@ -130,10 +130,10 @@ def run_tests(project: str, sha: str | None = None) -> int:
     return call("queue", {"project": project, "kind": "tests", "sha": sha})
 
 @mcp.tool()
-def start_build(project: str, sha: str | None = None, format: str = "apk") -> int:
-    """Queue a local build using stored project configuration; ios-app selects a development-signed iPhone archive."""
+def start_build(project: str, sha: str | None = None, format: str = "apk", qa_overrides: dict[str, str] | None = None) -> int:
+    """Queue a local build using stored project configuration; ios-app selects a development-signed iPhone archive. qa-apk enables Expo test listings for this job only."""
     grant("start_build", project)
-    return call("queue", {"project": project, "kind": "build", "sha": sha, "format": format})
+    return call("queue", {"project": project, "kind": "build", "sha": sha, "format": format, "qa_overrides": qa_overrides})
 
 @mcp.tool()
 def cancel_build(job: int) -> bool:
@@ -195,7 +195,7 @@ async def wait_for_project_job(project: str, job: int, timeout_seconds: int = 15
 
 @mcp.tool()
 def queue_project_checks(project: str, sha: str, steps: list[str], format: str = "apk") -> dict:
-    """Start an ordered, stop-on-failure preflight, test, or local build chain at one Git SHA."""
+    """Start an ordered, stop-on-failure preflight, test, or local build chain at one Git SHA. qa-apk enables Expo test listings only for these stages."""
     for step in workflow.stages(steps):
         grant(workflow.STAGE_GRANTS[step], project)
     return call("queue_project_checks", {"project": project, "sha": sha, "steps": steps, "format": format})
@@ -262,6 +262,7 @@ def get_adm_capabilities() -> dict:
     if installed != START_VERSION:
         return {"protocol_revision": permissions.PROTOCOL, "bundle_version": START_VERSION,
                 "installed_version": installed, "restart_required": True,
+                "recovery": "Reconnect the managed tunnel or restart the external MCP client and its stdio server.",
                 "granted_operations": [], "granted_projects": [], "project_grants": {}}
     current_access = access()
     permissions.seen(PROFILE, START_VERSION)
@@ -958,10 +959,11 @@ def get_adm_ui_screenshot(project: str, interaction_id: str) -> Image:
 
 
 @mcp.tool()
-def run_preflight(project: str, sha: str | None = None, format: Literal["apk", "ios-app"] = "apk") -> int:
+def run_preflight(project: str, sha: str | None = None, format: Literal["apk", "ios-app", "qa-apk"] = "apk",
+                  qa_overrides: dict[str, str] | None = None) -> int:
     """Check tools and signing configuration for an exact source revision. Select ios-app for iOS."""
     grant("run_preflight", project)
-    return call("queue", {"project": project, "kind": "preflight", "sha": sha, "format": format})
+    return call("queue", {"project": project, "kind": "preflight", "sha": sha, "format": format, "qa_overrides": qa_overrides})
 
 
 @mcp.tool()
@@ -1129,7 +1131,7 @@ def install_ios_app(project: str, artifact: int, device: str, approved: bool = F
     """Install a verified artifact on an explicitly approved, locally assigned iPhone."""
     grant("run_assigned_device", project)
     return call("queue", {"project": project, "kind": "ios_install", "artifact": artifact,
-                          "device": device, "approved": approved})
+                          "device": device, "approved": routine_approval(project, approved)})
 
 
 @mcp.tool()

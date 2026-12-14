@@ -89,7 +89,7 @@ def candidates(db, project, job):
     if not outputs and project["adapter"] in {"android", "expo", "react-native"}:
         native = pathlib.Path(project["directory"]) / ("." if project["adapter"] == "android" else "android")
         outputs = [str(native / "app/build/outputs/apk/release/app-release.apk")]
-    root = checkout(project)
+    root = checkout(json.loads(job["snapshot"]))
     items = []
     for output in outputs:
         path = root / output
@@ -142,7 +142,7 @@ def run(runner, project, job, request, work, clean, version_guard, record):
     for index, item in enumerate(options, 1):
         runner.check()
         path = pathlib.Path(item["path"])
-        root = checkout(current) if item["source"] == "legacy_gradle_output" else ROOT / "artifacts" / str(old["id"])
+        root = checkout(json.loads(old["snapshot"])) if item["source"] == "legacy_gradle_output" else ROOT / "artifacts" / str(old["id"])
         if (not path.is_file() or path.resolve() != path or not path.is_relative_to(root)
                 or (item["source"] == "compile_receipt" and "compiled" not in path.relative_to(root).parts[:-1])):
             raise ValueError("Compiled APK path is missing or linked")

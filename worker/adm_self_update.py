@@ -394,6 +394,8 @@ class Run:
         probe = adm_host.mcp_probe(self.app / "Contents/Resources/worker", self.journal.get("python"))
         if not probe["initialized"] or probe["missing_tools"]:
             raise ValueError("The installed MCP server did not initialize: " + str(probe.get("error") or probe["missing_tools"]))
+        if probe["version"] != version or probe["revision"] != permissions.PROTOCOL:
+            raise ValueError("The installed MCP bridge version or protocol is incompatible")
         after = self.snapshot()
         if after != before:
             raise ValueError("Project registrations or permissions changed during the update")

@@ -2,6 +2,7 @@
 import json
 import re
 import shlex
+import time
 
 from adm_store import ROOT, integer
 
@@ -141,6 +142,8 @@ def apply_display(shell, before, target):
               ["settings","put","system","font_scale",font])
     actual = display(shell)
     for key in ("size","density","font"):
+        if key != "font" and actual["effective_" + key] == target[key]:
+            continue  # Android omits an override equal to its physical value.
         if actual[key] != target[key] and not (key == "font" and "null" not in (font,actual[key])
                                                and float(font) == float(actual[key])):
             raise ValueError("Display readback mismatch. Use Restore display")
@@ -238,6 +241,10 @@ def layout(shell):
     if len(enabled)>1 or (enabled and enabled[0] not in CUTOUTS):
         raise ValueError("Unknown active cutout overlay. Restore locally first")
     auto, angle = [shell(["settings","get","system",key]) for key in ("accelerometer_rotation","user_rotation")]
+    if auto == "null":
+        auto = "0"
+    if angle == "null":
+        angle = "0"
     if auto not in ("0","1") or angle not in ROTATION.values():
         raise ValueError("Cannot read rotation baseline")
     return dict(auto=auto,angle=angle,cutout=enabled[0] if enabled else "none",available=available)
@@ -253,10 +260,22 @@ def apply_layout(shell, target):
                 shell(["cmd","overlay",command,"--user","0",PREFIX+name])
     for key, field in (("accelerometer_rotation","auto"),("user_rotation","angle")):
         shell(["settings","put","system",key,target[field]])
-    actual = layout(shell)
-    if any(actual[k]!=target[k] for k in ("angle","auto","cutout")):
-        raise ValueError("Layout mismatch. Restore display on original AVD")
-    return actual
+    for _ in range(10):
+        actual = layout(shell)
+        if all(actual[k] == target[k] for k in ("angle", "auto", "cutout")):
+            return actual
+        time.sleep(0.2)
+    raise ValueError("Layout mismatch. Restore display on original AVD")
+
+
+def viewport(raw):
+    # Keep only primary display geometry, never window titles.
+    match = re.search(r"\bcur=(\d{2,5})x(\d{2,5})\b", raw)
+    if not match:
+        return None
+    width, height = map(int, match.groups())
+    return {"width": width, "height": height,
+            "orientation": "landscape" if width > height else "portrait" if height > width else "square"}
 
 
 def insets(raw):

@@ -127,7 +127,9 @@ def verification_rows(config, head, validated, receipt, tools):
     ]
 
 def inventory(project, env):
+    import adm_permissions
     with database() as db:
+        routine = adm_permissions.full_development(db, project)
         p = project_row(db, project)
         pair = setting(db, "device_lab:" + project, None)
         physical = setting(db, "physical_devices:" + project, [])
@@ -155,7 +157,7 @@ def inventory(project, env):
              "apksigner": probe(env, "apksigner", "version") is not None,
              "apkanalyzer": bool(tool(env, "apkanalyzer", required=False))}
     import adm_avd
-    return {"profiles":diag.PROFILES,"networks":NETWORKS,"overrides":overrides,"images": adm_avd.images(env), "pair": pair, "enabled": enabled, "identities": identities, "gps_seed": gps_seed, "gps_seed_b": gps_seed_b, "network_recovery": recovery, "artifacts": artifacts, "runs": runs, "devices": parse_devices(probe(env, "adb", "devices", "-l")), "physical_devices": physical,
+    return {"routine_access": routine, "profiles":diag.PROFILES,"networks":NETWORKS,"overrides":overrides,"images": adm_avd.images(env), "pair": pair, "enabled": enabled, "identities": identities, "gps_seed": gps_seed, "gps_seed_b": gps_seed_b, "network_recovery": recovery, "artifacts": artifacts, "runs": runs, "devices": parse_devices(probe(env, "adb", "devices", "-l")), "physical_devices": physical,
             "avds": [x.strip() for x in (probe(env, "emulator", "-list-avds") or "").splitlines() if AVD.fullmatch(x.strip())],
             "verification": verification_rows(p["android"], head, bool(validated), receipt, tools)}
 
@@ -263,7 +265,6 @@ NETWORKS = diag.NETWORKS
 OPERATIONS.update(diag.FIELDS)
 EMULATOR_ONLY.update(diag.FIELDS)
 NO_ARTIFACT.update({"display_layout","display_insets","display_state","display_reset","display_custom","display_profile","font_scale","network_state"})
-ROTATIONS = {"portrait": "0", "landscape": "1", "reverse_portrait": "2", "reverse_landscape": "3"}
 KEYS = {"back": "4", "home": "3", "enter": "66", "tab": "61"}
 FIXTURES = {"checkerboard", "color-bars"}
 LEVELS = "VDIWEF"
@@ -338,7 +339,7 @@ def validate_steps(steps, local_mirror=False):
                 integer(point["seconds"], 0, 10, "Route point delay")
             if sum(point["seconds"] for point in points) > 120:
                 raise ValueError("A simulated route may take at most 120 seconds")
-        options = {"key": ("key", KEYS), "rotate": ("orientation", (*ROTATIONS, "auto")),
+        options = {"key": ("key", KEYS), "rotate": ("orientation", (*diag.ROTATION, "auto")),
                    "network": ("profile", NETWORKS), "gallery_add": ("fixture", FIXTURES),
                    "logcat": ("level", LEVELS)}
         if action in options:
@@ -950,7 +951,7 @@ class LabRun:
         if action == "display_insets":
             return diag.layout(shell)
         if action == "display_state":
-            return current
+            return {**current, "layout": diag.layout(shell)}
         key = "display:"+self.project["id"]+":"+role
         row = self.pair[role]
         with database() as db:
@@ -968,7 +969,10 @@ class LabRun:
         if action=="display_layout":
             desired = diag.layout(shell)
             desired["auto"] = "1" if step["orientation"]=="auto" else "0"
-            desired["angle"] = diag.ROTATION.get(step["orientation"],desired["angle"])
+            if step["orientation"] != "auto":
+                width, height = map(int, current["effective_size"].split("x"))
+                angle = int(diag.ROTATION[step["orientation"]])
+                desired["angle"] = str(angle ^ int(width > height))
             if step["cutout"]!="keep":
                 desired["cutout"] = step["cutout"]
             self.report["simulated"] = True
@@ -1078,13 +1082,24 @@ class LabRun:
             self.online(role)
             return {"restored": True}
         base = self.require_device(role)
+        if action == "rotate":
+            action = "display_layout"
+            step = {**step, "action": action, "cutout": "keep"}
         def shell(args):
-            return self.text(base+["shell",*args],"Emulator diagnostics",limit=8192)
+            return self.text(base+["shell",*args],"Emulator diagnostics",limit=131072)
         if action.startswith("display_") or action=="font_scale":
             receipt = self.configure_display(role,step,shell)
-            if action in ("display_insets","display_layout"):
-                raw = self.text(base+["shell","dumpsys","window","displays"],"Read Android cutout insets",limit=2097152)
-                receipt["cutout_insets_px"] = diag.insets(raw)
+            expected = step.get("orientation", "auto").removeprefix("reverse_")
+            for _ in range(12):
+                raw = self.text(base+["shell","dumpsys","window","displays"],"Read Android display geometry",limit=2097152)
+                viewport = diag.viewport(raw)
+                if expected == "auto" or viewport and viewport["orientation"] == expected:
+                    break
+                self.wait(0.25)
+            else:
+                raise ValueError("Android did not confirm the requested orientation. Check app rotation restrictions or restore display.")
+            receipt["viewport"] = viewport
+            receipt["cutout_insets_px"] = diag.insets(raw)
             self.display_receipts[role] = receipt
             return receipt
         if action=="network_state":
@@ -1101,12 +1116,6 @@ class LabRun:
                     return self.boot(role) if action == "restart" else {"stopped": True}
                 self.wait(0.5)
             raise ValueError("Emulator did not release the assigned port")
-        if action == "rotate":
-            orientation = step["orientation"]
-            rotation = ["free"] if orientation == "auto" else ["lock", ROTATIONS[orientation]]
-            self.runner.run(self.work, base + ["shell", "cmd", "window", "user-rotation", *rotation],
-                            "Set assigned emulator orientation", quiet=True)
-            return {"orientation": orientation}
         if action == "gallery_list":
             return {"fixtures": self.gallery(base)}
         if action == "gallery_add":
@@ -1115,12 +1124,12 @@ class LabRun:
             return self.remove_fixture(base, step["name"])
         if action == "install":
             self.require_apk()
-            result = self.text(base + ["install", "-r", str(self.apk)], "Install verified APK")
+            result = self.text(base + ["install", "--streaming", "-r", str(self.apk)], "Install verified APK")
             if "Success" not in result.splitlines():
                 raise ValueError("Android did not confirm installation")
             self.verified.discard(role)
             self.require_installed(role, base)
-            return {"verified": True, "package": self.package, "apk_sha256": self.request["artifact_sha256"],
+            return {"verified": True, "streaming": True, "package": self.package, "apk_sha256": self.request["artifact_sha256"],
                     "device": self.pair[role]["serial"], "verified_at": time.time()}
         self.require_installed(role, base)
         if action == "inspect_installed":
