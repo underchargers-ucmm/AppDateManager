@@ -15,7 +15,12 @@
 - BUG-03 real windows: the MCP stdio test ran `host_run` in a worker subprocess with the default Visible preference, which reached the real AppleTerminal. `available()` now refuses the real backend unless the state folder is the installed ADM's (`ROOT == DEFAULT_ROOT`) and `ADM_NATIVE_TERMINAL` is not `off`. Diagnostics no longer call osascript in that case, and the supervisor's test run sets `ADM_NATIVE_TERMINAL=off`. Production Visible remains the default. The fake backend now closes its pty fds.
 - Validation (Linux): pytest 244 passed, 1 skipped, 72 subtests. The supervisor-style `unittest discover` (isolated ADM_DATA_DIR, ADM_NATIVE_TERMINAL=off) ran 205 tests OK with 1 skipped. npm build and shellcheck pass. Not re-run on a Mac yet.
 - Owner cleanup: close any leftover "ADM ·" Terminal windows from the failed run. They point at deleted temporary folders.
-- Next action on the Mac: the bootstrap command recorded below.
+- Validated code commit: 9744d0de286f4f6688e5b50fcc2c4d64c59cf7cb. It supersedes 867ee13; do not install 867ee13.
+- Next action on the Mac (Terminal, once):
+
+```bash
+SHA=9744d0de286f4f6688e5b50fcc2c4d64c59cf7cb; curl -fsSL "https://raw.githubusercontent.com/underchargers-ucmm/AppDateManager/$SHA/scripts/bootstrap-0.5.8.sh" -o /tmp/adm-bootstrap.sh && ADM_PYTHON="$HOME/.venvs/adm-qa/bin/python" bash /tmp/adm-bootstrap.sh "$SHA"
+```
 
 ## v0.5.8 installation readiness — 2026-12-14
 
@@ -45,11 +50,7 @@
   - Bootstrap: shellcheck clean, plus a Linux dry run with only macOS commands stubbed (real clone, on-main check, fsck, cancel path, bad-SHA path).
 - NOT validated on a Mac: Tauri build/codesign, window-state restore, native fullscreen, multiple displays, the real install, launchd, tunnels, Terminal.app, macOS prompts, devices.
 - Validated code commit: 867ee13f5a8c2c958ee4cb864d6a4fd4e1bfdd68 (later commits on main only touch documentation unless recorded here).
-- Next action on the Mac (Terminal, once):
-
-```bash
-SHA=867ee13f5a8c2c958ee4cb864d6a4fd4e1bfdd68; curl -fsSL "https://raw.githubusercontent.com/underchargers-ucmm/AppDateManager/$SHA/scripts/bootstrap-0.5.8.sh" -o /tmp/adm-bootstrap.sh && bash /tmp/adm-bootstrap.sh "$SHA"
-```
+- Superseded install command for 867ee13 removed: see the 9744d0d entry above.
 
   Then enable Owner Host Access locally, approve the Automation prompt, and have ChatGPT run docs/NATIVE_ACCEPTANCE_0_5_8.md, recording real evidence here.
 
