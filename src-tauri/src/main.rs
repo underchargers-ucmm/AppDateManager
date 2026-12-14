@@ -237,6 +237,13 @@ fn show_window(app: &AppHandle) {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // Remembers size, position and zoom; positions on a disconnected display are not restored.
+        // Fullscreen and visibility are left out so ADM never relaunches fullscreen or hidden.
+        .plugin(tauri_plugin_window_state::Builder::new()
+            .with_state_flags(tauri_plugin_window_state::StateFlags::SIZE
+                | tauri_plugin_window_state::StateFlags::POSITION
+                | tauri_plugin_window_state::StateFlags::MAXIMIZED)
+            .build())
         .setup(|app| {
             let menu = MenuBuilder::new(app)
                 .text("show", "Open AppDateManager")

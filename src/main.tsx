@@ -1,4 +1,4 @@
-import {confirmAction} from './action-feedback';
+import {chooseAction, confirmAction} from './action-feedback';
 import {lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {createRoot} from 'react-dom/client';
@@ -253,6 +253,11 @@ function App() {
   const [artifactInfo, setArtifactInfo] = useState<{id: number; data: unknown}>();
   const [history, setHistory] = useState('');
   const [setupChecked, setSetupChecked] = useState(false);
+  const [collapsed, setCollapsedState] = useState(() => localStorage.getItem('adm.sidebar') === 'collapsed');
+  const setCollapsed = (value: boolean) => {setCollapsedState(value); localStorage.setItem('adm.sidebar', value ? 'collapsed' : 'expanded');};
+  const editorDirty = useRef(false);
+  const afterSave = useRef<(() => void) | undefined>(undefined);
+  const markDirty = useCallback((changed: boolean) => {editorDirty.current = changed;}, []);
   const refresh = useCallback(async () => {
     const version = ++refreshVersion.current;
     const next = await adm<Snapshot>('overview');
@@ -289,10 +294,22 @@ function App() {
   const last = finished.filter(job => job.kind !== 'fetch').slice(0, 5);
   const workerState = snapshot?.settings.paused ? 'paused' : snapshot?.worker ? 'running' : 'offline';
 
-  const go = (target: Page, settingsTab: 'Worker' | 'Templates' = 'Worker') => {
+  // Leaving the project editor with unsaved edits asks first: Save, Discard or Continue editing.
+  const leaveEditor = (next: () => void) => {
+    if (!editing || !editorDirty.current) return next();
+    void chooseAction('This project has unsaved changes.', [{label: 'Discard changes', value: 'discard'},
+      {label: 'Save', value: 'save', primary: true}], 'Unsaved changes', 'Continue editing', '').then(choice => {
+      if (choice === 'discard') {editorDirty.current = false; next();}
+      if (choice === 'save') {
+        afterSave.current = next;
+        document.querySelector<HTMLFormElement>('form.editor')?.requestSubmit();
+      }
+    });
+  };
+  const go = (target: Page, settingsTab: 'Worker' | 'Templates' = 'Worker') => leaveEditor(() => {
     if (target === 'Settings') setSettingsStart(settingsTab);
     setPage(target); setEditing(undefined); setEnrolled(false); setNotice(''); setError(''); setConfirm(undefined);
-  };
+  });
   const chooseProject = (value: string) => {
     setProjectId(value); setLogJob(0); setLogQuery(''); setSerial(''); setGroup(''); setPercent(''); setTag(''); setEditing(undefined); setDiagnostics(undefined); setArtifactInfo(undefined);
   };
@@ -425,9 +442,11 @@ function App() {
       detail: 'App packages and build files', page: 'Artifacts'},
   ];
 
-  return <div className="app-shell">
+  return <div className={'app-shell' + (collapsed ? ' collapsed' : '')}>
     <aside className="sidebar">
-      <div className="brand"><span className="app-icon"><NavIcon label="ADM" size={24}/></span><div><b>AppDateManager</b><small>Local workspace</small></div></div>
+      <div className="brand"><span className="app-icon"><NavIcon label="ADM" size={24}/></span><div><b>AppDateManager</b><small>Local workspace</small></div>
+        <button type="button" className="sidebar-toggle" aria-pressed={collapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '»' : '«'}</button></div>
       <nav aria-label="Workspace">
         {navigation.map(([section, links]) => <div className="nav-section" key={section}><div className="nav-label">{section}</div>
           {links.map(label => <button key={label} title={label} data-adm-target={remotePages.includes(label) ? targetName(label) : undefined}
@@ -447,7 +466,7 @@ function App() {
       <div className="worker-status"><span className="worker-icon"><NavIcon label="Monitor" size={16}/></span>
         <div><b>Local worker</b><Status state={workerState}/></div></div>
     </aside>
-    <main className="workspace-main" ref={main}>
+    <main className={'workspace-main' + (page === 'Projects' && editing ? ' editing' : '')} ref={main}>
       <header className="page-header">
         <div className="page-heading"><div className="page-title"><h1>{pageTitle}</h1>
           <ModuleInfo topic={pageGuide} label={pageTitle} icon={page}/></div><p>{guides[pageGuide][0]}</p></div>
@@ -523,7 +542,12 @@ function App() {
 
       {page === 'Projects' && (editing
         ? <ProjectEditor key={editing === 'new' ? 'new' : editing.id} initial={editing === 'new' ? undefined : editing} busy={busy}
-            cancel={() => setEditing(undefined)} save={async data => {
+            dirty={markDirty} cancel={() => leaveEditor(() => setEditing(undefined))}
+            settled={saved => {
+              const next = afterSave.current;
+              afterSave.current = undefined;
+              if (saved) next?.();
+            }} save={async data => {
               if (inFlight.current) return;
               inFlight.current = true;
               setBusy(true); setNotice(''); setError('');
@@ -535,6 +559,7 @@ function App() {
                   ? previous.projects.map(item => item.id === result.id ? {...item, ...result} : item)
                   : [...previous.projects, result]});
                 if (!isEnrollment || !remoteEnabled) setProjectId(result.id);
+                editorDirty.current = false;
                 setProjectTab('Overview'); setEditing(undefined); setEnrolled(isEnrollment);
                 setNotice(isEnrollment ? 'Project enrolled.' : 'Project settings saved.');
                 try {await refresh();} catch (err) {setError('Project saved. List refresh failed. ' + explain(err));}

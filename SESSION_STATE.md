@@ -1,5 +1,34 @@
 # Repository Session State
 
+## v0.5.8 installation readiness — 2026-12-14
+
+- Based on d2b0def. Source only; no Mac attached to this cloud session. The Mac still runs 0.5.6; nothing was built, installed or restarted there.
+- QA-12 unsaved edits: ProjectEditor reports a dirty flag (serialized draft vs. initial); App asks Save / Discard / Continue editing (shared `chooseAction` modal, trusted local clicks only) before sidebar navigation or Cancel. Save submits the form and navigates only after a successful save (`settled`); failed saves keep the draft.
+- QA-13 footer: while editing, `.workspace-main.editing` is a flex column, the form fills it, only `.project-editor-fields` scrolls, and the footer is a normal flex item. No sticky offsets remain.
+- QA-17 fixed-width root cause: the CSS shell was already fluid. The constraints were a fixed 1100×760 native window that reset each launch, a two-column field grid that stretched inputs across large screens, and fixed caps on previews, logs and dialogs. Fixes:
+  - tauri-plugin-window-state =2.5.1 (size/position/maximized; off-screen positions not restored; fullscreen not restored);
+  - default window 1200×800, min 680×530, resizable/maximizable;
+  - `.fields` auto-fill columns (min 300px) with wide single-line inputs capped at 960px;
+  - grant grid auto-fill;
+  - device previews scale to 78vh (auto width/height keep tap mapping exact);
+  - log panel grows with the window;
+  - dialogs capped to the viewport;
+  - collapsible sidebar rail persisted in localStorage `adm.sidebar`.
+- QA-15 bootstrap: `scripts/bootstrap-0.5.8.sh <sha>` checks:
+  - tools, Node 18+, disk space, and worker Python 3.11+ with `mcp`;
+  - that the commit is on main, plus `git fsck`;
+  - then runs the supervisor pinned with the new `commit` option, verified in `Run.source()`.
+  `signingIdentity: "-"` makes `codesign --verify` deterministic. MCP `start_adm_self_update` gains `commit`, `mode=recover` and all simulations.
+- QA-16: docs/NATIVE_ACCEPTANCE_0_5_8.md rewritten by area. Groups: installation I1–I4, host H1–H10, Terminal T1–T13, maintenance M1–M9, projects/devices P1–P8, window W1–W6. All steps pending.
+- Validation:
+  - Linux worker tests: 238 passed, 1 skipped (macOS sandbox), 72 subtests.
+  - `npm run build` passes.
+  - `cargo check --locked` passes on Linux (GTK/WebKit dev headers installed; not a Mac build).
+  - Browser tests: validate-project-enrollment.py passes. `capture-settings-ui.py --checks` passes; it covers no horizontal scroll on every sidebar page, editor footer visibility with the last section above it, and grant columns at 1024×768, 1280×800, 1440×900, 1920×1080, 2560×1440 and 3440×1440. It also covers sidebar collapse persisted across a reload, and unsaved changes (no prompt when unchanged; Continue keeps the draft; Discard; a failed save keeps data; Save then navigate). The draft also survives resizing.
+  - Bootstrap: shellcheck clean, plus a Linux dry run with only macOS commands stubbed (real clone, on-main check, fsck, cancel path, bad-SHA path).
+- NOT validated on a Mac: Tauri build/codesign, window-state restore, native fullscreen, multiple displays, the real install, launchd, tunnels, Terminal.app, macOS prompts, devices.
+- Next action on the Mac: run the bootstrap command recorded below, then docs/NATIVE_ACCEPTANCE_0_5_8.md, recording real evidence here.
+
 ## v0.5.8 operational autonomy, native Terminal, UI refinement — 2026-12-14
 
 - Based on 0.5.7 (9d7b7a0). Stage 1 backend 29417ff; stage 2 (this checkpoint) UI, bootstrap, docs. Source only: no Mac was attached to this cloud session, so nothing was built, installed or restarted on the Owner's Mac, which still runs 0.5.6.

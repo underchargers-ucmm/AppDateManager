@@ -13,33 +13,42 @@ export function actionFeedback(message: string) {
   clearTimeout(feedbackTimer); feedbackTimer = setTimeout(() => node?.remove(), 5000);
 }
 export function confirmAction(message: string): Promise<boolean> {
-  if (openReview) return Promise.resolve(false);
+  return chooseAction(message, [{label: 'Confirm', value: 'confirm', primary: true}]).then(choice => choice === 'confirm');
+}
+/** Local review with Cancel (default focus, Escape) plus choices that each need a trusted local click. */
+export function chooseAction(message: string, choices: {label: string; value: string; primary?: boolean}[],
+  heading = 'Confirm action', cancelLabel = 'Cancel', cancelNote = 'Action cancelled. No request submitted.'): Promise<string | null> {
+  if (openReview) return Promise.resolve(null);
   openReview = true;
   return new Promise(resolve => {
     const dialog = document.createElement('dialog');
     dialog.className = 'panel dialog';
-    dialog.setAttribute('aria-label','Review action');
+    dialog.setAttribute('aria-label', heading === 'Confirm action' ? 'Review action' : heading);
     dialog.style.maxWidth = 'min(480px, 90vw)';
     dialog.style.margin = 'auto';
-    const title = document.createElement('h2'); title.textContent = 'Confirm action';
+    const title = document.createElement('h2'); title.textContent = heading;
     const detail = document.createElement('p'); detail.textContent = message; detail.style.whiteSpace = 'pre-wrap';
     const controls = document.createElement('div'); controls.className = 'actions editor-footer';
-    const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
-    const approve = document.createElement('button'); approve.type = 'button'; approve.className = 'primary'; approve.textContent = 'Confirm';
-    controls.append(cancel, approve); dialog.append(title, detail, controls);
+    const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = cancelLabel;
+    controls.append(cancel); dialog.append(title, detail, controls);
     document.body.append(dialog);
     let finished = false;
-    const finish = (accepted: boolean) => {
+    const finish = (choice: string | null) => {
       if (finished) return; finished = true;
       dialog.remove(); openReview = false;
-      if (!accepted) actionFeedback('Action cancelled. No request submitted.');
-      resolve(accepted);
+      if (choice === null && cancelNote) actionFeedback(cancelNote);
+      resolve(choice);
     };
-    cancel.addEventListener('click', () => finish(false));
-    approve.addEventListener('click', event => {if (event.isTrusted) finish(true);});
-    dialog.addEventListener('cancel', event => {event.preventDefault(); finish(false);});
-    dialog.addEventListener('close', () => finish(false));
+    for (const item of choices) {
+      const button = document.createElement('button'); button.type = 'button'; button.textContent = item.label;
+      if (item.primary) button.className = 'primary';
+      button.addEventListener('click', event => {if (event.isTrusted) finish(item.value);});
+      controls.append(button);
+    }
+    cancel.addEventListener('click', () => finish(null));
+    dialog.addEventListener('cancel', event => {event.preventDefault(); finish(null);});
+    dialog.addEventListener('close', () => finish(null));
     try {dialog.showModal(); cancel.focus();}
-    catch {finish(false); actionFeedback('Unable to open the confirmation. No request submitted.');}
+    catch {finish(null); actionFeedback('Unable to open the confirmation. No request submitted.');}
   });
 }

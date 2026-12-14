@@ -32,8 +32,9 @@ const iosInputs = {
   IOS_DEVICE_UDID: 'Authorized device UDID', IOS_SCHEME: 'Xcode scheme',
 };
 
-export function ProjectEditor({initial, save, cancel, busy}: {
+export function ProjectEditor({initial, save, cancel, busy, dirty, settled}: {
   initial?: Project; save: (project: Project) => Promise<void>; cancel: () => void; busy: boolean;
+  dirty?: (changed: boolean) => void; settled?: (saved: boolean) => void;
 }) {
   const [project, setProject] = useState(initial ?? blank);
   const [env, setEnv] = useState(JSON.stringify(project.env, null, 2));
@@ -44,6 +45,9 @@ export function ProjectEditor({initial, save, cancel, busy}: {
   const [workspacePaths, setWorkspacePaths] = useState((project.workspace_paths ?? []).join('\n'));
   const [recipes, setRecipes] = useState(JSON.stringify(project.terminal_recipes ?? {}, null, 2));
   const [problem, setProblem] = useState('');
+  const draft = JSON.stringify([project, env, inputs, commands, required, paths, workspacePaths, recipes]);
+  const pristine = useRef(draft);
+  useEffect(() => {dirty?.(draft !== pristine.current);}, [draft, dirty]);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
   const type = sourceType(project);
@@ -60,6 +64,7 @@ export function ProjectEditor({initial, save, cancel, busy}: {
     if (inFlight.current || busy) return;
     inFlight.current = true;
     setProblem('');
+    let saved = false;
     try {
       if (!project.name.trim() || !project.repo.trim()) throw new Error('Enter a project name and source location.');
       const values = Object.fromEntries(commandNames.map(key => [key, commands[key].split('\n').map(x => x.trim()).filter(Boolean)]));
@@ -71,14 +76,15 @@ export function ProjectEditor({initial, save, cancel, busy}: {
         (type === 'remote_git' ? '?' : '? ADM may read this path to import source. Execution requires a separate approval for the chosen revision.'))) return;
       setSubmitting(true);
       await save(form);
+      saved = true;
     } catch (error) {setProblem(error instanceof Error ? error.message : String(error));}
-    finally {inFlight.current = false; setSubmitting(false);}
+    finally {inFlight.current = false; setSubmitting(false); settled?.(saved);}
   }}>
-    <fieldset className="project-editor-fields" disabled={submitting || busy}>
     <nav className="tabs" aria-label="Project settings sections">
       {tabs.map(item => <button key={item} type="button" onClick={event =>
         event.currentTarget.form?.querySelector(`[data-section="${item}"]`)?.scrollIntoView({behavior: 'smooth', block: 'start'})}>{item}</button>)}
     </nav>
+    <fieldset className="project-editor-fields" disabled={submitting || busy}>
     <section className="editor-section" data-section="General"><h3>General <ModuleInfo topic={editorGuides['General']} icon="Projects"/></h3><div className="fields">
       <Field label="Project name"><input data-adm-target="project-name" required maxLength={120} value={project.name} onChange={e => set('name', e.target.value)}/></Field>
       <Field label="Source type"><select data-adm-target="source-type" value={type} disabled={!!initial} onChange={e => {

@@ -7,7 +7,9 @@
 - Native Terminal.app sessions for AI commands (Visible by default, Background available): real output and exit status, input, Ctrl+C, owner takeover, rename, resize, focus, screenshot, safe close, revocation.
 - Security: hash-chained, rotating, redacted host audit log; `NAME=value` secret redaction; legacy `--project` tunnels get revocable per-project registration scope; emergency stop.
 - UI: Owner host access panel with Terminal preference and sessions, ADM maintenance (update, repair, roll back, recover, health, live log), registration revoke and emergency stop; grouped permission grants with counts and per-group Select all/Clear all; one scrolling project editor with a sticky Save/Cancel footer; Remote UI usable from All Projects (only for connections authorized on every project); segmented controls replace the tunnel-profile, access-profile and history-filter dropdowns.
-- One-time bootstrap from 0.5.6: `scripts/bootstrap-0.5.8.sh`.
+- One-time bootstrap from 0.5.6: `scripts/bootstrap-0.5.8.sh <sha>`, pinned to an exact main commit with tool, disk, Python and repository integrity checks. Self-updates accept `commit=` and are ad-hoc signed (`signingIdentity: "-"`) so `codesign --verify` is deterministic.
+- Unsaved project edits: leaving the editor asks Save / Discard / Continue editing; failed saves keep the draft.
+- Adaptive window: the editor's fields scroll inside the form above a fixed Save/Cancel footer (no offsets); field grids, permission grids, logs and device previews use the available width and height; the sidebar collapses to an icon rail and remembers it; the native window remembers size, position and zoom (tauri-plugin-window-state) and is not restored onto a disconnected display.
 
 [Owner Host Access](docs/OWNER_HOST_ACCESS.md) · [Native acceptance](docs/NATIVE_ACCEPTANCE_0_5_8.md)
 

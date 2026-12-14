@@ -1251,7 +1251,8 @@ def local_host_action(action, data):
     if action == "host_maintenance_start":
         if data.get("confirmed") is not True:
             raise ValueError("Confirm the ADM maintenance run locally")
-        return updater.start("owner", data.get("mode", "update"), local=True)
+        return updater.start("owner", data.get("mode", "update"), data.get("ref", "main"), local=True,
+                             commit=data.get("commit"))
     raise ValueError("Unsupported host action")
 
 

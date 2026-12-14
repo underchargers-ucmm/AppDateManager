@@ -367,6 +367,25 @@ class SelfUpdateTests(HostAccessCase):
         with self.assertRaisesRegex(ValueError, "not newer"):
             updater.Run({"mode": "update", "ref": "main", "app": str(self.app)}).version(self.repo)
 
+    def test_source_pins_an_exact_commit_on_the_branch(self):
+        git = ["git", "-C", str(self.repo), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test"]
+        rev = lambda: subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        pinned = rev()
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "Later"], check=True)
+        latest = rev()
+        src, sha = updater.Run(self.options(commit=pinned)).source()
+        self.assertEqual(sha, pinned)
+        self.assertEqual(subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(), pinned)
+        subprocess.run([*git, "checkout", "-q", "-b", "side"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "Unreviewed"], check=True)
+        side = rev()
+        subprocess.run([*git, "checkout", "-q", "main"], check=True)
+        with self.assertRaisesRegex(ValueError, "not on main"):
+            updater.Run(self.options(commit=side)).source()
+        self.assertEqual(updater.Run(self.options()).source()[1], latest)
+        with self.assertRaisesRegex(ValueError, "40-character"):
+            updater.start(self.project, "update", commit="abc123", local=True)
+
     def test_post_install_failures_roll_back_to_an_operational_previous_install(self):
         for failure in ("health", "worker_start", "tunnel"):
             with self.subTest(failure=failure):

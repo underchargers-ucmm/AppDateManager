@@ -1359,13 +1359,15 @@ def restart_adm_service(project: str, service: Literal["worker", "tunnel", "app"
 
 
 @mcp.tool()
-def start_adm_self_update(project: str, mode: Literal["update", "repair", "rollback"] = "update", ref: str = "main",
-                          skip_tests: bool = False, simulate_failure: Literal["tests", "health"] | None = None) -> dict:
+def start_adm_self_update(project: str, mode: Literal["update", "repair", "rollback", "recover"] = "update", ref: str = "main",
+                          skip_tests: bool = False, commit: str | None = None,
+                          simulate_failure: Literal["tests", "copy", "worker_start", "tunnel", "health", "crash_after_swap"] | None = None) -> dict:
     """Fetch, test, build, verify and install ADM from source with automatic rollback; repair rebuilds the same version,
-    rollback restores the previous bundle. simulate_failure exercises the rollback path."""
+    rollback restores the previous bundle, recover finishes an interrupted install. commit pins an exact SHA on ref.
+    simulate_failure exercises the rollback and recovery paths."""
     host_grant("maintain_adm", project)
     import adm_self_update
-    return adm_self_update.start(project, mode, ref, skip_tests, simulate_failure)
+    return adm_self_update.start(project, mode, ref, skip_tests, simulate_failure, commit=commit)
 
 
 @mcp.tool()

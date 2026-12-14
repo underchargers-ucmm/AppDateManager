@@ -73,12 +73,14 @@ def log_tail(offset=0, limit=64 * 1024):
             "next_offset": offset + len(raw), "size": path.stat().st_size}
 
 
-def start(project, mode="update", ref="main", skip_tests=False, simulate_failure=None, local=False):
+def start(project, mode="update", ref="main", skip_tests=False, simulate_failure=None, local=False, commit=None):
     import adm_host
     if not local:  # the owner's local controls work even with remote host access disabled
         adm_host.require()
     if mode not in MODES or not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", ref):
         raise ValueError("Use update, repair, rollback or recover and a branch name")
+    if commit is not None and not (isinstance(commit, str) and store.SHA.fullmatch(commit)):
+        raise ValueError("Pin the update to a full 40-character commit SHA")
     if simulate_failure not in (None, *SIMULATIONS):
         raise ValueError("Simulated failures: " + ", ".join(SIMULATIONS))
     if mode == "recover":
@@ -91,7 +93,7 @@ def start(project, mode="update", ref="main", skip_tests=False, simulate_failure
             raise ValueError("An ADM self-maintenance run is already active")
         if adm_recover.needed(adm_recover.journal()):
             raise ValueError("A previous ADM installation did not finish. Run mode=recover first.")
-        options = {"mode": mode, "ref": ref, "skip_tests": bool(skip_tests), "simulate_failure": simulate_failure,
+        options = {"mode": mode, "ref": ref, "commit": commit, "skip_tests": bool(skip_tests), "simulate_failure": simulate_failure,
                    "project": project, "requested": time.time()}
         save({"state": "starting", "options": options, "phases": []})
         (folder() / "log.txt").write_text("")
@@ -167,21 +169,32 @@ class Run:
     def source(self):
         src = folder() / "src"
         ref = self.options["ref"]
+        git = lambda *args: subprocess.run(["git", "-C", str(src), *args], capture_output=True, text=True)
+        previous = None
         if not (src / ".git").is_dir():
             shutil.rmtree(src, ignore_errors=True)
             self.sh(["git", "clone", "--branch", ref, self.repo, str(src)], env=self.env(), timeout=900)
+            head = git("rev-parse", "HEAD").stdout.strip()
         else:
-            previous = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+            previous = git("rev-parse", "HEAD").stdout.strip()
             self.sh(["git", "-C", str(src), "fetch", "origin", ref], env=self.env(), timeout=900)
-            fetched = subprocess.run(["git", "-C", str(src), "rev-parse", "FETCH_HEAD"], capture_output=True, text=True,
-                                     check=True).stdout.strip()
-            if previous and subprocess.run(["git", "-C", str(src), "merge-base", "--is-ancestor", previous, fetched]).returncode:
-                raise ValueError("The fetched source is not a fast-forward of the last built source")
-            self.sh(["git", "-C", str(src), "checkout", "--detach", "--force", fetched])
-            self.sh(["git", "-C", str(src), "clean", "-fdq"])
-        sha = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-        if not store.SHA.fullmatch(sha):
+            head = git("rev-parse", "FETCH_HEAD").stdout.strip()
+        target = head
+        commit = self.options.get("commit")
+        if commit:
+            # A pinned commit must exist and already be part of the branch: never build an unreviewed side commit.
+            if git("cat-file", "-e", commit + "^{commit}").returncode or git("merge-base", "--is-ancestor", commit, head).returncode:
+                raise ValueError(f"Commit {commit} is not on {ref}")
+            target = commit
+        if previous and git("merge-base", "--is-ancestor", previous, target).returncode:
+            raise ValueError("The fetched source is not a fast-forward of the last built source")
+        self.sh(["git", "-C", str(src), "checkout", "--detach", "--force", target])
+        self.sh(["git", "-C", str(src), "clean", "-fdq"])
+        sha = git("rev-parse", "HEAD").stdout.strip()
+        if not store.SHA.fullmatch(sha) or (commit and sha != commit):
             raise ValueError("Could not identify the source commit")
+        if git("fsck", "--no-dangling", "--connectivity-only").returncode:
+            raise ValueError("The source repository failed its integrity check")
         return src, sha
 
     def version(self, src):

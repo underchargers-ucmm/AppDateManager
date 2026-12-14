@@ -37,7 +37,7 @@ Large and binary transfers: write 4 MiB base64 chunks with `mode="offset"` at th
 
 ## Self-maintenance
 
-`start_adm_self_update` starts a detached supervisor (it survives the tunnel restart) that:
+`start_adm_self_update` (optionally `commit=<sha>` to pin an exact commit on `ref`) starts a detached supervisor (it survives the tunnel restart) that:
 
 1. clones or fast-forwards `main` into `<state>/self-maintain/src` (non-fast-forward is refused),
 2. checks the version manifests and refuses a downgrade (`repair` rebuilds the same version),
@@ -83,16 +83,21 @@ The audit log is hash-chained (`prev`/`hash`), rotated at 5 MiB (4 generations) 
 
 ## One-time bootstrap from 0.5.6
 
-0.5.6 has no self-maintenance. On the Mac, in Terminal:
+0.5.6 has no self-maintenance, so this is the one manual install. On the Mac, in Terminal, with the reviewed main commit (the exact command for the current release is in SESSION_STATE.md):
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/underchargers-ucmm/AppDateManager/main/scripts/bootstrap-0.5.8.sh
+SHA=<full main commit>; curl -fsSL "https://raw.githubusercontent.com/underchargers-ucmm/AppDateManager/$SHA/scripts/bootstrap-0.5.8.sh" -o /tmp/adm-bootstrap.sh && bash /tmp/adm-bootstrap.sh "$SHA"
 ```
 
-```bash
-ADM_BOOTSTRAP_SHA=<reviewed main commit> bash bootstrap-0.5.8.sh
-```
+The script itself is downloaded from that commit. It then:
 
-It clones that exact commit, asks for confirmation, and runs the 0.5.8 supervisor (tests, build, verify, backup, atomic swap, health, automatic rollback) against `/Applications/AppDateManager.app`. It does not enable Owner Host Access; turn it on afterwards in Settings. Native acceptance steps: [NATIVE_ACCEPTANCE_0_5_8.md](NATIVE_ACCEPTANCE_0_5_8.md).
+1. checks Xcode command line tools, git, Node 18+, Rust, 10 GB free disk, and that the login worker's Python is 3.11+ with the `mcp` package (it prints the exact fix when something is missing and changes nothing);
+2. clones main, verifies the commit exists and is on main, and runs `git fsck`;
+3. asks once for confirmation, then starts the 0.5.8 supervisor pinned to that commit: worker tests, `npm ci`, frontend build, `tauri build`, bundle file checks, `codesign --verify` (ADM is ad-hoc signed), an isolated worker smoke test, verified app and database backups, atomic swap, worker/tunnel/app restart, health and permission checks, automatic rollback;
+4. follows the supervisor until it finishes and prints the result, the log location and recovery steps on failure.
+
+It does not enable Owner Host Access and does not answer macOS prompts. Afterwards: Settings → MCP access → Owner host access → Enable, then *Check Terminal permissions* and approve the Automation prompt. Because the build is ad-hoc signed, macOS may ask for Automation, Accessibility or Screen Recording again after later self-updates.
+
+Native acceptance steps: [NATIVE_ACCEPTANCE_0_5_8.md](NATIVE_ACCEPTANCE_0_5_8.md).
 
 Poll `get_adm_self_update` (reconnect after the tunnel restart). `simulate_failure="health"` exercises the rollback path; `mode="rollback"` restores the most recent retained bundle.
