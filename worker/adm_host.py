@@ -1,0 +1,642 @@
+"""Owner host access: host files, host commands, services and project registration over the MCP bridge.
+
+The owner enables this once in the local desktop (or local CLI). The setting lives in SQLite and survives
+ADM updates. MCP tools still require the per-project grants of the existing tunnel permission profile."""
+import base64
+import contextlib
+import hashlib
+import itertools
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import time
+import uuid
+import zipfile
+
+import adm_files as files
+import adm_permissions as permissions
+from adm_store import PRIVATE_FILE, ROOT, database, integer, project_row, put_setting, setting
+
+KEY = "owner_host_access"
+HOME = pathlib.Path.home().resolve()
+APP = pathlib.Path("/Applications/AppDateManager.app")
+CHUNK = 4 * 1024 * 1024
+OUTPUT = 256 * 1024
+SHELLS = {"zsh": "/bin/zsh", "bash": "/bin/bash", "sh": "/bin/sh"}
+# Credential stores the file tools never touch. The general shell runs as the owner and is not filtered.
+PRIVATE_DIRS = (".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gh", ".config/gcloud",
+                "Library/Keychains", "Library/Cookies", "Library/Mail", "Library/Messages", ".password-store")
+PRIVATE_NAMES = re.compile(r"(^|/)(\.netrc|\.git-credentials|\.npmrc|\.pypirc|\.adm-updater\.key(\.pub)?|id_[a-z0-9_]+)$")
+
+
+def roots():
+    found = [HOME, pathlib.Path("/tmp").resolve(), pathlib.Path("/Volumes"), pathlib.Path("/opt/homebrew"),
+             pathlib.Path("/usr/local")]
+    if os.environ.get("TMPDIR"):
+        found.append(pathlib.Path(os.environ["TMPDIR"]).resolve())
+    return list(dict.fromkeys(found))
+
+
+def status():
+    with database() as db:
+        record = setting(db, KEY, {"enabled": False, "revision": 0})
+    return {**record, "default_profile": record.get("default_profile", "full_development"),
+            "roots": [str(path) for path in roots()], "audit": str(ROOT / "host-audit.jsonl")}
+
+
+def configure(enabled, confirmed, expected, default_profile="full_development"):
+    """Local-only owner switch. Never call from MCP."""
+    if confirmed is not True or type(expected) is not int or type(enabled) is not bool:
+        raise ValueError("Review and confirm owner host access locally")
+    if default_profile not in (None, *permissions.PROFILES):
+        raise ValueError("Choose a supported default project profile")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = setting(db, KEY, {"enabled": False, "revision": 0})
+        if current["revision"] != expected:
+            raise ValueError("Owner host access changed. Reload it before saving.")
+        put_setting(db, KEY, {"enabled": enabled, "revision": expected + 1, "changed": time.time(),
+                              "default_profile": default_profile})
+    return status()
+
+
+def require(db=None):
+    record = setting(db, KEY, {}) if db else status()
+    if not record.get("enabled"):
+        raise ValueError("Enable Owner Host Access once in ADM Settings on the Mac")
+
+
+def audit(project, operation, **fields):
+    ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+    entry = {"at": time.time(), "project": project, "operation": operation, **fields}
+    with os.fdopen(os.open(ROOT / "host-audit.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as out:
+        out.write(json.dumps(entry, default=str) + "\n")
+
+
+def history(limit=100):
+    limit = integer(limit, 1, 500, "History size")
+    with contextlib.suppress(FileNotFoundError):
+        lines = (ROOT / "host-audit.jsonl").read_text().splitlines()[-limit:]
+        return [json.loads(line) for line in lines]
+    return []
+
+
+# ---- paths ----
+
+def resolve(value, *, must_exist=False):
+    if not isinstance(value, str) or not value or "\0" in value or len(value) > 4096:
+        raise ValueError("Provide an absolute host path or one starting with ~")
+    path = pathlib.Path(value).expanduser()
+    if not path.is_absolute():
+        raise ValueError("Provide an absolute host path or one starting with ~")
+    # Resolve the parent strictly-ish so a final symlink is judged by its own location.
+    path = path.parent.resolve() / path.name if path.name not in ("", "..") else path.resolve()
+    if not any(path == root or path.is_relative_to(root) for root in roots()):
+        raise ValueError("The path is outside the owner's development locations")
+    real = path.resolve()
+    for candidate in {path, real}:
+        if candidate == ROOT or candidate.is_relative_to(ROOT):
+            raise ValueError("ADM's private state is managed by ADM itself")
+        if candidate.is_relative_to(HOME):
+            relative = candidate.relative_to(HOME).as_posix()
+            if any(relative == item or relative.startswith(item + "/") for item in PRIVATE_DIRS):
+                raise ValueError("Credential stores are not available to host file tools")
+        if PRIVATE_NAMES.search(candidate.as_posix()) or PRIVATE_FILE.search(candidate.name):
+            raise ValueError("Credential and signing files are not available to host file tools")
+    if must_exist and not path.exists() and not path.is_symlink():
+        raise ValueError("The host path does not exist")
+    return path
+
+
+STANDARD = {"Desktop", "Documents", "Downloads", "Library", "Applications", "Movies", "Music", "Pictures",
+            "Public", "Sites", "Developer", ".Trash"}
+
+
+def protected_root(path):
+    """Roots and the owner's standard home folders are never moved or deleted as a whole."""
+    return path in roots() or path.parent == HOME and path.name in STANDARD
+
+
+def describe(path):
+    info = path.lstat()
+    kind = "link" if path.is_symlink() else "directory" if path.is_dir() else "file" if path.is_file() else "other"
+    return {"path": str(path), "name": path.name, "type": kind, "size": info.st_size,
+            "modified": info.st_mtime, "mode": oct(info.st_mode & 0o7777)}
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def listing(path, pattern=None, recursive=False, after="", limit=200):
+    folder = resolve(path, must_exist=True)
+    if not folder.is_dir():
+        raise ValueError("Select a directory")
+    limit = integer(limit, 1, 1000, "Listing size")
+    if pattern is not None and (not isinstance(pattern, str) or not 1 <= len(pattern) <= 200):
+        raise ValueError("Use a glob pattern up to 200 characters")
+    iterator = folder.rglob(pattern or "*") if recursive else folder.glob(pattern or "*")
+    # shortcut: walks at most 50000 entries per call; narrow path/pattern for bigger trees.
+    walked = list(itertools.islice(iterator, 50000))
+    entries, more, skipped = [], len(walked) == 50000, 0
+    for item in sorted(walked):
+        name = str(item)
+        if name <= after:
+            continue
+        try:
+            resolve(name)
+        except ValueError:
+            skipped += 1
+            continue
+        if len(entries) == limit:
+            more = True
+            break
+        with contextlib.suppress(OSError):
+            entries.append(describe(item))
+    return {"path": str(folder), "entries": entries, "next": entries[-1]["path"] if more and entries else None,
+            "hidden_protected": skipped, "walk_capped": len(walked) == 50000}
+
+
+def stat(path, checksum=False):
+    target = resolve(path)
+    if not target.exists() and not target.is_symlink():
+        return {"path": str(target), "exists": False}
+    result = {**describe(target), "exists": True}
+    if checksum and target.is_file():
+        result["sha256"] = digest(target)
+    return result
+
+
+def read(path, offset=0, length=1024 * 1024, encoding="auto"):
+    target = resolve(path, must_exist=True)
+    if not target.is_file():
+        raise ValueError("Select a regular file")
+    offset = integer(offset, 0, 2**62, "Offset")
+    length = integer(length, 1, CHUNK, "Read length")
+    size = target.stat().st_size
+    with target.open("rb") as stream:
+        stream.seek(offset)
+        raw = stream.read(length)
+    if encoding not in ("auto", "text", "base64"):
+        raise ValueError("Use auto, text or base64")
+    text = None
+    if encoding != "base64":
+        try:
+            text = raw.decode()
+        except UnicodeDecodeError:
+            if encoding == "text":
+                raise ValueError("The file is not UTF-8 text at this range; read it as base64") from None
+    if text is not None and files.PRIVATE_TEXT.search(text):
+        raise ValueError("The file contains credential material")
+    end = offset + len(raw)
+    return {"path": str(target), "size": size, "offset": offset, "length": len(raw), "eof": end >= size,
+            "next_offset": end, "encoding": "text" if text is not None else "base64",
+            "data": text if text is not None else base64.b64encode(raw).decode(),
+            "chunk_sha256": hashlib.sha256(raw).hexdigest(),
+            **({"sha256": digest(target)} if end >= size else {})}
+
+
+def write(project, path, data, encoding="text", mode="create", offset=None, expected_sha256=None,
+          final_sha256=None, mkdirs=True):
+    target = resolve(path)
+    if encoding not in ("text", "base64") or not isinstance(data, str):
+        raise ValueError("Send text or base64 data")
+    raw = data.encode() if encoding == "text" else base64.b64decode(data, validate=True)
+    if len(raw) > CHUNK:
+        raise ValueError("Send at most 4 MiB per call; continue with mode=offset")
+    if mode not in ("create", "overwrite", "append", "offset"):
+        raise ValueError("Use create, overwrite, append or offset")
+    if target.is_symlink() or target.exists() and not target.is_file():
+        raise ValueError("The destination is not a regular file")
+    if mkdirs:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    if mode == "create" and target.exists():
+        raise ValueError("The file exists. Use overwrite with its expected_sha256.")
+    if mode == "overwrite" and target.exists() and expected_sha256 and digest(target) != expected_sha256:
+        raise ValueError("The file changed since it was read")
+    if mode in ("create", "overwrite"):
+        staged = target.with_name(f".{target.name}.adm-{uuid.uuid4().hex[:8]}")
+        try:
+            staged.write_bytes(raw)
+            if target.exists():
+                shutil.copymode(target, staged)
+            os.replace(staged, target)
+        finally:
+            staged.unlink(missing_ok=True)
+    else:
+        current = target.stat().st_size if target.exists() else 0
+        if mode == "offset" and integer(offset, 0, 2**62, "Offset") != current:
+            raise ValueError(f"Resume at offset {current}")
+        with target.open("ab") as stream:
+            stream.write(raw)
+    result = stat(str(target), checksum=True)
+    if final_sha256 and result["sha256"] != final_sha256:
+        raise ValueError("The written file does not match final_sha256; resume or rewrite it")
+    audit(project, "write", path=str(target), mode=mode, bytes=len(raw), sha256=result["sha256"])
+    return result
+
+
+def operate(project, operation, path, destination=None, overwrite=False, permanent=False, archive_format="zip"):
+    source = resolve(path, must_exist=operation not in ("mkdir",))
+    target = resolve(destination) if destination else None
+    if operation == "mkdir":
+        source.mkdir(parents=True, exist_ok=True)
+        result = describe(source)
+    elif operation == "hash":
+        if not source.is_file():
+            raise ValueError("Select a regular file")
+        result = {**describe(source), "sha256": digest(source)}
+    elif operation in ("copy", "move"):
+        if target is None:
+            raise ValueError("Provide a destination")
+        if operation == "move" and protected_root(source):
+            raise ValueError("Top-level folders cannot be moved")
+        if target.exists() or target.is_symlink():
+            if not overwrite or target.is_dir() != source.is_dir():
+                raise ValueError("The destination exists")
+            discard(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if operation == "move":
+            shutil.move(source, target)
+        elif source.is_dir() and not source.is_symlink():
+            shutil.copytree(source, target, symlinks=True)
+        else:
+            shutil.copy2(source, target, follow_symlinks=False)
+        result = describe(target)
+        if target.is_file():
+            result["sha256"] = digest(target)
+    elif operation == "delete":
+        if protected_root(source):
+            raise ValueError("Top-level folders cannot be deleted")
+        result = {"path": str(source), "removed": True, "trash": None if permanent else str(discard(source, keep=True))}
+        if permanent:
+            discard(source)
+    elif operation == "archive":
+        if target is None or archive_format not in ("zip", "tar.gz"):
+            raise ValueError("Provide a destination and zip or tar.gz")
+        if target.exists():
+            raise ValueError("The destination exists")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if archive_format == "zip":
+            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as bundle:
+                items = [source] if source.is_file() else sorted(p for p in source.rglob("*") if not p.is_symlink())
+                for item in items:
+                    bundle.write(item, item.relative_to(source.parent))
+        else:
+            with tarfile.open(target, "w:gz") as bundle:
+                bundle.add(source, arcname=source.name)
+        result = {**describe(target), "sha256": digest(target)}
+    elif operation == "extract":
+        if target is None:
+            raise ValueError("Provide a destination directory")
+        target.mkdir(parents=True, exist_ok=True)
+        if zipfile.is_zipfile(source):
+            with zipfile.ZipFile(source) as bundle:
+                for name in bundle.namelist():
+                    resolved = (target / name).resolve()
+                    if not resolved.is_relative_to(target.resolve()):
+                        raise ValueError("The archive contains a path outside its destination")
+                bundle.extractall(target)
+        else:
+            with tarfile.open(source) as bundle:
+                if not hasattr(tarfile, "data_filter"):
+                    raise ValueError("Extract tar archives with Python 3.11.4 or newer")
+                bundle.extractall(target, filter="data")
+        result = describe(target)
+    else:
+        raise ValueError("Use mkdir, hash, copy, move, delete, archive or extract")
+    audit(project, operation, path=str(source), destination=str(target) if target else None,
+          permanent=bool(permanent) if operation == "delete" else None)
+    return result
+
+
+def discard(path, keep=False):
+    if keep:
+        bin_ = HOME / ".Trash"
+        bin_.mkdir(exist_ok=True)
+        moved = bin_ / f"{path.name}.adm-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+        shutil.move(path, moved)
+        return moved
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+# ---- commands ----
+
+def environment(extra=None):
+    from adm_worker import configured_env
+    env = configured_env()
+    env.update({name: value for name, value in os.environ.items()
+                if name in {"SHELL", "SSH_AUTH_SOCK", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME"}})
+    env.update(HOME=str(HOME), TERM="xterm-256color")
+    for name in ("CI", "TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "ADM_DATA_DIR"):
+        env.pop(name, None)
+    for name, value in (extra or {}).items():
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,99}", name) or not isinstance(value, str):
+            raise ValueError("Use simple environment variable names and text values")
+        env[name] = value
+    return env
+
+
+def shell(name):
+    path = SHELLS.get(name or "zsh")
+    if not path:
+        raise ValueError("Use zsh, bash or sh")
+    if not os.access(path, os.X_OK):
+        path = shutil.which(name or "zsh") or "/bin/sh"
+    return path
+
+
+def directory(value):
+    folder = resolve(value or str(HOME), must_exist=True)
+    if not folder.is_dir():
+        raise ValueError("Select a working directory")
+    return folder
+
+
+def redact(text):
+    return files.PRIVATE_TEXT.sub("[REDACTED]", text)
+
+
+def check_command(command):
+    if not isinstance(command, str) or not 1 <= len(command) <= 32768 or "\0" in command:
+        raise ValueError("Provide a command of up to 32768 characters")
+
+
+def run(project, command, cwd=None, timeout=120, shell_name="zsh", env=None, stdin=None):
+    check_command(command)
+    timeout = integer(timeout, 1, 900, "Timeout seconds")
+    folder = directory(cwd)
+    started = time.time()
+    audit(project, "command", command=redact(command), cwd=str(folder))
+    process = subprocess.Popen([shell(shell_name), "-lc", command], cwd=folder, env=environment(env),
+                               stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        output, _ = process.communicate(stdin.encode() if stdin is not None else None, timeout=timeout)
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        output, _ = process.communicate()
+        timed_out = True
+    text = output.decode(errors="replace")
+    truncated = len(text) > OUTPUT
+    return {"exit_code": process.returncode, "timed_out": timed_out, "duration": round(time.time() - started, 3),
+            "cwd": str(folder), "truncated": truncated, "output": redact(text[-OUTPUT:])}
+
+
+JOBS = "host-jobs"
+JOB_ID = re.compile(r"[a-f0-9]{16}")
+
+
+def job_dir():
+    folder = ROOT / JOBS
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return folder
+
+
+def start_job(project, command, cwd=None, name="", shell_name="zsh", env=None, timeout=86400):
+    check_command(command)
+    timeout = integer(timeout, 1, 7 * 86400, "Timeout seconds")
+    folder = directory(cwd)
+    identifier = uuid.uuid4().hex[:16]
+    meta = {"id": identifier, "project": project, "name": str(name)[:80], "command": redact(command),
+            "cwd": str(folder), "started": time.time(), "state": "running", "timeout": timeout}
+    base = job_dir() / identifier
+    (base.with_suffix(".json")).write_text(json.dumps(meta))
+    spec = base.with_suffix(".spec")
+    spec.write_text(json.dumps({"argv": [shell(shell_name), "-lc", command], "cwd": str(folder),
+                                "env": environment(env), "timeout": timeout}))
+    os.chmod(spec, 0o600)
+    # A separate session survives MCP and tunnel restarts; the supervisor records the exit code.
+    subprocess.Popen([sys.executable, str(pathlib.Path(__file__).resolve()), "job", identifier],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               start_new_session=True, close_fds=True, env={**os.environ, "ADM_DATA_DIR": str(ROOT)})
+    audit(project, "start_job", job=identifier, command=meta["command"], cwd=str(folder))
+    return job(identifier)
+
+
+def update_job(identifier, **fields):
+    path = job_dir() / (identifier + ".json")
+    meta = {**json.loads(path.read_text()), **fields}
+    staged = path.with_suffix(".tmp")
+    staged.write_text(json.dumps(meta))
+    os.replace(staged, path)
+    return meta
+
+
+def supervise(identifier):
+    base = job_dir() / identifier
+    spec = json.loads(base.with_suffix(".spec").read_text())
+    base.with_suffix(".spec").unlink()
+    update_job(identifier, supervisor=os.getpid())
+    with os.fdopen(os.open(base.with_suffix(".log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "ab") as log:
+        child = subprocess.Popen(spec["argv"], cwd=spec["cwd"], env=spec["env"], stdin=subprocess.DEVNULL,
+                                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        update_job(identifier, pid=child.pid)
+        state = "exited"
+        try:
+            code = child.wait(timeout=spec["timeout"])
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            code, state = child.wait(), "timed_out"
+    meta = json.loads(base.with_suffix(".json").read_text())
+    update_job(identifier, state="cancelled" if meta.get("cancelled") else state, exit_code=code, finished=time.time())
+
+
+def alive(pid):
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def job(identifier, offset=0, limit=OUTPUT):
+    if not isinstance(identifier, str) or not JOB_ID.fullmatch(identifier):
+        raise ValueError("Unknown host job")
+    path = job_dir() / (identifier + ".json")
+    if not path.is_file():
+        raise ValueError("Unknown host job")
+    meta = json.loads(path.read_text())
+    if (meta["state"] == "running" and time.time() - meta["started"] > 15
+            and not alive(meta.get("supervisor")) and not alive(meta.get("pid"))):
+        meta = update_job(identifier, state="lost", finished=time.time())
+    offset = integer(offset, 0, 2**62, "Output offset")
+    limit = integer(limit, 1, OUTPUT, "Output limit")
+    log = path.with_suffix(".log")
+    size = log.stat().st_size if log.exists() else 0
+    raw = b""
+    if log.exists():
+        with log.open("rb") as stream:
+            stream.seek(offset)
+            raw = stream.read(limit)
+    return {**{k: v for k, v in meta.items() if k not in ("supervisor",)}, "output": redact(raw.decode(errors="replace")),
+            "offset": offset, "next_offset": offset + len(raw), "output_size": size}
+
+
+def jobs(limit=30):
+    limit = integer(limit, 1, 200, "Job count")
+    entries = sorted(job_dir().glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+    result = []
+    for entry in entries:
+        item = job(entry.stem, limit=1)
+        item.pop("output")
+        result.append(item)
+    return result
+
+
+def cancel_job(project, identifier):
+    meta = job(identifier, limit=1)
+    if meta["state"] != "running":
+        return meta
+    update_job(identifier, cancelled=True)
+    with contextlib.suppress(ProcessLookupError, TypeError):
+        os.killpg(meta["pid"], signal.SIGTERM)
+    deadline = time.monotonic() + 5
+    while alive(meta.get("pid")) and time.monotonic() < deadline:
+        time.sleep(.1)
+    with contextlib.suppress(ProcessLookupError, TypeError):
+        os.killpg(meta["pid"], signal.SIGKILL)
+    audit(project, "cancel_job", job=identifier)
+    return job(identifier, limit=1)
+
+
+# ---- services ----
+
+TUNNEL_AGENTS = ("com.adm.tunnel-work",)
+
+
+def launchd(label):
+    if sys.platform != "darwin":
+        return None
+    result = subprocess.run(["/bin/launchctl", "print", f"gui/{os.getuid()}/{label}"], capture_output=True, timeout=5)
+    if result.returncode:
+        return "not_loaded"
+    match = re.search(rb"(?m)^\s*state = (\w+)", result.stdout)
+    return match.group(1).decode() if match else "loaded"
+
+
+def installed_version(app=None):
+    import plistlib
+    info = (app or APP) / "Contents/Info.plist"
+    with contextlib.suppress(OSError, ValueError, plistlib.InvalidFileException):
+        with info.open("rb") as stream:
+            return plistlib.load(stream).get("CFBundleShortVersionString")
+    return None
+
+
+def health():
+    import adm_worker as worker
+    import adm_self_update as updater
+    with database() as db:
+        heartbeat = setting(db, "worker", {})
+        pending = setting(db, "self_update_pending", None)
+        update_health = setting(db, "self_update_health", None)
+        active = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running','publishing')").fetchone()[0]
+        paused = setting(db, "paused", False)
+    return {
+        "running_bundle_version": worker.START_WORKER_VERSION, "installed_app_version": installed_version(),
+        "protocol": permissions.PROTOCOL, "platform": sys.platform,
+        "worker": {"active": worker.worker_active(), "pid": heartbeat.get("pid"),
+                   "bundle_version": heartbeat.get("bundle_version"), "schema": heartbeat.get("schema"),
+                   "heartbeat": heartbeat.get("updated"), "login_agent": launchd(worker.LABEL)},
+        "tunnel": {"homebrew_running": permissions.service_running(),
+                   **{label: launchd(label) for label in TUNNEL_AGENTS}},
+        "queue": {"paused": paused, "active_jobs": active},
+        "self_update_pending": pending, "last_signed_update": update_health,
+        "self_maintenance": updater.state(), "owner_host_access": status(),
+    }
+
+
+def restart_service(project, name):
+    import adm_worker as worker
+    audit(project, "restart_service", service=name)
+    if name == "worker":
+        if sys.platform == "darwin" and launchd(worker.LABEL) not in (None, "not_loaded"):
+            result = subprocess.run(["/bin/launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{worker.LABEL}"],
+                                    capture_output=True, timeout=20)
+            if result.returncode:
+                raise ValueError("launchd could not restart the ADM worker")
+            return {"service": name, "restarted": True}
+        return {"service": name, "restarted": worker.call("restart", {})}
+    if name in ("tunnel", "app"):
+        # Restarting the tunnel ends this MCP call; schedule it in a separate session and reconnect.
+        script = {"tunnel": restart_tunnel_script(), "app": restart_app_script()}[name]
+        subprocess.Popen(["/bin/sh", "-c", "sleep 2; " + script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        return {"service": name, "scheduled": True, "reconnect_after_seconds": 10}
+    raise ValueError("Use worker, tunnel or app")
+
+
+def restart_tunnel_script():
+    uid = os.getuid()
+    parts = [f"{prefix}/bin/brew services restart {permissions.SERVICE}" for prefix in ("/opt/homebrew", "/usr/local")
+             if os.access(f"{prefix}/bin/brew", os.X_OK)]
+    if permissions.service_running() is False:
+        parts = []
+    parts += [f"/bin/launchctl kickstart -k gui/{uid}/{label}" for label in TUNNEL_AGENTS if launchd(label) not in (None, "not_loaded")]
+    return "; ".join(parts) or "true"
+
+
+def restart_app_script():
+    return ("/usr/bin/osascript -e 'quit app \"AppDateManager\"'; sleep 3; /usr/bin/open -a "
+            + str(APP).replace(" ", "\\ "))
+
+
+# ---- projects ----
+
+def inherit(db, identifier):
+    """New projects take the owner's configured default access profile while owner host access is on."""
+    record = setting(db, KEY, {})
+    default = record.get("default_profile", "full_development")
+    if record.get("enabled") and default:
+        current = permissions.development(db, identifier)
+        put_setting(db, "development_access:" + identifier, {"profile": default, "revision": current["revision"] + 1})
+
+def register_project(caller_project, actor, draft):
+    """Enroll a project remotely and inherit the owner's default profile and the caller's MCP grants."""
+    import adm_sources as sources
+    if not isinstance(draft, dict) or draft.get("id"):
+        raise ValueError("Provide a new project definition")
+    with database() as db:
+        require(db)
+        default = status()["default_profile"]
+    project = sources.enroll({"project": draft, "confirmed": True})
+    identifier = project["id"]
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        profile = actor.get("profile")
+        if profile:
+            policy = setting(db, permissions.key(profile), {})
+            scopes = policy.get("projects", {})
+            if caller_project in scopes:
+                scopes[identifier] = sorted(scopes[caller_project])
+                put_setting(db, permissions.key(profile), {**policy, "projects": scopes,
+                                                           "revision": policy.get("revision", 0) + 1})
+    audit(caller_project, "register_project", registered=identifier, profile=default)
+    with database() as db:
+        return {"project": project_row(db, identifier), "profile": default,
+                "mcp_scope_inherited_from": caller_project if actor.get("profile") else None,
+                "note": None if actor.get("profile") else "Legacy --project tunnels need the new project added locally"}
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "job" and JOB_ID.fullmatch(sys.argv[2]):
+        os.umask(0o077)
+        supervise(sys.argv[2])

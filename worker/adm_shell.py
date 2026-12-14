@@ -45,7 +45,9 @@ PRIVATE_NAME = r"/(\.env[^/]*|\.npmrc|\.netrc|\.git-credentials|id_(rsa|ed25519)
 HISTORY_NAME = re.compile(r"[\w .()/-]{1,60}", re.ASCII)
 
 
-def enabled():
+def enabled(host=False):
+    if host:
+        return True
     return sys.platform == "darwin" and all(os.access(path, os.X_OK) for path in (SANDBOX, SHELL))
 
 
@@ -75,9 +77,15 @@ def policy(root, home, tool_paths, write_project=True):
 """
 
 
-def check(db, project, actor):
+def check(db, project, actor, host=False):
     if setting(db, "self_update_pending", None):
         raise ValueError("Finish the ADM update before using the terminal")
+    if host:
+        import adm_host
+        adm_host.require(db)
+        if actor["source"] == "mcp" and "host_terminal" not in permissions.mcp_grants(db, project, actor):
+            raise ValueError("Grant host_terminal to this project in local ADM permissions")
+        return permissions.development(db, project)["revision"]
     return permissions.terminal_identity(db, project, actor["source"], actor.get("profile"), actor.get("legacy", ()))
 
 
@@ -110,7 +118,7 @@ class Session:
         self.protected = data.get("protected") is True
         self.name = self.validate_name(data.get("name", "Project shell"))
         self.created = self.touched = time.time()
-        self.lifetime = integer(data.get("seconds", 7200), 60, 21600, "Session lifetime")
+        self.lifetime = integer(data.get("seconds", 7200), 60, 86400 if data.get("host") is True else 21600, "Session lifetime")
         self.output_limit = integer(data.get("output_kib", 384), 32, 512, "Terminal scrollback") * 1024
         self.deadline = time.monotonic() + self.lifetime
         self.status, self.exit_code, self.command_exit = "running", None, None
@@ -119,6 +127,10 @@ class Session:
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.pending = ""
         self.secret_tail = ""
+        self.host = data.get("host") is True
+        if self.host:
+            self.open_host(data)
+            return
         self.root = root = files.verified_workspace(self.project)[0]
         import adm_sources as sources
         if sources.managed(project):
@@ -215,6 +227,31 @@ class Session:
             os.close(read)
         os.set_blocking(self.master, False)
 
+    def open_host(self, data):
+        """Owner login shell on the host: real HOME and toolchains, no project sandbox."""
+        import adm_host
+        self.protected, self.secrets, self.key_ids, self.redactions = False, {}, {}, []
+        self.root, self.home = pathlib.Path("/"), None
+        cwd = adm_host.directory(data.get("cwd"))
+        self.cwd = str(cwd)
+        self.master, slave = pty.openpty()
+        read, self.latch = os.pipe()
+        try:
+            resize(slave, data.get("rows", 24), data.get("columns", 100))
+            self.process = subprocess.Popen(
+                [sys.executable, str(HERE), "guard-host", str(read), str(self.lifetime),
+                 adm_host.shell(data.get("shell")), "-l", "-i"],
+                cwd=cwd, env=adm_host.environment(data.get("env")), start_new_session=True, pass_fds=(read,),
+                stdin=slave, stdout=slave, stderr=slave)
+        except BaseException:
+            os.close(self.latch)
+            os.close(self.master)
+            raise
+        finally:
+            os.close(slave)
+            os.close(read)
+        os.set_blocking(self.master, False)
+
     @staticmethod
     def validate_name(name):
         if not isinstance(name, str) or not HISTORY_NAME.fullmatch(name.strip()):
@@ -223,7 +260,7 @@ class Session:
 
     def summary(self):
         return {"id": self.id, "project": self.project, "name": self.name, "status": self.status,
-                "cwd": self.cwd, "protected": self.protected, "created": self.created,
+                "cwd": self.cwd, "protected": self.protected, "created": self.created, "host": self.host,
                 "exit_code": self.exit_code, "command_exit": self.command_exit,
                 "command_count": len(self.history)}
 
@@ -295,25 +332,28 @@ class Session:
             self.key_ids.clear()
             self.redactions.clear()
             self.secret_tail = ""
-            shutil.rmtree(self.home, ignore_errors=True)
+            if self.home:
+                shutil.rmtree(self.home, ignore_errors=True)
             self.save()
 
     def save(self):
         with database() as db:
             if not self.protected:
-                put_setting(db, "shell_receipt:" + self.project + ":" + self.id, self.summary())
+                receipt = {**self.summary(), **({"history": list(self.history)} if self.host else {})}
+                put_setting(db, "shell_receipt:" + self.project + ":" + self.id, receipt)
                 db.execute("""DELETE FROM settings WHERE key LIKE ? AND key NOT IN
                     (SELECT key FROM settings WHERE key LIKE ? ORDER BY json_extract(value,'$.created') DESC LIMIT 30)""",
                            ("shell_receipt:" + self.project + ":%",) * 2)
 
 
-def guard(latch, lifetime, argv):
+def guard(latch, lifetime, argv, host=False):
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
     # Keep Ctrl-C/QUIT available to the shell and foreground children.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGQUIT, signal.SIG_IGN)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (2**30, 2**30))
+    if not host:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (2**30, 2**30))
     resource.setrlimit(resource.RLIMIT_CPU, (lifetime, lifetime))
     def reset():
         signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -334,8 +374,9 @@ def guard(latch, lifetime, argv):
 
 def handle(sessions, watch, actor, action, data):
     project = data["project"]
+    host = data.get("host") is True
     with database() as db:
-        revision = check(db, project, actor)
+        revision = check(db, project, actor, host)
         current = project_row(db, project)
         if action == "list":
             receipts = {row["id"]: row for row in
@@ -346,9 +387,19 @@ def handle(sessions, watch, actor, action, data):
             if item["status"] == "running":
                 item["status"] = "interrupted"
         for session in sessions.values():
-            if session.project == project and (actor["source"] == "local" or not session.protected):
+            if session.project == project and session.host == host and (actor["source"] == "local" or not session.protected):
                 receipts[session.id] = session.summary()
-        return sorted(receipts.values(), key=lambda row: row["created"], reverse=True)
+        return sorted((item for item in receipts.values() if item.get("host", False) == host),
+                      key=lambda row: row["created"], reverse=True)
+    if action == "open" and host:
+        running = [item for item in sessions.values() if item.status == "running"]
+        if len(running) >= MAX_SESSIONS:
+            raise ValueError("Close an existing terminal session before opening another")
+        session = Session(current, actor, revision, data, None)
+        sessions[session.id] = session
+        watch.register(session.master, selectors.EVENT_READ, session)
+        session.save()
+        return session.summary()
     if action == "open":
         adm_regression.require_terminal_unlocked(project)
         adm_cloud.require_terminal_coordination_disabled(project)
@@ -362,10 +413,10 @@ def handle(sessions, watch, actor, action, data):
         session.save()
         return session.summary()
     session = sessions.get(data.get("id"))
-    if not session or session.project != project or (actor["source"] == "mcp" and session.protected):
+    if not session or session.project != project or session.host != host or (actor["source"] == "mcp" and session.protected):
         raise ValueError("The terminal session is unavailable to this connection")
     with database() as db:
-        check(db, project, session.actor)
+        check(db, project, session.actor, host)
     if action == "read":
         after = integer(data.get("after", 0), 0, 2**53 - 1, "Output cursor")
         return {**session.summary(), "cursor": session.cursor,
@@ -374,7 +425,7 @@ def handle(sessions, watch, actor, action, data):
                 "history": list(session.history)}
     if session.status != "running" or session.revision != revision:
         raise ValueError("Open a new session with the current authorization")
-    if action in {"input", "command", "cwd", "protected_input"}:
+    if action in {"input", "command", "cwd", "protected_input"} and not host:
         adm_regression.require_terminal_unlocked(project)
         adm_cloud.require_terminal_coordination_disabled(project)
     if action == "input":
@@ -388,7 +439,12 @@ def handle(sessions, watch, actor, action, data):
                 raise ValueError("Use protected input for this no-echo prompt")
         write(session.master, value)
     elif action in {"command", "cwd"}:
-        if action == "cwd":
+        if action == "cwd" and host:
+            import adm_host
+            target = adm_host.directory(data["cwd"])
+            command = "cd -- " + shlex.quote(str(target))
+            session.cwd = str(target)
+        elif action == "cwd":
             target = contained(session.root, data["cwd"])
             if not target.is_dir():
                 raise ValueError("Select a directory inside the development checkout")
@@ -490,14 +546,15 @@ def serve():
                         status = None
                         try:
                             with database() as db:
-                                revision = check(db, session.project, session.actor)
+                                revision = check(db, session.project, session.actor, session.host)
                                 project = project_row(db, session.project)
                                 current_keys = {r["name"]: (r["id"], r["slot"]) for r in
                                                 keys.assigned(db, session.project, "development") if r["terminal"]
                                                 and (not r["expires"] or r["expires"] > time.time())}
-                            adm_regression.require_terminal_unlocked(session.project)
-                            adm_cloud.require_terminal_coordination_disabled(session.project)
-                            if (revision != session.revision or project["revision"] != session.project_revision or
+                            if not session.host:
+                                adm_regression.require_terminal_unlocked(session.project)
+                                adm_cloud.require_terminal_coordination_disabled(session.project)
+                            if (revision != session.revision or not session.host and project["revision"] != session.project_revision or
                                     (session.protected and current_keys != session.key_ids)):
                                 status = "revoked"
                         except ValueError:
@@ -517,9 +574,10 @@ def serve():
 
 def request(action, data, actor=None):
     actor = actor or {"source": "local"}
+    host = data.get("host") is True
     with database() as db:
-        check(db, data["project"], actor)
-    if not enabled():
+        check(db, data["project"], actor, host)
+    if not enabled(host):
         if action == "list":
             return []
         raise ValueError("Interactive terminals require macOS with the ADM sandbox runtime available")
@@ -557,4 +615,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "serve":
         serve()
     else:
-        sys.exit(guard(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:]))
+        sys.exit(guard(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:], host=sys.argv[1] == "guard-host"))

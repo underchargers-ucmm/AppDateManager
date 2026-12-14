@@ -1128,7 +1128,8 @@ def prepare_update(data):
         raise ValueError("A different ADM update is already reserved.")
     try:
         tunnel = installed_tunnel()
-        agent = launch_agent_path().is_file() or launchctl("print", f"gui/{os.getuid()}/{LABEL}").returncode == 0
+        agent = launch_agent_path().is_file() or (sys.platform == "darwin"
+                                                    and launchctl("print", f"gui/{os.getuid()}/{LABEL}").returncode == 0)
         update_progress(target, "stopping_worker", login_agent=agent, tunnel=tunnel)
         with database() as db:
             heartbeat = setting(db, "worker", {})
@@ -1698,6 +1699,24 @@ def call(action, data):
             pass
         with update_lock():
             return prepare_update(data)
+    if action == "self_maintenance_finish":
+        # Second half of a source self-update: the newly installed bundle runs the shared health path.
+        with database() as db:
+            pending = setting(db, "self_update_pending", None)
+        if (not pending or pending.get("source") != "self_maintenance" or pending["target"] != data.get("current")
+                or START_WORKER_VERSION != data.get("current")):
+            raise ValueError("No self-maintenance install is waiting for this bundle")
+        with update_lock():
+            finish_update(START_WORKER_VERSION, pending)
+        return True
+    if action in ("host_access_status", "host_access_set"):
+        import adm_host
+        if data.get("_actor"):
+            raise ValueError("Owner host access is a local desktop setting")
+        if action == "host_access_status":
+            return adm_host.status()
+        return adm_host.configure(data.get("enabled"), data.get("confirmed"), data.get("revision"),
+                                  data.get("default_profile", "full_development"))
     if action == "self_update_status":
         with database() as db:
             return {"pending": setting(db, "self_update_pending", None),

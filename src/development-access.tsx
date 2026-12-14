@@ -51,3 +51,30 @@ export function DevelopmentAccess({project}: {project: Project}) {
     </>}
   </section>;
 }
+
+type HostAccess = {enabled: boolean; revision: number; default_profile: string | null; roots: string[]};
+export function OwnerHostAccess() {
+  const [status, setStatus] = useState<HostAccess>();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void adm<HostAccess>('host_access_status').then(setStatus).catch(reason => setError(String(reason)));
+  }, []);
+  if (!status) return error ? <p className="error" role="alert">{error}</p> : null;
+  const toggle = async () => {
+    const enable = !status.enabled;
+    if (!await confirmAction(enable
+      ? 'Enable Owner Host Access?\n\nAuthorized MCP connections with host grants can run commands as you, manage files in your development locations, register projects and update, restart or roll back ADM. New projects get Full Development Access.'
+      : 'Disable Owner Host Access? Host commands, files, project registration and self-maintenance stop for all connections.')) return;
+    setBusy(true); setError('');
+    try {setStatus(await adm<HostAccess>('host_access_set', {enabled: enable, revision: status.revision, confirmed: true, default_profile: 'full_development'}));}
+    catch (reason) {setError(String(reason));}
+    finally {setBusy(false);}
+  };
+  return <section className="panel">
+    <div className="section-heading"><div><ModuleTitle topic="Owner host access" icon="Shield"/><small>{status.enabled ? 'Enabled' : 'Disabled'}</small></div></div>
+    <p className="muted">One local switch for host commands, host files, project registration and ADM self-maintenance over the authenticated tunnel. Per-project grants still apply. Locations: {status.roots.join(', ')}.</p>
+    {error && <p className="error" role="alert">{error}</p>}
+    <button className={status.enabled ? '' : 'primary'} disabled={busy} onClick={toggle}>{status.enabled ? 'Disable owner host access' : 'Enable owner host access'}</button>
+  </section>;
+}

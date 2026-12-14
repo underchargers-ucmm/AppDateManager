@@ -253,6 +253,8 @@ FULL = STANDARD | ROUTINE | frozenset({
     "interactive_terminal", "install_project_node", "install_android_sdk", "update_project_environment",
     "start_project_terminal", "install_browser_runtime", "run_browser_lab", "capture_ota_baseline",
     "recover_artifact", "read_project_keys", "validate_project_keys", "classify_ota", "run_assigned_device",
+    # Owner host access: effective only after the owner enables it once locally (adm_host.require).
+    "host_files", "host_terminal", "register_project", "maintain_adm",
 })
 CONSEQUENTIAL = frozenset({"publish_ota", "rollback_release", "rollout_release", "distribute_artifact",
                           "reconcile_release", "update_project_release_config", "remove_test_media"})

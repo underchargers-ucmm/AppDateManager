@@ -1,5 +1,16 @@
 # Repository Session State
 
+## v0.5.7 owner host access and self-maintenance — 2026-12-14
+
+- Based on main 54649fc. Source only; this cloud session had no Mac attached (list_computer_folders returned none), so nothing was built, installed or restarted on the Owner's Mac.
+- New worker/adm_host.py: local-only Owner Host Access switch (SQLite, survives updates), host file tools (list/stat/read/write incl. resumable base64 chunks with SHA-256, copy/move/delete-to-Trash/mkdir/hash/zip/tar.gz/extract), one-shot host commands, durable detached background jobs, audit log, health diagnostics, worker/tunnel/app restart, remote project registration with profile and MCP-grant inheritance.
+- adm_shell gains a host mode: persistent, reconnectable owner login-shell PTY without the project sandbox, gated by host_terminal and the owner switch.
+- New worker/adm_self_update.py: detached supervisor for fetch → tests → npm build → tauri build → verify/archive → reserve queue → prepare_update → bundle swap with retained backup → self_maintenance_finish (existing finish_update path) → tunnel restarts → health (worker version, MCP tools, unchanged projects/profiles/grants) → automatic rollback.
+- FULL profile adds host_files, host_terminal, register_project, maintain_adm. Desktop: Settings → MCP permissions → Owner host access. Version 0.5.7 in all five manifests; both new modules are bundle resources. Docs: docs/OWNER_HOST_ACCESS.md.
+- Linux validation: 226 passed, 1 skipped (macOS sandbox), 67 subtests; TypeScript + Vite build passed; resource manifest complete; git diff --check clean. New tests cover files (9 MiB binary chunked round trip, boundaries), commands, jobs, host PTY reconnect, registration inheritance, MCP stdio transport, and a real fixture-bundle self-update (worker restarted on new version, permissions preserved), forced health-failure rollback and test-failure no-op.
+- NOT validated: cargo check / native tauri build, real /Applications swap, codesign, launchd/Homebrew tunnel restarts, MCP reconnection through the live tunnel, Android/iOS device QA. These require the Mac.
+- Exact next action on the Mac (one time): build and install 0.5.7 with the existing release procedure (docs/RELEASE_0_5_6.md steps with 0.5.7), enable Owner host access in Settings, restart the tunnel. After that, AI agents run start_adm_self_update for future updates and the acceptance list in docs/OWNER_HOST_ACCESS.md through MCP.
+
 ## v0.5.6 independent sources — 2026-12-12
 
 - Starting from main at 2e6ed867632e3831f2494b967fe0505adc4b996c. Live MCP reported installed/bundled 0.5.5, protocol 6, and the original four project enrollments.

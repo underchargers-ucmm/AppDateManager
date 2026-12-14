@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.7
+
+- Owner Host Access: one local switch lets authorized MCP connections manage host files (binary, large, resumable, archives), run shell commands and durable background jobs, and use a persistent host PTY.
+- ADM self-maintenance: health diagnostics, worker/tunnel/app restarts, and a supervised fetch → test → build → verify → install → health → automatic rollback from source.
+- Remote project registration; new projects inherit the owner's default profile and the caller's MCP grants.
+- Full Development Access adds host_files, host_terminal, register_project and maintain_adm (effective only while Owner Host Access is on).
+
+[Owner Host Access](docs/OWNER_HOST_ACCESS.md)
+
 ## 0.5.6
 
 - Enroll and build from Remote Git, Local Git, Git Bundle, Local Folder, and ZIP Archive sources.

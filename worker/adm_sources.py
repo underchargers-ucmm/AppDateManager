@@ -382,6 +382,8 @@ def enroll(data):
                 git(store.ROOT, "check-ref-format", "refs/heads/" + project["branch"], error="Select a valid Git branch.")
             project = store.save_project(db, draft, enrolling=True)
             store.put_setting(db, "environment_profile:" + project["id"], environment)
+            import adm_host
+            adm_host.inherit(db, project["id"])
             return store.project_row(db, project["id"])
     path = location(project["repo"], kind(project))
     project["repo"] = str(path)
@@ -402,6 +404,8 @@ def enroll(data):
                 raise ValueError("Finish the ADM update before enrolling a project.")
             project = store.save_project(db, project, enrolling=True)
             store.put_setting(db, "environment_profile:" + project["id"], environment)
+            import adm_host
+            adm_host.inherit(db, project["id"])
             receipt(db, project, candidate, None)
             return store.project_row(db, project["id"])
     except BaseException:

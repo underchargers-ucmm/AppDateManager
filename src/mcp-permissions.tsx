@@ -3,6 +3,7 @@ import {ModuleTitle} from './module-guide';
 import {useCallback, useEffect, useState} from 'react';
 import {adm, stamp, type Project} from './adm';
 import {HostFileManager} from './host-file-manager';
+import {OwnerHostAccess} from './development-access';
 
 type Policy = Record<string, string[]>;
 type Access = {
@@ -139,6 +140,7 @@ export function McpPermissions({projects}: {projects: Project[]}) {
         </button>
       </div>
     </>}
+    <OwnerHostAccess/>
     <HostFileManager projects={projects}/>
   </section>;
 }

@@ -27,6 +27,7 @@ export const guides = {
   'OTA compatibility': ['Compare a commit with the verified installed APK.', 'Use a fetched commit and an installed baseline. The result tells you whether it matches or needs another native build.'],
   'Installed baseline': ['Record the APK currently installed on a test device.', 'Enter the connected device’s ADB serial, capture the baseline, then classify the target commit.'],
   'Release history': ['Review releases and their provider receipts.', 'Reconcile uncertain results, advance a published rollout, or choose a verified group for rollback.'],
+  'Owner host access': ['Let authorized AI connections work on this Mac.', 'Enable once. Per-project grants still apply; disable here at any time.'],
   'Project access': ['Choose what MCP can do for this project.', 'Review the listed operations before saving an access profile. Release actions still have their own approval step.'],
   'Project inputs': ['Check required values and environment assignments.', 'Choose an environment and validate it here. Use Key Manager to update credential values or assignments.'],
   'Managed Node': ['Select the Node version this project uses.', 'Choose an available version, then review the confirmation before ADM installs or selects it.'],

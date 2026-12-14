@@ -19,6 +19,7 @@ import adm_permissions as permissions
 import adm_workflow as workflow
 import adm_cleanup as cleanup
 import adm_file_manager as host_files
+import adm_host as host
 
 mcp = FastMCP("AppDateManager")
 WRITES = permissions.OPERATIONS
@@ -280,7 +281,10 @@ def get_adm_capabilities() -> dict:
                              "artifact_inspection", "artifact_export", "persistent_queue", "permission_profiles",
                              "project_toolchain", "android_sdk_packages", "project_environment", "development_files",
                              "project_cleanup", "host_file_manager",
-                             "terminal_recipes", "interactive_pty", "key_manager", "artifact_recovery", "physical_devices", "ota_classification", "local_release_approval", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames", "continuous_device_video", "retained_oauth_sessions"]}
+                             "terminal_recipes", "interactive_pty", "key_manager", "artifact_recovery", "physical_devices", "ota_classification", "local_release_approval", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames", "continuous_device_video", "retained_oauth_sessions",
+                             "owner_host_access", "host_files", "host_terminal", "host_jobs", "self_maintenance",
+                             "service_control", "project_registration"],
+            "owner_host_access": host.status()}
 
 
 @mcp.tool()
@@ -1163,6 +1167,161 @@ def get_project_release_approval(project: str, approval: str) -> list[dict]:
     """Read an approval decision and its queued job ID."""
     scoped(project)
     return call("development_approvals", {"project": project, "id": approval})
+
+
+# ---- Owner host access: general host files, commands, services and ADM self-maintenance ----
+
+def host_grant(tool, project):
+    """Like grant(), but usable while ADM updates itself so status and recovery stay reachable."""
+    host.require()
+    if tool not in access().get(project, ()):
+        raise ValueError(f"Grant {tool} to this project in local ADM permissions")
+    permissions.seen(PROFILE, START_VERSION)
+
+
+@mcp.tool()
+def host_list(project: str, path: str = "~", pattern: str | None = None, recursive: bool = False,
+              after: str = "", limit: int = 200) -> dict:
+    """List a host directory (absolute or ~ path), optionally recursive with a glob pattern. Paginate with next."""
+    host_grant("host_files", project)
+    return host.listing(path, pattern, recursive, after, limit)
+
+
+@mcp.tool()
+def host_stat(project: str, path: str, sha256: bool = False) -> dict:
+    """Inspect host file metadata; optionally hash it."""
+    host_grant("host_files", project)
+    return host.stat(path, sha256)
+
+
+@mcp.tool()
+def host_read(project: str, path: str, offset: int = 0, length: int = 1048576,
+              encoding: Literal["auto", "text", "base64"] = "auto") -> dict:
+    """Read a host file range (up to 4 MiB) as text or base64. Continue at next_offset; sha256 is returned at EOF."""
+    host_grant("host_files", project)
+    return host.read(path, offset, length, encoding)
+
+
+@mcp.tool()
+def host_write(project: str, path: str, data: str, encoding: Literal["text", "base64"] = "text",
+               mode: Literal["create", "overwrite", "append", "offset"] = "create", offset: int | None = None,
+               expected_sha256: str | None = None, final_sha256: str | None = None) -> dict:
+    """Write a host file atomically, or upload large/binary files in resumable chunks with mode=offset and final_sha256."""
+    host_grant("host_files", project)
+    return host.write(project, path, data, encoding, mode, offset, expected_sha256, final_sha256)
+
+
+@mcp.tool()
+def host_file_operation(project: str, operation: Literal["mkdir", "hash", "copy", "move", "delete", "archive", "extract"],
+                        path: str, destination: str | None = None, overwrite: bool = False, permanent: bool = False,
+                        archive_format: Literal["zip", "tar.gz"] = "zip") -> dict:
+    """Copy, move, delete (to Trash unless permanent), mkdir, hash, archive or extract host paths."""
+    host_grant("host_files", project)
+    return host.operate(project, operation, path, destination, overwrite, permanent, archive_format)
+
+
+@mcp.tool()
+def host_run(project: str, command: str, cwd: str | None = None, timeout_seconds: int = 120,
+             shell: Literal["zsh", "bash", "sh"] = "zsh", env: dict[str, str] | None = None, stdin: str | None = None) -> dict:
+    """Run a shell command (pipes, scripts, any CLI) as the owner in a login shell and return exit code and output."""
+    host_grant("host_terminal", project)
+    return host.run(project, command, cwd, timeout_seconds, shell, env, stdin)
+
+
+@mcp.tool()
+def host_job_start(project: str, command: str, cwd: str | None = None, name: str = "",
+                   shell: Literal["zsh", "bash", "sh"] = "zsh", env: dict[str, str] | None = None,
+                   timeout_seconds: int = 86400) -> dict:
+    """Start a durable background host command that survives MCP and tunnel restarts."""
+    host_grant("host_terminal", project)
+    return host.start_job(project, command, cwd, name, shell, env, timeout_seconds)
+
+
+@mcp.tool()
+def host_job_read(project: str, job: str, offset: int = 0, limit: int = 262144) -> dict:
+    """Read a background host job's state, exit code and output from a byte offset."""
+    host_grant("host_terminal", project)
+    return host.job(job, offset, limit)
+
+
+@mcp.tool()
+def host_job_list(project: str, limit: int = 30) -> list[dict]:
+    """List recent background host jobs."""
+    host_grant("host_terminal", project)
+    return host.jobs(limit)
+
+
+@mcp.tool()
+def host_job_cancel(project: str, job: str) -> dict:
+    """Cancel a running background host job and its process group."""
+    host_grant("host_terminal", project)
+    return host.cancel_job(project, job)
+
+
+@mcp.tool()
+def host_shell(project: str, operation: Literal["open", "list", "read", "command", "input", "cwd", "rename", "resize", "interrupt", "close"],
+               session: str | None = None, text: str | None = None, cwd: str | None = None, name: str | None = None,
+               after: int = 0, rows: int = 24, columns: int = 120, seconds: int = 14400,
+               shell: Literal["zsh", "bash"] = "zsh") -> dict | list[dict]:
+    """Persistent interactive owner PTY on the host. Open, then command/input; reconnect with list and read by cursor."""
+    host_grant("host_terminal", project)
+    import adm_shell
+    data = {"project": project, "host": True, "id": session, "text": text, "cwd": cwd, "rows": rows,
+            "columns": columns, "after": after}
+    if operation == "open":
+        data.update(name=name or "Host shell", seconds=seconds, shell=shell, output_kib=512)
+    elif operation == "rename":
+        data["name"] = name
+    if operation == "command":
+        host.audit(project, "shell_command", session=session, command=host.redact(text or ""))
+    return adm_shell.request(operation, data, caller())
+
+
+@mcp.tool()
+def get_host_audit(project: str, limit: int = 100) -> list[dict]:
+    """Read the durable owner-host operation history."""
+    host_grant("host_files", project)
+    return host.history(limit)
+
+
+@mcp.tool()
+def get_adm_health(project: str) -> dict:
+    """Self-diagnostics: running/installed versions, worker, login agent, tunnels, queue and self-maintenance state."""
+    host_grant("maintain_adm", project)
+    return {**host.health(), "mcp_bundle_version": START_VERSION}
+
+
+@mcp.tool()
+def restart_adm_service(project: str, service: Literal["worker", "tunnel", "app"]) -> dict:
+    """Restart the ADM worker, the MCP tunnel (reconnect after ~10 s) or the desktop app."""
+    host_grant("maintain_adm", project)
+    return host.restart_service(project, service)
+
+
+@mcp.tool()
+def start_adm_self_update(project: str, mode: Literal["update", "repair", "rollback"] = "update", ref: str = "main",
+                          skip_tests: bool = False, simulate_failure: Literal["tests", "health"] | None = None) -> dict:
+    """Fetch, test, build, verify and install ADM from source with automatic rollback; repair rebuilds the same version,
+    rollback restores the previous bundle. simulate_failure exercises the rollback path."""
+    host_grant("maintain_adm", project)
+    import adm_self_update
+    return adm_self_update.start(project, mode, ref, skip_tests, simulate_failure)
+
+
+@mcp.tool()
+def get_adm_self_update(project: str, log_offset: int = 0) -> dict:
+    """Read the self-maintenance phase, result, error and build log."""
+    host_grant("maintain_adm", project)
+    import adm_self_update
+    return {**adm_self_update.state(), "log": adm_self_update.log_tail(log_offset)}
+
+
+@mcp.tool()
+def register_project(project: str, definition: dict) -> dict:
+    """Register a new ADM project (remote Git, local Git, folder, bundle or ZIP). It inherits the owner's default
+    access profile and this project's MCP grants. definition matches the Projects enrollment form."""
+    host_grant("register_project", project)
+    return host.register_project(project, caller(), definition)
 
 
 def main():
