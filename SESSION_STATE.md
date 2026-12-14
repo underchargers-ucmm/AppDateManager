@@ -27,7 +27,14 @@
   - Browser tests: validate-project-enrollment.py passes. `capture-settings-ui.py --checks` passes; it covers no horizontal scroll on every sidebar page, editor footer visibility with the last section above it, and grant columns at 1024×768, 1280×800, 1440×900, 1920×1080, 2560×1440 and 3440×1440. It also covers sidebar collapse persisted across a reload, and unsaved changes (no prompt when unchanged; Continue keeps the draft; Discard; a failed save keeps data; Save then navigate). The draft also survives resizing.
   - Bootstrap: shellcheck clean, plus a Linux dry run with only macOS commands stubbed (real clone, on-main check, fsck, cancel path, bad-SHA path).
 - NOT validated on a Mac: Tauri build/codesign, window-state restore, native fullscreen, multiple displays, the real install, launchd, tunnels, Terminal.app, macOS prompts, devices.
-- Next action on the Mac: run the bootstrap command recorded below, then docs/NATIVE_ACCEPTANCE_0_5_8.md, recording real evidence here.
+- Validated code commit: 867ee13f5a8c2c958ee4cb864d6a4fd4e1bfdd68 (later commits on main only touch documentation unless recorded here).
+- Next action on the Mac (Terminal, once):
+
+```bash
+SHA=867ee13f5a8c2c958ee4cb864d6a4fd4e1bfdd68; curl -fsSL "https://raw.githubusercontent.com/underchargers-ucmm/AppDateManager/$SHA/scripts/bootstrap-0.5.8.sh" -o /tmp/adm-bootstrap.sh && bash /tmp/adm-bootstrap.sh "$SHA"
+```
+
+  Then enable Owner Host Access locally, approve the Automation prompt, and have ChatGPT run docs/NATIVE_ACCEPTANCE_0_5_8.md, recording real evidence here.
 
 ## v0.5.8 operational autonomy, native Terminal, UI refinement — 2026-12-14
 
