@@ -1,5 +1,14 @@
 # Repository Session State
 
+## 0.5.9 Mac acceptance · 2026-12-14
+
+- Pushed 5733ad586b2eb0ceaf7832e0df9cc8776de0f073 fast-forward to main. Final Linux run on this commit: 251 passed, 1 skipped, 72 subtests. TypeScript and Vite passed.
+- The first pinned self-update stopped during discovery because the Mac bridge interpreter lacked pytest. Installed pytest 9.2.0 in that environment via ADM and repeated the same pinned update with testing enabled. Mac unittest ran 210 tests, 8 skipped, OK. Supervisor completed native build, backup, swap, service restart and health checks. It reported five projects and 136 MCP tools. Installed app, worker (PID 66498) and ChatGPT MCP all reported 0.5.9, protocol 6. Remote verified, audit intact. Independently launched Claude was not observed.
+- TRIF Full Development revision 1 persisted. Refresh 3685 imported 7790465c403f076e93a81bf306804ccc7c172a12 with execution allowed without manual approval. Environment validation and signing passed. Batch 3688 used qa-apk. Preflight passed. Client boot and display readback 3687 reported portrait 1206 × 2622, 480 dpi.
+- TSKR Android and Admin preflight jobs 3692 and 3693 passed on 0405a23 and 6734e82. Above All still had no recorded revision. ADM reported 5733ad5.
+- Native findings for 0.5.10: build 3689 compiled the TRIF QA APK, but Build Tools 37 prints “V2 Signer: certificate” instead of “Signer #1 certificate”. Verbose apksigner verified one signer. The parser now requires that count for scheme labels, rejects duplicate digests, and still checks both pins. Recover this build through ADM.
+- Tasker 3691 applied 1080 × 2400. Rotation settings read angle 1, yet Android stayed portrait. Job 3694 restored the original 1080 × 1920, 420 dpi, automatic rotation. Use WindowManager rotation and save/restore the app orientation policy on supported AVDs. Focused Linux validation passed 75 tests and 12 subtests. Recheck landscape, restart and restore on the Mac after update.
+
 ## 0.5.9 development access and emulator controls · 2026-12-14
 
 - Started from main 0f21193. On the Mac, 0.5.8 reported worker and bridge 0.5.8, protocol 6, Full Development for TRIF. Refresh 3669 succeeded at 7790465c403f076e93a81bf306804ccc7c172a12. Environment validation and signing passed. Preflight reproduced the exact-revision approval error.

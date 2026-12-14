@@ -34,7 +34,11 @@ def test_layout_recovery():
     settings={"user_rotation":"0","accelerometer_rotation":"1"}
     enabled=set()
     def shell(cmd):
-        if cmd[0]=="settings":
+        if cmd[:2] == ["wm", "user-rotation"]:
+            settings["accelerometer_rotation"] = "1" if cmd[2] == "free" else "0"
+            if cmd[2] == "lock":
+                settings["user_rotation"] = cmd[3]
+        elif cmd[0]=="settings":
             if cmd[1]=="get":
                 return settings[cmd[-1]]
             settings[cmd[-2]]=cmd[-1]

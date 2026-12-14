@@ -90,11 +90,16 @@ def java_certificates(body):
 
 def apk_certificates(body):
     values = {}
+    # Build Tools 37 labels the signing scheme instead of numbering each signer.
+    counts = re.findall(r"(?im)^Number of signers: (\d+)\s*$", body)
+    pattern = r"(?im)^(Signer #\d+|V\d+(?:\.\d+)? Signer:) certificate SHA-(1|256) digest:[ \t]*([\da-f:]+)[ \t]*$"
     signers = set()
-    for signer, key, fingerprint in re.findall(r"(?im)^Signer #(\d+) certificate SHA-(1|256) digest:\s*([\da-f:]+)\s*$", body):
+    for signer, key, fingerprint in re.findall(pattern, body):
+        if "sha" + key in values or (signer.endswith(":") and counts != ["1"]):
+            raise ValueError("Expected exactly one APK signer")
         signers.add(signer)
         values["sha" + key] = fingerprint.replace(":", "").lower()
-    if len(signers) != 1:
+    if len(signers) != 1 or counts and counts != ["1"]:
         raise ValueError("Expected exactly one APK signer")
     return values
 
@@ -259,7 +264,7 @@ def read_manifest(runner, cwd, path, command):
 
 def inspect(runner, cwd, path, config):
     if path.suffix == ".apk":
-        signer = [tool(runner.env, "apksigner"), "verify", "--print-certs", str(path)]
+        signer = [tool(runner.env, "apksigner"), "verify", "--verbose", "--print-certs", str(path)]
         values = apk_certificates(runner.text(cwd, signer, "Verify APK signature", quiet=True))
         try:
             manifest_tool = tool(runner.env, "apkanalyzer")

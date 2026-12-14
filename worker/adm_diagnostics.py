@@ -250,6 +250,12 @@ def layout(shell):
     return dict(auto=auto,angle=angle,cutout=enabled[0] if enabled else "none",available=available)
 
 
+def orientation_policy(shell):
+    raw = shell(["wm", "get-ignore-orientation-request"])
+    match = re.search(r"\b(true|false)\b", raw)
+    return match[1] if match else None
+
+
 def apply_layout(shell, target):
     old = layout(shell)
     if target["cutout"] != old["cutout"]:
@@ -258,12 +264,16 @@ def apply_layout(shell, target):
         for command, name in (("disable",old["cutout"]),("enable",target["cutout"])):
             if name != "none":
                 shell(["cmd","overlay",command,"--user","0",PREFIX+name])
-    for key, field in (("accelerometer_rotation","auto"),("user_rotation","angle")):
-        shell(["settings","put","system",key,target[field]])
+    if "ignore_request" in target:
+        shell(["wm", "set-ignore-orientation-request", target["ignore_request"]])
+    shell(["wm", "user-rotation", "lock", target["angle"]])
+    if target["auto"] == "1":
+        shell(["wm", "user-rotation", "free"])
     for _ in range(10):
         actual = layout(shell)
         if all(actual[k] == target[k] for k in ("angle", "auto", "cutout")):
-            return actual
+            if "ignore_request" not in target or orientation_policy(shell) == target["ignore_request"]:
+                return actual
         time.sleep(0.2)
     raise ValueError("Layout mismatch. Restore display on original AVD")
 

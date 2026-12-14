@@ -103,6 +103,7 @@ def test_rotate_tracks_baseline_and_actual_size(tmp_path, monkeypatch):
     run.wait = lambda seconds: None
     settings = {"accelerometer_rotation": "1", "user_rotation": "0", "font_scale": "1"}
     original = settings.copy()
+    policy = ["false"]
 
     def text(args, *_, **kwargs):
         cmd = args[2:]
@@ -111,10 +112,20 @@ def test_rotate_tracks_baseline_and_actual_size(tmp_path, monkeypatch):
         if cmd[:2] == ["settings", "put"]:
             settings[cmd[-2]] = cmd[-1]
             return ""
+        if cmd[:2] == ["wm", "get-ignore-orientation-request"]:
+            return "ignoreOrientationRequest " + policy[0] + " for displayId=0"
+        if cmd[:2] == ["wm", "set-ignore-orientation-request"]:
+            policy[0] = cmd[2]
+            return ""
+        if cmd[:2] == ["wm", "user-rotation"]:
+            settings["accelerometer_rotation"] = "1" if cmd[2] == "free" else "0"
+            if cmd[2] == "lock":
+                settings["user_rotation"] = cmd[3]
+            return ""
         if cmd[0] == "wm":
             return "Physical size: 1080x2400" if cmd[1] == "size" else "Physical density: 420"
         if cmd[0] == "dumpsys":
-            return "private title cur=" + ("2400x1080" if settings["user_rotation"] == "1" else "1080x2400")
+            return "private title cur=" + ("2400x1080" if policy[0] == "true" and settings["user_rotation"] == "1" else "1080x2400")
         assert cmd[:3] == ["cmd", "overlay", "list"]
         return ""
 
@@ -123,7 +134,7 @@ def test_rotate_tracks_baseline_and_actual_size(tmp_path, monkeypatch):
     assert result["viewport"] == dict(width=2400, height=1080, orientation="landscape")
     assert "private" not in json.dumps(result)
     run.step(dict(action="display_reset", role="client"), 2)
-    assert settings == original
+    assert settings == original and policy == ["false"]
     assert diag.viewport("no geometry") is None
 
 

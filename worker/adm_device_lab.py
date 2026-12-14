@@ -963,9 +963,17 @@ class LabRun:
                     return current
                 saved = {"row":row,"state":current}
                 put_setting(db,key,saved)
-            if action=="display_layout" and "layout" not in saved:
+        if action == "display_layout" and "ignore_request" not in saved.get("layout", {}):
+            if "layout" not in saved:
                 saved["layout"] = diag.layout(shell)
-                put_setting(db,key,saved)
+            try:
+                policy = diag.orientation_policy(shell)
+            except Failed:
+                policy = None  # Older images only support user-rotation.
+            if policy is not None:
+                saved["layout"]["ignore_request"] = policy
+            with database() as db:
+                put_setting(db, key, saved)
         if action=="display_layout":
             desired = diag.layout(shell)
             desired["auto"] = "1" if step["orientation"]=="auto" else "0"
@@ -973,6 +981,8 @@ class LabRun:
                 width, height = map(int, current["effective_size"].split("x"))
                 angle = int(diag.ROTATION[step["orientation"]])
                 desired["angle"] = str(angle ^ int(width > height))
+            if "ignore_request" in saved["layout"]:
+                desired["ignore_request"] = saved["layout"]["ignore_request"] if desired["auto"] == "1" else "true"
             if step["cutout"]!="keep":
                 desired["cutout"] = step["cutout"]
             self.report["simulated"] = True

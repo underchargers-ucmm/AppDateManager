@@ -268,6 +268,12 @@ class ReleaseValidationTests(unittest.TestCase):
         cert = {"sha1": sha1, "sha256": sha256}
         output = f"Signer #1 certificate SHA-1 digest: {sha1}\nSigner #1 certificate SHA-256 digest: {sha256}\n"
         adm_android.check_certs(adm_android.apk_certificates(output), cert)
+        modern = output.replace("Signer #1", "V2 Signer:")
+        verbose = "Number of signers: 1\n" + modern + modern.replace("certificate", "public key")
+        adm_android.check_certs(adm_android.apk_certificates(verbose), cert)
+        for invalid in (modern, verbose + modern, verbose.replace("signers: 1", "signers: 2")):
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                adm_android.apk_certificates(invalid)
         with self.assertRaisesRegex(ValueError, "differs"):
             adm_android.check_certs(adm_android.apk_certificates(output), {**cert, "sha1": "c" * 40})
         with self.assertRaisesRegex(ValueError, "exactly one"):
