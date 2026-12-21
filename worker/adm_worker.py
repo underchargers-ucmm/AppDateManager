@@ -1603,10 +1603,17 @@ def call(action, data):
                 raise ValueError("Review AI workspace permissions locally.")
             return bridge.configure(project, data["enabled"], data["browser_enabled"],
                                     data["daily_limit"], data.get("rules", ""), data["revision"], data.get("confirmed"),
-                                    data.get("browser_profile", ""))
+                                    data.get("browser_profile", ""), data.get("review_mode", "chat"),
+                                    data.get("chat_url", ""), data.get("chat_send_enabled", False))
         if action == "ai_bridge_submit":
             return bridge.submit(project, data["request_id"], data["kind"], data["question"],
                                  data.get("evidence", ""), data["requires_owner"], data.get("sha"), data.get("_actor"))
+        if action == "ai_bridge_chat_send":
+            return bridge.send_chat_prompt(project, data["request_id"], data["request_sha256"],
+                                           data["policy_revision"], data.get("_actor"))
+        if action == "ai_bridge_chat_decision":
+            return bridge.submit_chat_decision(project, data["request_id"], data["request_sha256"],
+                                               data["policy_revision"], data["response"], data.get("_actor"))
         if action == "ai_bridge_owner_note":
             if data.get("_actor"):
                 raise ValueError("The owner instruction must be recorded locally.")

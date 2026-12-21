@@ -286,7 +286,7 @@ def get_adm_capabilities() -> dict:
                              "terminal_recipes", "interactive_pty", "key_manager", "artifact_recovery", "physical_devices", "ota_classification", "local_release_approval", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames", "continuous_device_video", "retained_oauth_sessions",
                              "owner_host_access", "host_files", "host_terminal", "host_jobs", "self_maintenance",
                              "service_control", "project_registration", "native_terminal", "crash_safe_self_update",
-                             "mcp_health_probe", "ai_decision_bridge", "ai_browser_profiles"],
+                             "mcp_health_probe", "ai_decision_bridge", "ai_browser_profiles", "ai_chat_decisions"],
             "owner_host_access": host.status()}
 
 
@@ -491,7 +491,7 @@ def get_ai_supervisor(project: str, request_id: str | None = None) -> dict:
 def ask_ai_supervisor(project: str, request_id: str, kind: str, question: str, requires_owner: bool,
                       evidence: str = "", sha: str | None = None) -> dict:
     """Submit one sanitized advisory QA question; returns immediately. Owner-only questions are deferred.
-    Use a UUID for idempotency. Poll get_ai_supervisor only while running; continue independent QA.
+    Use a UUID for idempotency. When awaiting_chat, use the prepared prompt and send_ai_chat_prompt. Read get_ai_supervisor after independent QA, not continuously.
     Kinds: qa_plan, qa_triage, qa_code_fix, qa_build, qa_fixture. Never submit secrets or personal records.
     A recommendation is not permission to bypass local or provider approval."""
     grant("ask_ai_supervisor", project)
@@ -505,6 +505,29 @@ def open_ai_browser(project: str, target: Literal["chatgpt"] = "chatgpt") -> dic
     """Open ChatGPT in the owner-selected Chrome profile. Launch only; no cookie access, scraping or credential entry."""
     grant("open_ai_browser", project)
     return call("ai_bridge_browser", {"project": project, "target": target})
+
+
+@mcp.tool()
+def send_ai_chat_prompt(project: str, request_id: str, request_sha256: str, policy_revision: int) -> dict:
+    """Send the already prepared QA prompt only in the locally approved existing ChatGPT conversation.
+    Separate grant and local consent required. Never sends arbitrary script or text. If uncertain, do not retry;
+    continue independent QA. No browser reply scraping or approval automation."""
+    grant("send_ai_chat_prompt", project)
+    return call("ai_bridge_chat_send", {"project": project, "request_id": request_id,
+                "request_sha256": request_sha256, "policy_revision": policy_revision, "_actor": caller()})
+
+
+@mcp.tool()
+def submit_ai_decision(project: str, request_id: str, request_sha256: str, policy_revision: int,
+                       recommendation: Literal["proceed_within_scope", "revise", "defer_owner"],
+                       reason: str, next_safe_steps: list[str]) -> dict:
+    """Return an advisory answer to ADM from the ChatGPT conversation; not owner or platform approval.
+    Use the exact identity in the question. Reject mismatched, stale, owner-only or resolved requests.
+    Same response can be retried. A tunnel grant is not proof of model or person identity."""
+    grant("submit_ai_decision", project)
+    return call("ai_bridge_chat_decision", {"project": project, "request_id": request_id,
+                "request_sha256": request_sha256, "policy_revision": policy_revision, "_actor": caller(),
+                "response": {"recommendation": recommendation, "reason": reason, "next_safe_steps": next_safe_steps}})
 
 
 @mcp.tool()

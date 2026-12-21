@@ -23,7 +23,7 @@ APPROVAL = frozenset({
     "run_standalone_qa", "publish_ota", "rollback_release", "update_project_release_config", "rollout_release", "distribute_artifact",
     "reconcile_release", "capture_ota_baseline", "remove_test_media", "install_project_node", "install_android_sdk",
     "update_project_environment", "read_project_files", "write_project_file", "start_project_terminal", "write_regression_guard", "queue_cloud_metadata", "sync_cloud_metadata", "coordinate_cloud_lease", "install_browser_runtime", "run_browser_lab", "view_device_live_frames", "verify_retained_oauth_session", "manage_device_video",
-    "read_ai_supervisor", "ask_ai_supervisor", "open_ai_browser",
+    "read_ai_supervisor", "ask_ai_supervisor", "open_ai_browser", "send_ai_chat_prompt", "submit_ai_decision",
 })
 OPERATIONS = ROUTINE | APPROVAL
 PREFIXES = {"homebrew-arm": pathlib.Path("/opt/homebrew"), "homebrew-intel": pathlib.Path("/usr/local")}

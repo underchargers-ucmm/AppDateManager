@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.14
+
+- Direct existing-ChatGPT-conversation decision bridge, local exact-chat assignment and opt-in scoped prompt sending, independently granted MCP response tool, durable advisory receipts and owner-only deferral. No CLI inference in chat mode. Native installation and live browser acceptance require separate owner review.
+
 ## 0.5.8
 
 - Crash-safe self-update: fsynced install journal, atomic APFS bundle swap, retained verified backup, a standalone recovery watchdog LaunchAgent, database restore when a new version changed the schema, start/run locks with stale-lock handling, fault-injection tests.

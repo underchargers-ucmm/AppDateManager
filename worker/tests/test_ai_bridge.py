@@ -26,7 +26,7 @@ class BridgeTests(unittest.TestCase):
         self.model = lambda *args: bridge.outcome("proceed_within_scope", "Run local smoke checks.", ["Record the result."])
 
     def enable(self, project, limit=12):
-        return bridge.configure(project, True, True, limit, "", bridge._config(project)["revision"], True)
+        return bridge.configure(project, True, True, limit, "", bridge._config(project)["revision"], True, review_mode="codex")
 
     def ask(self, project, question="Test local screen layout?", kind="qa_plan", owner=False, ident=None):
         return bridge.submit(project, ident or str(uuid.uuid4()), kind, question, "Synthetic QA only.",
@@ -193,8 +193,166 @@ class BridgeTests(unittest.TestCase):
         self.enable(self.a)
         item=self.ask(self.a)
         bridge.review(self.a,item["request_id"],self.model)
-        bridge.configure(self.a,True,True,12,"New owner scope",1,True)
+        bridge.configure(self.a,True,True,12,"New owner scope",1,True,review_mode="codex")
         self.assertFalse(bridge.status(self.a,item["request_id"])["policy_current"])
         with self.assertRaises(ValueError):
             self.ask(self.a,ident=item["request_id"])
         self.assertEqual(self.ask(self.a)["state"],"running")
+
+
+    def enable_chat(self, project, url=None, send=False, limit=12):
+        url = url or "https://chatgpt.com/c/" + str(uuid.uuid4())
+        with patch.object(bridge, "existing_chrome_profile", return_value="Profile 3"):
+            return bridge.configure(project, True, True, limit, "ADM QA only", bridge._config(project)["revision"], True,
+                                    "Profile 3", "chat", url, send)
+
+    def actor(self, project, *operations):
+        return {"source":"mcp","profile":None,"legacy":[project],"allowed":list(operations)}
+
+    def reply(self, scope, item, actor=None, response=None, **changes):
+        project=scope
+        args = dict(project=project, ident=item["request_id"], digest=item["request_sha256"],
+                    policy_revision=item["policy_revision"], response=response or self.model(),
+                    actor=self.actor(project,"submit_ai_decision") if actor is None else actor)
+        return bridge.submit_chat_decision(**{**args,**changes})
+
+    def test_chat_default_no_cli_and_separate_contexts(self):
+        bridge.configure(self.a, True, True, 12, "", 0, True)
+        self.assertEqual(self.ask(self.a)["state"], "deferred")
+        self.enable_chat(self.a)
+        self.enable_chat(self.b)
+        with patch.object(bridge.subprocess,"Popen",side_effect=AssertionError("must not launch CLI")):
+            ident=str(uuid.uuid4())
+            a=bridge.submit(self.a,ident,"qa_plan","Local layout test","",False)
+            b=bridge.submit(self.b,ident,"qa_plan","Local layout test","",False)
+        self.assertEqual(a["state"],"awaiting_chat")
+        self.assertEqual(b["state"],"awaiting_chat")
+        self.assertNotEqual(a["chat_url"],b["chat_url"])
+        for item in [a,b]:
+            self.assertIn("ANSWER THROUGH ADM",item["chat_prompt"])
+            self.assertIn("existing project conversation",item["chat_prompt"])
+            self.assertIn(item["project"],item["chat_prompt"])
+            self.assertIn(item["request_sha256"],item["chat_prompt"])
+            self.assertIn("submit_ai_decision",item["chat_prompt"])
+        self.assertEqual(self.reply(self.a,a)["state"],"answered")
+        self.assertEqual(bridge.status(self.b,ident)["state"],"awaiting_chat")
+        self.assertEqual(self.reply(self.b,b)["state"],"answered")
+        self.assertNotIn("chat_prompt",bridge.status(self.a,ident))
+
+    def test_chat_identity_permissions_and_idempotence(self):
+        self.enable_chat(self.a)
+        self.enable_chat(self.b)
+        item=self.ask(self.a)
+        for args in ({"digest":"wrong"},{"policy_revision":99},{"actor":{}},
+                     {"actor":self.actor(self.b,"submit_ai_decision")},
+                     {"actor":self.actor(self.a,"ask_ai_supervisor")},
+                     {"project":self.b}):
+            with self.assertRaises(ValueError):
+                self.reply(self.a,item,**args)
+        self.assertEqual(self.reply(self.a,item)["state"],"answered")
+        self.assertEqual(self.reply(self.a,item)["state"],"answered")
+        with self.assertRaises(ValueError):
+            self.reply(self.a,item,response=bridge.defer("Hold"))
+        self.assertEqual(self.ask(self.a,ident=item["request_id"])["state"],"answered")
+        self.assertNotIn("submit_ai_decision",permissions.profile_operations("full_development"))
+        self.assertNotIn("send_ai_chat_prompt",permissions.profile_operations("full_development"))
+
+    def test_chat_owner_and_timeout_never_resolved_by_agent(self):
+        self.enable_chat(self.a)
+        owner=self.ask(self.a,"Apply hosted migration?")
+        self.assertEqual(owner["state"],"deferred")
+        self.assertNotIn("chat_prompt",owner)
+        with self.assertRaises(ValueError):
+            self.reply(self.a,owner)
+        item=self.ask(self.a)
+        with bridge.ledger() as db:
+            db.execute("UPDATE requests SET created=? WHERE id=?",(time.time()-1000,item["request_id"]))
+        self.assertEqual(bridge.status(self.a,item["request_id"])["state"],"deferred")
+        with self.assertRaises(ValueError):
+            self.reply(self.a,item)
+        item=self.ask(self.a,"Another local QA")
+        self.enable_chat(self.a)
+        self.assertFalse(bridge.status(self.a,item["request_id"])["policy_current"])
+        with self.assertRaises(ValueError):
+            self.reply(self.a,item)
+
+    def test_chat_url_rejects_wrong_origins_duplicate_project_and_missing_consent(self):
+        base=self.enable_chat(self.a)
+        for url in ("http://chatgpt.com/c/"+str(uuid.uuid4()),"https://chatgpt.com/",
+                    "https://chatgpt.com.evil.test/c/"+str(uuid.uuid4()),base["chat_url"]+"?x=1",
+                    base["chat_url"]+"#a",base["chat_url"],"https://chatgpt.com/g/project/c/"+base["chat_url"].split("/")[-1]):
+            with self.assertRaises(ValueError):
+                self.enable_chat(self.b,url)
+        with self.assertRaises(ValueError):
+            bridge.configure(self.b,True,True,12,"",0,True,"","chat",base["chat_url"],True)
+        with self.assertRaises(ValueError):
+            bridge.configure(self.b,True,True,12,"",0,False,"","chat")
+
+    def test_chat_send_once_and_ambiguous_failure(self):
+        self.enable_chat(self.a,send=True)
+        actor=self.actor(self.a,"send_ai_chat_prompt")
+        item=self.ask(self.a)
+        def send(item, actor=actor, **overrides):
+            args=dict(project=self.a,ident=item["request_id"],digest=item["request_sha256"],policy_revision=item["policy_revision"],actor=actor)
+            return bridge.send_chat_prompt(**{**args,**overrides})
+        with patch.object(bridge,"existing_chrome_profile",return_value="Profile 3"), patch.object(bridge,"chrome_send",return_value="CLICKED") as click:
+            with self.assertRaises(ValueError):
+                send(item,digest="wrong")
+            with self.assertRaises(ValueError):
+                send(item,actor=self.actor(self.a,"ask_ai_supervisor"))
+            self.assertEqual(send(item)["state"],"chat_sent")
+            self.assertEqual(send(item)["state"],"chat_sent")
+            click.assert_called_once_with(item["chat_url"],item["chat_prompt"])
+        self.reply(self.a,item)
+        item=self.ask(self.a,"Another question")
+        with patch.object(bridge,"existing_chrome_profile",return_value="Profile 3"), patch.object(bridge,"chrome_send",side_effect=["NO_TAB","UNCERTAIN"]) as click:
+            self.assertEqual(send(item)["state"],"awaiting_chat")
+            self.assertEqual(send(item)["state"],"chat_uncertain")
+            self.assertEqual(send(item)["state"],"chat_uncertain")
+            self.assertEqual(click.call_count,2)
+        self.assertEqual(self.reply(self.a,item)["state"],"answered")
+
+    def test_chat_sender_local_opt_in_and_original_grant(self):
+        self.enable_chat(self.a,send=False)
+        item=self.ask(self.a)
+        with self.assertRaises(ValueError):
+            bridge.send_chat_prompt(self.a,item["request_id"],item["request_sha256"],item["policy_revision"],
+                                   self.actor(self.a,"send_ai_chat_prompt"))
+        self.enable_chat(self.b,send=True)
+        actor=self.actor(self.b,"ask_ai_supervisor","submit_ai_decision")
+        item=bridge.submit(self.b,str(uuid.uuid4()),"qa_plan","Local regression","",False,actor=actor)
+        permissions.set_development(self.b,"read_only",0,True)
+        with self.assertRaises(ValueError):
+            self.reply(self.b,item,actor=actor)
+
+    def test_chrome_script_fixed_composer_and_exact_url(self):
+        import shutil
+        import subprocess
+        url="https://chatgpt.com/c/"+str(uuid.uuid4())
+        prompt="QA question with \"quoted\" content\nnot a script"
+        with patch.object(bridge.sys,"platform","darwin"), patch.object(pathlib.Path,"is_dir",return_value=True), \
+                patch.object(bridge.subprocess,"run",return_value=subprocess.CompletedProcess([],0,"CLICKED\n","")) as run:
+            self.assertEqual(bridge.chrome_send(url,prompt),"CLICKED")
+            argv=run.call_args.args[0]
+            self.assertEqual(argv[0],"/usr/bin/osascript")
+            self.assertEqual(argv[3],url)
+            prepare,send=argv[4:]
+        node=shutil.which("node")
+        if not node:
+            self.skipTest("Node unavailable for isolated composer simulation.")
+        # Synthetic JS DOM — not the signed-in user's browser.
+        fixture="""
+let draft='', clicked=0, busy=false;
+const editor={isContentEditable:true,focus(){},get innerText(){return draft}};
+const button={disabled:false,getAttribute(){return null},click(){clicked++}};
+const location={href:URL};
+const document={querySelectorAll(){return []},querySelector(s){if(s==='#prompt-textarea')return editor;if(s.includes('stop-button'))return busy?{}:null;if(s.includes('remove-attachment'))return null;return button;},
+execCommand(a,b,text){draft=text;return true}};
+""".replace("URL",json.dumps(url))
+        script=fixture+f"\nconst a=({prepare});const b=({send});console.log(JSON.stringify([a,b,clicked,draft]))"
+        result=subprocess.run([node,"-e",script],check=True,text=True,capture_output=True)
+        self.assertEqual(json.loads(result.stdout),["READY","CLICKED",1,prompt])
+        result=subprocess.run([node,"-e",fixture+f"\ndraft='existing';console.log(({prepare}),clicked)"],check=True,text=True,capture_output=True)
+        self.assertEqual(result.stdout.strip(),"DRAFT_EXISTS 0")
+        result=subprocess.run([node,"-e",fixture+f"\nlocation.href='https://chatgpt.com/c/other';console.log(({prepare}),clicked)"],check=True,text=True,capture_output=True)
+        self.assertEqual(result.stdout.strip(),"WRONG_TAB 0")

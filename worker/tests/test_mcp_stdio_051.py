@@ -93,7 +93,7 @@ class McpStdioTests(unittest.IsolatedAsyncioTestCase):
             async with stdio_client(config) as (receive, send), ClientSession(receive, send) as session:
                 await session.initialize()
                 tools = {entry.name for entry in (await session.list_tools()).tools}
-                self.assertTrue({"ask_ai_supervisor","get_ai_supervisor","open_ai_browser"} <= tools)
+                self.assertTrue({"ask_ai_supervisor","get_ai_supervisor","open_ai_browser","send_ai_chat_prompt","submit_ai_decision"} <= tools)
                 self.assertNotIn("ai_bridge_owner_note", tools)
                 ident = str(uuid.uuid4())
                 request = {"project":project,"request_id":ident,"kind":"qa_plan","question":"Apply migration 1200?",
@@ -105,3 +105,41 @@ class McpStdioTests(unittest.IsolatedAsyncioTestCase):
                     "request_id":ident}))["request_sha256"], response["request_sha256"])
                 self.assertTrue((await session.call_tool("ask_ai_supervisor",{**request,"project":other})).isError)
                 self.assertTrue((await session.call_tool("open_ai_browser",{"project":project,"target":"chatgpt"})).isError)
+
+
+    async def test_chat_advisory_roundtrip_between_separate_mcp_clients(self):
+        import uuid
+        import adm_ai_bridge as bridge
+        with tempfile.TemporaryDirectory() as folder, patch.object(store,"ROOT",Path(folder).resolve()):
+            with store.database() as db:
+                project=store.save_project(db,{"name":"Synthetic chat QA","repo":folder})["id"]
+                other=store.save_project(db,{"name":"Other project","repo":folder})["id"]
+            bridge.configure(project,True,True,12,"local synthetic QA",0,True,
+                             chat_url="https://chatgpt.com/c/"+str(uuid.uuid4()))
+            server=Path(__file__).resolve().parents[1]/"mcp_server.py"
+            def config(ops):
+                return StdioServerParameters(command=sys.executable,
+                    args=[str(server),"--project",project]+[arg for op in ops for arg in ["--allow",op]],
+                    env={"ADM_DATA_DIR":folder,"PYTHONPATH":os.environ.get("PYTHONPATH","")})
+            claude=config(["ask_ai_supervisor","read_ai_supervisor"])
+            gpt=config(["submit_ai_decision"])
+            async with stdio_client(claude) as (cr,cs), ClientSession(cr,cs) as c:
+                await c.initialize()
+                ident=str(uuid.uuid4())
+                item=self.unpack(await c.call_tool("ask_ai_supervisor",{"project":project,"request_id":ident,
+                    "kind":"qa_plan","question":"Which local layout smoke test next?","requires_owner":False}))
+                self.assertEqual(item["state"],"awaiting_chat")
+                args={k:item[k] for k in ("project","request_id","request_sha256","policy_revision")}
+                response={**args,"recommendation":"proceed_within_scope","reason":"Run the local synthetic layout smoke test.",
+                          "next_safe_steps":["Record the result."]}
+                self.assertTrue((await c.call_tool("submit_ai_decision",response)).isError)
+                self.assertTrue((await c.call_tool("send_ai_chat_prompt",args)).isError)
+                async with stdio_client(gpt) as (gr,gs), ClientSession(gr,gs) as g:
+                    await g.initialize()
+                    self.assertTrue((await g.call_tool("submit_ai_decision",{**response,"project":other})).isError)
+                    self.assertTrue((await g.call_tool("submit_ai_decision",{**response,"request_sha256":"bad"})).isError)
+                    self.assertEqual(self.unpack(await g.call_tool("submit_ai_decision",response))["state"],"answered")
+                final=self.unpack(await c.call_tool("get_ai_supervisor",{"project":project,"request_id":ident}))
+                self.assertTrue(final["advisory_only"])
+                self.assertEqual(final["response"]["reason"],response["reason"])
+                self.assertNotIn("chat_prompt",final)
