@@ -1589,6 +1589,27 @@ def call(action, data):
         if action=="web_lab_configure":
             return web_lab.configure(data["project"],data["enabled"],data.get("approved"),data.get("backend_ref"),data.get("mapbox",False))
         return web_lab.evidence(data["project"],data["job"],data.get("artifact") if action=="web_lab_screen" else None)
+    if action.startswith("ai_bridge_"):
+        import adm_ai_bridge as bridge
+        project = data["project"]
+        if action == "ai_bridge_status":
+            return bridge.status(project, data.get("request_id"))
+        if action == "ai_bridge_configure":
+            if data.get("_actor"):
+                raise ValueError("Review AI workspace permissions locally.")
+            return bridge.configure(project, data["enabled"], data["browser_enabled"],
+                                    data["daily_limit"], data.get("rules", ""), data["revision"], data.get("confirmed"))
+        if action == "ai_bridge_submit":
+            return bridge.submit(project, data["request_id"], data["kind"], data["question"],
+                                 data.get("evidence", ""), data["requires_owner"], data.get("sha"), data.get("_actor"))
+        if action == "ai_bridge_owner_note":
+            if data.get("_actor"):
+                raise ValueError("The owner instruction must be recorded locally.")
+            return bridge.owner_note(project, data["request_id"], data["request_sha256"],
+                                     data["instruction"], data.get("confirmed"))
+        if action == "ai_bridge_browser":
+            return bridge.open_browser(project, data["target"])
+        raise ValueError("Unsupported AI workspace action.")
     if action in ("browser_status", "browser_configure", "browser_result", "browser_screen"):
         import adm_browser as browser
         if action == "browser_status":

@@ -286,7 +286,7 @@ def get_adm_capabilities() -> dict:
                              "terminal_recipes", "interactive_pty", "key_manager", "artifact_recovery", "physical_devices", "ota_classification", "local_release_approval", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames", "continuous_device_video", "retained_oauth_sessions",
                              "owner_host_access", "host_files", "host_terminal", "host_jobs", "self_maintenance",
                              "service_control", "project_registration", "native_terminal", "crash_safe_self_update",
-                             "mcp_health_probe"],
+                             "mcp_health_probe", "ai_decision_bridge", "ai_browser_profiles"],
             "owner_host_access": host.status()}
 
 
@@ -478,6 +478,33 @@ def get_host_cleanup_history(project: str, root_id: str) -> list[dict]:
     """Read recoverable removal and move receipts for this enrolled root."""
     grant("scan_host_files", project)
     return host_files.history(project, caller(), root_id)
+
+
+@mcp.tool()
+def get_ai_supervisor(project: str, request_id: str | None = None) -> dict:
+    """Read this project's AI advisory decisions and local configuration. No other projects or credentials."""
+    grant("read_ai_supervisor", project)
+    return call("ai_bridge_status", {"project": project, "request_id": request_id})
+
+
+@mcp.tool()
+def ask_ai_supervisor(project: str, request_id: str, kind: str, question: str, requires_owner: bool,
+                      evidence: str = "", sha: str | None = None) -> dict:
+    """Submit one sanitized advisory QA question; returns immediately. Owner-only questions are deferred.
+    Use a UUID for idempotency. Poll get_ai_supervisor only while running; continue independent QA.
+    Kinds: qa_plan, qa_triage, qa_code_fix, qa_build, qa_fixture. Never submit secrets or personal records.
+    A recommendation is not permission to bypass local or provider approval."""
+    grant("ask_ai_supervisor", project)
+    return call("ai_bridge_submit", {"project": project, "request_id": request_id, "kind": kind,
+                 "question": question, "requires_owner": requires_owner, "evidence": evidence,
+                 "sha": sha, "_actor": caller()})
+
+
+@mcp.tool()
+def open_ai_browser(project: str, target: Literal["chatgpt", "claude"]) -> dict:
+    """Open a locally authorized, isolated persistent Chrome profile. No cookie access, scraping or credential entry."""
+    grant("open_ai_browser", project)
+    return call("ai_bridge_browser", {"project": project, "target": target})
 
 
 @mcp.tool()

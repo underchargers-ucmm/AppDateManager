@@ -77,3 +77,31 @@ class McpStdioTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((await session.call_tool("get_diagnostic_history",{"project":other,"role":"client"})).isError)
                 self.assertTrue((await session.call_tool("run_device_diagnostic",{
                     "project":project,"role":"client","action":"gsm_signal","asu":99,"seconds":3})).isError)
+
+    async def test_ai_bridge_explicit_scope_and_deferred_owner(self):
+        import uuid
+        import adm_ai_bridge as bridge
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "ROOT", Path(folder).resolve()):
+            with store.database() as db:
+                project = store.save_project(db, {"name": "Synthetic TRIF", "repo": folder})["id"]
+                other = store.save_project(db, {"name": "Synthetic TSKR", "repo": folder})["id"]
+            bridge.configure(project, True, False, 12, "", 0, True)
+            server = Path(__file__).resolve().parents[1] / "mcp_server.py"
+            args = [str(server), "--project", project, "--allow", "ask_ai_supervisor", "--allow", "read_ai_supervisor"]
+            config = StdioServerParameters(command=sys.executable, args=args,
+                env={"ADM_DATA_DIR": folder,"PYTHONPATH":os.environ.get("PYTHONPATH","")})
+            async with stdio_client(config) as (receive, send), ClientSession(receive, send) as session:
+                await session.initialize()
+                tools = {entry.name for entry in (await session.list_tools()).tools}
+                self.assertTrue({"ask_ai_supervisor","get_ai_supervisor","open_ai_browser"} <= tools)
+                self.assertNotIn("ai_bridge_owner_note", tools)
+                ident = str(uuid.uuid4())
+                request = {"project":project,"request_id":ident,"kind":"qa_plan","question":"Apply migration 1200?",
+                           "requires_owner":True}
+                response = self.unpack(await session.call_tool("ask_ai_supervisor", request))
+                self.assertEqual(response["state"],"deferred")
+                self.assertTrue(response["advisory_only"])
+                self.assertEqual(self.unpack(await session.call_tool("get_ai_supervisor", {"project":project,
+                    "request_id":ident}))["request_sha256"], response["request_sha256"])
+                self.assertTrue((await session.call_tool("ask_ai_supervisor",{**request,"project":other})).isError)
+                self.assertTrue((await session.call_tool("open_ai_browser",{"project":project,"target":"chatgpt"})).isError)

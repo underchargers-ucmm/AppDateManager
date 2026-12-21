@@ -67,6 +67,7 @@ const visibleRequests: Record<string, string> = {
   cloud_capacity_limit: 'Save capacity threshold', cloud_billing_connect: 'Connect provider reader',
   cloud_billing_disconnect: 'Disconnect provider reader', cloud_billing_save_usage: 'Save reviewed usage',
   regression_pin_baseline: 'Pin baseline', regression_validate_head: 'Queue baseline validation',
+  ai_bridge_configure: 'Update AI workspace authorization', ai_bridge_owner_note: 'Record owner instruction', ai_bridge_browser: 'Open dedicated browser',
   web_lab_configure: 'Update Web Lab authorization', environment_import: 'Import environment',
   environment_export: 'Export local environment',
 };
