@@ -4,7 +4,8 @@ import {confirmAction} from './action-feedback';
 import {NavIcon} from './nav-icon';
 import {BrowserLab} from './browser-lab';
 
-type Config = {enabled: boolean; browser_enabled: boolean; daily_limit: number; rules: string; revision: number};
+type Config = {enabled: boolean; browser_enabled: boolean; browser_profile: string; daily_limit: number; rules: string; revision: number};
+type ChromeProfile = {id: string; name: string};
 type Decision = {project: string; request_id: string; request_sha256: string; state: string; created: number; policy_current: boolean;
   request: {kind: string; question: string; evidence: string; requires_owner: boolean; sha?: string};
   response?: {recommendation: string; reason: string; next_safe_steps: string[]}};
@@ -13,6 +14,7 @@ type Workspace = {config: Config; codex_available: boolean; requests: Decision[]
 export function AiWorkspace({project}: {project: Project}) {
   const [value, setValue] = useState<Workspace>();
   const [draft, setDraft] = useState<Config>();
+  const [profiles, setProfiles] = useState<ChromeProfile[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -20,7 +22,10 @@ export function AiWorkspace({project}: {project: Project}) {
   const load = useCallback(async (reset = false) => {
     const next = await adm<Workspace>('ai_bridge_status', {project: project.id});
     setValue(next);
-    if (reset) setDraft(next.config);
+    if (reset) {
+      setDraft(next.config);
+      setProfiles(await adm<ChromeProfile[]>('ai_bridge_browser_profiles', {project: project.id}));
+    }
   }, [project.id]);
   useEffect(() => {void load(true).catch(e => setError(String(e)));}, [load]);
   const running = value?.requests.some(item => item.state === 'running') ?? false;
@@ -39,7 +44,12 @@ export function AiWorkspace({project}: {project: Project}) {
     finally {setBusy(false);}
   };
   const save = async () => {
-    if (!draft || !await confirmAction('Authorize this project only? The reviewer sends sanitized QA requests to Codex using the existing ChatGPT sign-in. Owner-only requests remain deferred. The browser opens a separate Chrome profile.')) return;
+    if (!draft) return;
+    const selected = profiles.find(profile => profile.id === draft.browser_profile);
+    const browser = draft.browser_enabled && selected
+      ? 'ChatGPT opens the existing Chrome profile ' + selected.name + ' (' + selected.id + '), using its existing sign-in and extensions. ADM does not read or control its signed-in tabs.'
+      : 'The browser uses its dedicated project profile.';
+    if (!await confirmAction('Authorize this project only? The reviewer sends sanitized QA requests using the ChatGPT account signed into Codex CLI. Owner-only requests remain deferred. ' + browser)) return;
     await act('ai_bridge_configure', {...draft, confirmed: true}, 'Project permissions saved.', true);
   };
   const record = async (item: Decision) => {
@@ -50,7 +60,7 @@ export function AiWorkspace({project}: {project: Project}) {
   };
   return <section className="panel" data-adm-private>
     <div className="section-heading">
-      <div><h2><NavIcon label="AI Workspace"/> AI Workspace</h2><small>{project.name} · isolated reviewer and browser</small></div>
+      <div><h2><NavIcon label="AI Workspace"/> AI Workspace</h2><small>{project.name} · on-demand reviewer and ChatGPT browser</small></div>
       <button disabled={busy} onClick={() => void load(true).catch(e => setError(String(e)))}>Refresh</button>
     </div>
     {error && <p className="error" role="alert">{error}</p>}
@@ -63,11 +73,20 @@ export function AiWorkspace({project}: {project: Project}) {
           onChange={e => setDraft({...draft, enabled:e.target.checked})}/> Enable reviewer</label>
       </div>
       <div className="setting-row">
-        <div><strong>Dedicated AI browser</strong><p>Persistent Chrome profile for this project, separate from your personal browser and other projects.</p>
-          <p>Sign in and review extension permissions locally. Use Browser Lab for authorized synthetic browser controls; this profile is never scraped.</p></div>
+        <div><strong>ChatGPT browser</strong><p>Use your existing signed-in Chrome profile or a dedicated project profile. Claude connects through ADM's MCP tools, not a separate browser.</p>
+          <p>Browser launch only. This selection does not change Codex CLI's sign-in. ADM never reads session cookies or controls your signed-in tabs.</p></div>
         <label className="toggle"><input type="checkbox" checked={draft.browser_enabled} disabled={busy}
           onChange={e => setDraft({...draft, browser_enabled:e.target.checked})}/> Allow browser</label>
       </div>
+      <label>Chrome profile
+        <select value={draft.browser_profile} disabled={busy || !draft.browser_enabled}
+          onChange={e => setDraft({...draft, browser_profile:e.target.value})}>
+          <option value="">Dedicated profile for this project</option>
+          {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name} ({profile.id})</option>)}
+          {draft.browser_profile && !profiles.some(profile => profile.id === draft.browser_profile)
+            && <option value={draft.browser_profile} disabled>Selected profile unavailable — choose again</option>}
+        </select>
+      </label>
       <label>Maximum reviews per rolling 24 hours
         <input type="number" min={1} max={30} value={draft.daily_limit} disabled={busy}
           onChange={e => setDraft({...draft, daily_limit:Number(e.target.value)})}/>
@@ -80,7 +99,6 @@ export function AiWorkspace({project}: {project: Project}) {
       <div className="actions">
         <button className="primary" disabled={busy || JSON.stringify(draft)===JSON.stringify(value.config)} onClick={() => void save()}>Save permissions</button>
         <button disabled={busy || !value.config.browser_enabled} onClick={() => void act('ai_bridge_browser',{target:'chatgpt'},'Chrome launch requested for this project.')}>Open ChatGPT browser</button>
-        <button disabled={busy || !value.config.browser_enabled} onClick={() => void act('ai_bridge_browser',{target:'claude'},'Chrome launch requested for this project.')}>Open Claude browser</button>
         <button disabled={busy || !value.config.browser_enabled} onClick={() => void act('ai_bridge_browser',{target:'extensions'},'Extension manager launch requested. Review extension permissions locally.')}>Manage browser extensions</button>
       </div>
       <h3>Decision inbox</h3>

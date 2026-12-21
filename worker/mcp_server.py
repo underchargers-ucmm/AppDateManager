@@ -501,8 +501,8 @@ def ask_ai_supervisor(project: str, request_id: str, kind: str, question: str, r
 
 
 @mcp.tool()
-def open_ai_browser(project: str, target: Literal["chatgpt", "claude"]) -> dict:
-    """Open a locally authorized, isolated persistent Chrome profile. No cookie access, scraping or credential entry."""
+def open_ai_browser(project: str, target: Literal["chatgpt"] = "chatgpt") -> dict:
+    """Open ChatGPT in the owner-selected Chrome profile. Launch only; no cookie access, scraping or credential entry."""
     grant("open_ai_browser", project)
     return call("ai_bridge_browser", {"project": project, "target": target})
 

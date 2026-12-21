@@ -121,11 +121,54 @@ class BridgeTests(unittest.TestCase):
             bridge.open_browser(self.a,"https://arbitrary.invalid")
         with patch.object(bridge.sys,"platform","darwin"), patch.object(pathlib.Path,"is_dir",return_value=True), \
                 patch.object(bridge.subprocess,"run") as run:
-            bridge.open_browser(self.a,"claude")
+            bridge.open_browser(self.a,"chatgpt")
             argv=run.call_args.args[0]
-            self.assertEqual(argv[-1],"https://claude.ai/")
+            self.assertEqual(argv[-1],"https://chatgpt.com/")
             self.assertTrue(any(self.a in arg and arg.startswith("--user-data-dir=") for arg in argv))
             self.assertFalse(any("remote-debugging" in arg for arg in argv))
+
+    def test_owner_selected_existing_profile_launch_and_privacy(self):
+        chrome = self.root / "Chrome"
+        chrome.mkdir()
+        (chrome / "Profile 3").mkdir()
+        (chrome / "Default").mkdir()
+        (chrome / "Profile 8").symlink_to(chrome / "Default")
+        metadata = {
+            "profile": {"info_cache": {
+                "Profile 3": {"name": "IT", "user_name": "private@example.test"},
+                "Default": {"name": "Personal"},
+                "Profile 8": {"name": "Symlink"},
+                "../outside": {"name": "Invalid"},
+                "Profile 9": {"name": "Missing folder"}
+            }}
+        }
+        (chrome / "Local State").write_text(json.dumps(metadata))
+        self.enable(self.a); self.enable(self.b)
+        with patch.object(bridge,"chrome_root",return_value=chrome):
+            profiles=bridge.chrome_profiles()
+            self.assertEqual(profiles,[{"id":"Profile 3","name":"IT"},{"id":"Default","name":"Personal"}])
+            self.assertNotIn("private@example.test",json.dumps(profiles))
+            with self.assertRaises(ValueError):
+                bridge.configure(self.a,True,True,12,"",1,False,"Profile 3")
+            with self.assertRaises(ValueError):
+                bridge.configure(self.a,True,True,12,"",1,True,"../outside")
+            bridge.configure(self.a,True,True,12,"",1,True,"Profile 3")
+            self.assertEqual(bridge._config(self.a)["browser_profile"],"Profile 3")
+            self.assertEqual(bridge._config(self.b)["browser_profile"],"")
+            bridge.configure(self.b,True,True,12,"",1,True,"Profile 3")
+            with patch.object(bridge.sys,"platform","darwin"), patch.object(bridge.subprocess,"Popen") as popen, \
+                    patch.object(pathlib.Path,"is_dir",autospec=True,side_effect=lambda p: True):
+                for project in (self.a,self.b):
+                    receipt = bridge.open_browser(project,"chatgpt")
+                    self.assertEqual(receipt["browser_mode"],"existing")
+                    argv=popen.call_args.args[0]
+                    self.assertEqual(argv[1:],["--profile-directory=Profile 3","https://chatgpt.com/"])
+                    self.assertFalse(any("user-data-dir" in arg or "remote-debugging" in arg for arg in argv))
+                with self.assertRaises(ValueError):
+                    bridge.open_browser(self.a,"claude")
+            (chrome / "Profile 3").rmdir()
+            with self.assertRaises(ValueError):
+                bridge.existing_chrome_profile("Profile 3")
 
     def test_actor_revoked_before_inference(self):
         self.enable(self.a)

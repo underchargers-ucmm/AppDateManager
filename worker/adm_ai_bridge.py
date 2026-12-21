@@ -32,7 +32,7 @@ SENSITIVE = re.compile(
     r"(?i)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|"
     r"\b(?:sk-(?:proj-)?[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,})|"
     r"\b(?:password|secret|api[_ -]?key|access[_ -]?token|refresh[_ -]?token)\s*[:=]\s*[^\s]{8,})")
-TARGETS = {"chatgpt": "https://chatgpt.com/", "claude": "https://claude.ai/", "extensions": "chrome://extensions/"}
+TARGETS = {"chatgpt": "https://chatgpt.com/", "extensions": "chrome://extensions/"}
 SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
@@ -53,7 +53,7 @@ BASE_RULES = (
     "When deferring, identify unrelated QA that can continue without changing the blocked state. "
     "No recommendation is an ADM or service approval."
 )
-DEFAULT = {"enabled": False, "browser_enabled": False, "daily_limit": 12, "rules": "", "revision": 0}
+DEFAULT = {"enabled": False, "browser_enabled": False, "browser_profile": "", "daily_limit": 12, "rules": "", "revision": 0}
 DEADLINE = 180
 
 
@@ -63,19 +63,58 @@ def _config(project):
         return {**DEFAULT, **setting(db, "ai_bridge:" + project, {})}
 
 
-def configure(project, enabled, browser_enabled, daily_limit, rules, revision, confirmed):
+def chrome_root():
+    return pathlib.Path.home() / "Library/Application Support/Google/Chrome"
+
+
+def chrome_profiles():
+    """Owner-local chooser: read only display labels from Chrome profile metadata."""
+    root = chrome_root()
+    state = root / "Local State"
+    if not state.is_file() or state.is_symlink() or state.stat().st_size > 16 * 1024 * 1024:
+        return []
+    try:
+        cache = json.loads(state.read_text()).get("profile", {}).get("info_cache", {})
+    except (OSError, ValueError, AttributeError):
+        return []
+    if not isinstance(cache, dict):
+        return []
+    profiles = []
+    for ident, info in cache.items():
+        if not isinstance(ident, str) or not re.fullmatch(r"Default|Profile [0-9]+", ident) or not isinstance(info, dict):
+            continue
+        folder = root / ident
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        raw = info.get("name")
+        name = raw.strip()[:100] if isinstance(raw, str) else ""
+        if not name or any(ord(ch) < 32 for ch in name):
+            name = ident
+        profiles.append({"id": ident, "name": name})
+    return sorted(profiles, key=lambda p: (p["name"].casefold(), p["id"]))
+
+
+def existing_chrome_profile(ident):
+    if not isinstance(ident, str) or not any(p["id"] == ident for p in chrome_profiles()):
+        raise ValueError("Review and select an available existing Chrome profile locally.")
+    return ident
+
+
+def configure(project, enabled, browser_enabled, daily_limit, rules, revision, confirmed, browser_profile=""):
     if (confirmed is not True or type(enabled) is not bool or type(browser_enabled) is not bool
             or type(daily_limit) is not int or not 1 <= daily_limit <= 30 or type(revision) is not int):
         raise ValueError("Review the exact browser/reviewer configuration locally.")
     rules = clean_text(rules, 4000, blank=True)
+    if browser_profile != "":
+        existing_chrome_profile(browser_profile)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         project_row(db, project)
         current = {**DEFAULT, **setting(db, "ai_bridge:" + project, {})}
         if current["revision"] != revision:
             raise ValueError("AI workspace authorization changed. Reload and review.")
-        result = {"enabled": enabled, "browser_enabled": browser_enabled, "daily_limit": daily_limit,
-                  "rules": rules, "revision": revision + 1}
+        result = {"enabled": enabled, "browser_enabled": browser_enabled, "browser_profile": browser_profile,
+                  "daily_limit": daily_limit, "rules": rules, "revision": revision + 1}
         put_setting(db, "ai_bridge:" + project, result)
     return result
 
@@ -353,13 +392,23 @@ def open_browser(project, target):
         raise ValueError("Choose a supported AI browser destination.")
     if sys.platform != "darwin" or not pathlib.Path("/Applications/Google Chrome.app").is_dir():
         raise ValueError("Install Google Chrome on the ADM Mac.")
-    profile = private_dir(private_dir(home() / "browser-profiles") / project_key(project))
-    # Regular headed browser, independent profile; no debug listener, cookie transfer, or hidden injection.
-    subprocess.run(["/usr/bin/open", "-na", "/Applications/Google Chrome.app", "--args",
-                    "--user-data-dir=" + str(profile), "--no-first-run", "--no-default-browser-check",
-                    TARGETS[target]], check=True, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return {"launch_requested": True, "target": target, "project": project,
-            "instruction": "Use the dedicated browser. Login, extension installation and permissions remain local."}
+    if cfg["browser_profile"]:
+        # Normal Chrome singleton handoff uses this existing profile. No copied session,
+        # automation/debug listener, cookie reads, or new user-data-dir.
+        ident = existing_chrome_profile(cfg["browser_profile"])
+        subprocess.Popen(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                          "--profile-directory=" + ident, TARGETS[target]],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        mode = "existing"
+    else:
+        profile = private_dir(private_dir(home() / "browser-profiles") / project_key(project))
+        subprocess.run(["/usr/bin/open", "-na", "/Applications/Google Chrome.app", "--args",
+                        "--user-data-dir=" + str(profile), "--no-first-run", "--no-default-browser-check",
+                        TARGETS[target]], check=True, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        mode = "dedicated"
+    return {"launch_requested": True, "target": target, "project": project, "browser_mode": mode,
+            "instruction": "Only opens the locally selected Chrome profile. Login and extension permissions remain local."}
 
 
 if __name__ == "__main__":

@@ -1,5 +1,9 @@
 # Repository Session State
 
+## 0.5.13 — existing Chrome profile option
+
+- Owner requested ChatGPT launch in the already signed-in Chrome work profile, with Claude continuing exclusively through ADM MCP. Added the local profile chooser, preserved the dedicated-profile default and independent decision queues. The launcher uses Chrome's standard profile selector without session copying, debugging, or signed-in-tab automation. Removed the Claude launch option. Existing choices require local review to select a shared profile. Source-only until a separately approved native update; no QA device or backend changes. Validation: 259 pytest passes, 8 skipped, 67 subtests passed; TypeScript/Vite production build passed. The existing IT Chrome profile was opened through Chrome's ordinary launch command without changing its data; installed desktop profile selector acceptance remains pending.
+
 ## 0.5.12 AI Workspace / Decision Bridge · 2026-12-21
 
 - Follow-up health check on installed 0.5.11 found 12 missing chain links in the current audit file, each immediately following a record longer than the 8 KiB fixed-tail reader. All 4,658 individual hashes checked correctly; some gaps predate the AI Workspace work, and recent long source-write commands added others. Fixed the tail reader to locate a complete last JSON record; regression exercises 8,193, 32,768 and 150,000-byte commands and rotation. The historical audit file was not rewritten, reset or repaired; the health report may continue to report the existing link gaps. Owner review of history and native installation are separate.

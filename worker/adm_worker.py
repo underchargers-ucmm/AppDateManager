@@ -1594,11 +1594,16 @@ def call(action, data):
         project = data["project"]
         if action == "ai_bridge_status":
             return bridge.status(project, data.get("request_id"))
+        if action == "ai_bridge_browser_profiles":
+            if data.get("_actor"):
+                raise ValueError("Select a Chrome profile locally in ADM.")
+            return bridge.chrome_profiles()
         if action == "ai_bridge_configure":
             if data.get("_actor"):
                 raise ValueError("Review AI workspace permissions locally.")
             return bridge.configure(project, data["enabled"], data["browser_enabled"],
-                                    data["daily_limit"], data.get("rules", ""), data["revision"], data.get("confirmed"))
+                                    data["daily_limit"], data.get("rules", ""), data["revision"], data.get("confirmed"),
+                                    data.get("browser_profile", ""))
         if action == "ai_bridge_submit":
             return bridge.submit(project, data["request_id"], data["kind"], data["question"],
                                  data.get("evidence", ""), data["requires_owner"], data.get("sha"), data.get("_actor"))
