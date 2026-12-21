@@ -233,6 +233,16 @@ class HardeningTests(HostAccessCase):
         self.assertTrue((self.root / "host-audit.1.jsonl").is_file())
         self.assertEqual(len(host.history()), 1)
 
+    def test_audit_links_after_large_commands_and_rotation(self):
+        for length in (8193, 32768, 150000):
+            host.audit(self.project, "command", command="x" * length)
+        self.assertTrue(host.verify_audit())
+        previous = host.history()[-1]["hash"]
+        with mock.patch.object(host, "AUDIT_LIMIT", 10):
+            host.audit(self.project, "rotate")
+        self.assertEqual(host.history()[0]["prev"], previous)
+        self.assertTrue(host.verify_audit())
+
     def test_environment_dump_redaction(self):
         text = "PATH=/bin\nAWS_SECRET_ACCESS_KEY=abc\nexport NPM_TOKEN=xyz\nGH_PASSWORD=p"
         cleaned = host.redact(text)

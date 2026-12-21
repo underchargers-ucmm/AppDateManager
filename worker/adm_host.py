@@ -151,8 +151,17 @@ def audit(project, operation, **fields):
 def last_hash(path):
     with contextlib.suppress(FileNotFoundError, ValueError, IndexError, KeyError):
         with path.open("rb") as stream:
-            stream.seek(max(0, path.stat().st_size - 8192))
-            return json.loads(stream.read().splitlines()[-1])["hash"]
+            # A host command can itself exceed 8 KiB. Locate a complete final
+            # JSONL record rather than trying to parse a truncated tail.
+            size = os.fstat(stream.fileno()).st_size
+            window = 8192
+            while True:
+                start = max(0, size - window)
+                stream.seek(start)
+                tail = stream.read().rstrip(b"\n")
+                if start == 0 or b"\n" in tail:
+                    return json.loads(tail.rsplit(b"\n", 1)[-1])["hash"]
+                window *= 2
     return None
 
 
