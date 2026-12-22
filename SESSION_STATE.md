@@ -1,5 +1,11 @@
 # Repository Session State
 
+## 0.5.20 — automatic native build correction
+
+- Owner reported failed automatic runs. Installed ADM 0.5.19 was healthy; actual auto jobs 9965 and 9974 failed at Compile local artifact, Tauri CLI 2.13.0 rejected worker-provided CI=1 because --ci expects true/false. Job 9974 had passed its 294 Python checks and frontend build before the failure.
+- Reproduced the identical CLI argument error. Worker now exports CI=true. A small npm Tauri launcher only normalizes legacy CI=1 to true, ensuring the still-installed old worker can build the corrected source; other CI values are preserved. No dependency, permission, project-config or device changes.
+- Actual Tauri CLI with legacy CI=1 now passes argument parsing and proceeds to the deliberately invalid target diagnostic. Added automated isolated auto pipeline checks for boolean CI during validation and compilation. First fixture omitted a mandatory unit command; corrected it. Full rerun: 295 passed, 8 skipped, 75 subtests, TypeScript/Vite and cargo check passed. Native automatic job on new commit still needs verification; installation of 0.5.20 remains separately pending owner approval.
+
 ## 0.5.20 — explicitly delegated chat fallback
 
 - Owner approved implementing the fallback after 0.5.19 returned no native form support on live ChatGPT. New separately authorized Apply reviewed routine settings operation; it does not enter Full Development or Routine grants. One-time local permission enrollment required, including for every affected project on ALL. Exact existing snapshot restrictions, same authenticated MCP actor and request digest, transactional state/expiry/scope checks, actual persisted preview verification, grant recheck, safe duplicate receipt and rejection of contradictory decisions. No security/privilege increase, member/profile changes, hidden-terminal change, browser consent, release or credential route. Receipt says delegated MCP execution, not independently verified owner consent. Clients must wait for the actual user response. Native approval remains preferred when supported. Update does not alter granted operations.

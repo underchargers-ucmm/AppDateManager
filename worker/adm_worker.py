@@ -66,7 +66,7 @@ def configured_env(extra=None):
            if key in {"HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG", "LC_ALL", "JAVA_HOME", "ANDROID_HOME",
                       "ANDROID_SDK_ROOT", "ANDROID_AVD_HOME", "GRADLE_USER_HOME", "SSH_AUTH_SOCK", "SSL_CERT_FILE"}}
     env["PATH"] = os.pathsep.join([env.get("PATH", os.defpath), *prefixes])
-    env.update(CI="1", GIT_TERMINAL_PROMPT="0", PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1")
+    env.update(CI="true", GIT_TERMINAL_PROMPT="0", PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1")
     return android.environment({**env, **(extra or {})})
 
 

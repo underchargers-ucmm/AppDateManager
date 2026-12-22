@@ -203,6 +203,18 @@ else: sys.exit(2)
         self.assertTrue(pathlib.Path(artifact["path"]).is_file())
         self.assertTrue(pathlib.Path(artifact["path"]).is_relative_to(real_state.resolve()))
 
+    def test_automatic_build_exports_boolean_ci(self):
+        project = self.save(auto=True, commands={
+            "unit": [sys.executable, "-c", "import os; assert os.environ['CI']=='true'"],
+            "build": [sys.executable, "-c",
+                      "import os,pathlib; assert os.environ['CI']=='true';"
+                      "pathlib.Path('dist').mkdir();pathlib.Path('dist/ok').write_text('ok')"],
+        })
+        self.once()
+        self.once()
+        result = next(job for job in self.call("overview")["jobs"] if job["project"] == project["id"])
+        self.assertEqual(result["state"], "success", result["detail"])
+
     def test_automatic_commit_deduplication(self):
         project = self.save(auto=True)
         self.once()
