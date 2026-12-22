@@ -362,3 +362,9 @@ Baseline `9a5e3816f5dfdc08ae40a47433ab96e5d7291fb8`. This document belongs to th
 
 - Linux source-excerpt fixture checks (Python 3.13.5, FFmpeg 7.1.5): four passed. Real two-second synthetic H.264 input decoded to 24 MJPEG frames with the implementation's FFmpeg arguments; incremental parsing including size rejection, loopback token rejection, simultaneous HTTP viewers and revocation passed. One authenticated-check input-validation fixture passed. Equivalent regression tests are committed. These were isolated source-excerpt tests, not the full repository suite or an actual Android/macOS run.
 - Current implementation exposes 75 MCP tools and 39 operation grants. Full Python/TypeScript/Rust validation, actual two-emulator and provider acceptance, signed DMG creation, upgrade and MCP reconnect are still pending on the authorized Mac. Existing live MCP reports installed v0.4.0; no ADM project is available through that connection. The Linux environment cannot fetch the repository via git (GitHub DNS unavailable). No TSKR or Supabase changes in this increment.
+
+### 0.5.14 installation receipt (AI Workspace polish)
+
+- Installed c779469, then repaired the same version at 9b1423e after finding Python startup generated unsigned bytecode in the sealed application resources.
+- Repair passed 234 tests (8 skipped), TypeScript/Vite and native build, then worker/MCP health. External strict codesign verification passed after the reconnect; zero .pyc files in the installed worker resources. All five QA emulators remain connected; caffeinate remains active.
+- UI regression harness uses a synthetic backend; no real ChatGPT/Claude question or answer was sent. The local owner still needs to select the existing Chrome profile and exact conversation for each project, enable chat sending, and grant the two bridge operations to the appropriate MCP clients. No app or hosted project changes.
