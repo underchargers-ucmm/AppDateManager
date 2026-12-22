@@ -13,6 +13,7 @@ export function AllAiWorkspace({projects, choose}: {projects: Project[]; choose:
   const [profiles, setProfiles] = useState<ChromeProfile[]>([]);
   const [changes, setChanges] = useState<Partial<Shared>>({});
   const [reviewedRevisions, setReviewedRevisions] = useState<Record<string,number>>();
+  const [reviewedSharedRevision, setReviewedSharedRevision] = useState<number>();
   const [filter, setFilter] = useState('all');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -38,11 +39,13 @@ export function AllAiWorkspace({projects, choose}: {projects: Project[]; choose:
   const shown = filter === 'pending' ? waiting : filter === 'owner' ? deferred : filter === 'resolved' ? resolved : requests;
   const common = <K extends keyof Shared>(key: K): Shared[K] | undefined => {
     if (Object.hasOwn(changes, key)) return changes[key];
+    const inherited = entries[0]?.shared?.defaults[key];
+    if (inherited !== undefined) return inherited;
     const first = entries[0]?.config[key];
     return entries.every(item => item.config[key] === first) ? first : undefined;
   };
   const set = <K extends keyof Shared>(key: K, value: Shared[K]) => {
-    if (!reviewedRevisions && values) setReviewedRevisions(Object.fromEntries(Object.entries(values).map(([id,w]) => [id,w.config.revision])));
+    if (!reviewedRevisions && values) {setReviewedRevisions(Object.fromEntries(Object.entries(values).map(([id,w]) => [id,w.config.revision])));setReviewedSharedRevision(entries[0]?.shared?.revision ?? 0);}
     setChanges(previous => ({...previous, [key]:value}));
   };
   const bool = (key: 'enabled'|'browser_enabled') => <select disabled={busy} value={common(key) === undefined ? mixed : String(common(key))}
@@ -51,14 +54,15 @@ export function AllAiWorkspace({projects, choose}: {projects: Project[]; choose:
     <option value="true">Enabled</option><option value="false">Disabled</option>
   </select>;
   const dirty = Object.keys(changes).length > 0;
+  const defaults = Object.fromEntries((['enabled','browser_enabled','browser_profile','review_mode','daily_limit','rules'] as const).flatMap(key=>common(key) === undefined ? [] : [[key,common(key)]]));
   const save = async () => {
-    if (!values || !reviewedRevisions || !dirty || busy) return;
-    if (!await confirmAction(`Apply the changed reviewer settings to all ${projects.length} configured projects? Existing chat URLs and their permissions stay separate. Changing the Chrome profile or reviewer mode, or disabling the reviewer/browser, turns off automatic sending until reapproved for each affected chat.`)) return;
+    if (!values || !Object.keys(defaults).length || busy) return;
+    if (!await confirmAction(`Save these shared reviewer settings for all ${projects.length} configured projects? Explicit project overrides will be retained. Existing chat URLs and their permissions stay separate. Changing the Chrome profile or reviewer mode, or disabling the reviewer/browser, turns off automatic sending until reapproved for each affected chat.`)) return;
     setBusy(true); setError(''); setNotice('');
     try {
-      await adm('ai_bridge_configure_all', {revisions:reviewedRevisions,
-        changes, confirmed:true});
-      await load(true); setChanges({}); setReviewedRevisions(undefined); setNotice('Shared settings saved for all projects.');
+      await adm('ai_bridge_configure_all', {revisions:reviewedRevisions ?? Object.fromEntries(Object.entries(values).map(([id,w]) => [id,w.config.revision])),
+        changes:defaults, shared_revision:reviewedSharedRevision ?? entries[0]?.shared?.revision ?? 0, confirmed:true});
+      await load(true); setChanges({}); setReviewedRevisions(undefined); setReviewedSharedRevision(undefined); setNotice('Shared settings saved for all projects.');
     } catch(e) {setError(String(e));}
     finally {setBusy(false);}
   };
@@ -88,7 +92,7 @@ export function AllAiWorkspace({projects, choose}: {projects: Project[]; choose:
       </section>
       <section className="panel ai-settings">
         <div className="section-heading"><h2>Shared reviewer settings</h2>{dirty && <span className="status queued">Unsaved</span>}</div>
-        <p>Changes here apply to every configured project. Different existing settings are preserved until you change them.</p>
+        <p>Save these defaults once for all projects. Individual overrides remain in effect until you choose Use shared settings. Unresolved mixed values are left unchanged.</p>
         <label className="ai-field">Reviewer{bool('enabled')}</label>
         <label className="ai-field">Reviewer mode<select value={common('review_mode') ?? mixed} disabled={busy} onChange={e => set('review_mode',e.target.value as Shared['review_mode'])}>
           {common('review_mode') === undefined && <option value={mixed} disabled>Different settings</option>}<option value="chat">Existing ChatGPT conversation</option><option value="codex">Independent Codex CLI (legacy)</option></select></label>
@@ -105,10 +109,10 @@ export function AllAiWorkspace({projects, choose}: {projects: Project[]; choose:
           <label className="ai-field">Maximum reviews per project per 24 hours<input type="number" min={1} max={30} disabled={busy} value={common('daily_limit') ?? ''} placeholder="Different settings" onChange={e => set('daily_limit',Number(e.target.value))}/></label>
           <label className="ai-field">Owner rules<textarea rows={4} maxLength={4000} disabled={busy} value={common('rules') ?? ''} placeholder={common('rules') === undefined ? 'Different settings' : 'No additional rules'} onChange={e => set('rules',e.target.value)}/></label>
         </div>
-        <div className="actions ai-save"><button disabled={!dirty || busy} onClick={() => {setChanges({});setReviewedRevisions(undefined);}}>Discard changes</button>
-          <button className="primary" disabled={!dirty || busy || !projects.length || (changes.daily_limit !== undefined && (changes.daily_limit < 1 || changes.daily_limit > 30 || !Number.isInteger(changes.daily_limit)))} onClick={() => void save()}>Save for all projects</button></div>
+        <div className="actions ai-save"><button disabled={!dirty || busy} onClick={() => {setChanges({});setReviewedRevisions(undefined);setReviewedSharedRevision(undefined);}}>Discard changes</button>
+          <button className="primary" disabled={!Object.keys(defaults).length || busy || !projects.length || (changes.daily_limit !== undefined && (changes.daily_limit < 1 || changes.daily_limit > 30 || !Number.isInteger(changes.daily_limit)))} onClick={() => void save()}>Save for all projects</button></div>
         <div className="ai-settings-group"><h3>Conversation routing</h3><p>Choose a separate conversation for each project. Sending consent remains specific to that conversation.</p>
-          {projects.map(p => <div className="project-row" key={p.id}><div className="project-identity"><strong>{p.name}</strong><small>{values[p.id]?.config.chat_url ? values[p.id].config.chat_send_enabled ? 'Chat assigned · sending allowed' : 'Chat assigned · sending off' : 'Chat not assigned'}</small></div><button disabled={busy} onClick={() => choose(p.id)}>Configure</button></div>)}
+          {projects.map(p => <div className="project-row" key={p.id}><div className="project-identity"><strong>{p.name}</strong><small>{values[p.id]?.shared?.overrides.length ? 'Custom override · ' : ''}{values[p.id]?.config.chat_url ? values[p.id].config.chat_send_enabled ? 'Chat assigned · sending allowed' : 'Chat assigned · sending off' : 'Chat not assigned'}</small></div><button disabled={busy} onClick={() => choose(p.id)}>Configure</button></div>)}
         </div>
       </section>
     </div>}

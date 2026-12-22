@@ -759,8 +759,9 @@ def restart_app_script():
 def inherit(db, identifier):
     """New projects take the owner's configured default access profile while owner host access is on."""
     record = setting(db, KEY, {})
-    default = record.get("default_profile", "full_development")
-    if record.get("enabled") and default:
+    shared = setting(db, "development_shared", {})
+    default = shared.get("profile", record.get("default_profile", "full_development"))
+    if "profile" in shared or (record.get("enabled") and default):
         current = permissions.development(db, identifier)
         put_setting(db, "development_access:" + identifier, {"profile": default, "revision": current["revision"] + 1})
 

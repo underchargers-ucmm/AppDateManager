@@ -87,6 +87,113 @@ def save(name, policy, expected, routine=False, selected=None):
                 raise ValueError("Choose supported operation grants")
         current = {"revision": expected + 1, "projects": {p: sorted(set(v)) for p, v in policy.items()},
                    "known_operations": sorted(OPERATIONS)}
+        if previous.get("shared"):
+            current["shared"] = previous["shared"]
+            for project in set(previous.get("projects", {})) | set(current["projects"]):
+                if previous.get("projects", {}).get(project) != current["projects"].get(project):
+                    mark_grant_overrides(current["shared"], project, previous.get("projects", {}).get(project), current["projects"].get(project))
+        put_setting(db, key(name), current)
+        return current
+
+
+MEMBER = "@member"
+
+
+def grant_value(grants, operation):
+    return grants is not None if operation == MEMBER else operation in (grants or [])
+
+
+def mark_grant_overrides(shared, project, before, after):
+    defaults = shared.get("defaults", {})
+    overrides = dict(shared.get("overrides", {}).get(project, {}))
+    fields = OPERATIONS | {MEMBER}
+    for op in fields:
+        # Revoking membership is not an edit to the exact operation exceptions.
+        if after is None and op != MEMBER:
+            continue
+        old, new = grant_value(before, op), grant_value(after, op)
+        if old != new or (before is None and after is not None and op in defaults):
+            if op in defaults and new == defaults[op]:
+                overrides.pop(op, None)
+            else:
+                overrides[op] = new
+    shared.setdefault("overrides", {})[project] = overrides
+
+
+def apply_grant_defaults(grants, defaults, overrides):
+    member = overrides.get(MEMBER, defaults.get(MEMBER, grants is not None))
+    if not member:
+        return None
+    result = set(grants or []) & OPERATIONS
+    for op, enabled in {**defaults, **overrides}.items():
+        if op in OPERATIONS:
+            if enabled:
+                result.add(op)
+            else:
+                result.discard(op)
+    return sorted(result)
+
+
+def save_scoped(name, expected, scope, projects, changes, project_ids, confirmed, inherit=False):
+    """Materialize shared defaults into the existing per-project grant map, keeping exceptions."""
+    if confirmed is not True or type(expected) is not int or not isinstance(changes, dict):
+        raise ValueError("Review the exact permission changes locally.")
+    if any(op not in OPERATIONS | {MEMBER} or type(value) is not bool for op, value in changes.items()):
+        raise ValueError("Choose supported shared grants.")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        previous = setting(db, key(name), {})
+        if expected != previous.get("revision", 0):
+            raise ValueError("The permission profile changed. Reload it before saving.")
+        policy = dict(previous.get("projects", {}))
+        if not previous and name in PREFIXES:
+            try:
+                source, _ = read_config(tunnel_file(name))
+                _, scopes, operations, _ = edit_config(source, name)
+                policy = {p: operations for p in scopes}
+            except (ValueError, OSError):
+                pass
+        configured = {row["id"] for row in db.execute("SELECT id FROM projects")}
+        shared = previous.get("shared", {"defaults": {}, "overrides": {}})
+        defaults = {op: value for op, value in shared.get("defaults", {}).items()
+                    if op in OPERATIONS | {MEMBER}}
+        shared["defaults"] = defaults
+        overrides = shared.setdefault("overrides", {})
+        if scope == "*":
+            if not isinstance(project_ids, list) or set(project_ids) != configured or not configured:
+                raise ValueError("Project list changed. Reload and review.")
+            defaults.update(changes)
+            for project in sorted(configured):
+                result = apply_grant_defaults(policy.get(project), defaults, overrides.get(project, {}))
+                if result is None:
+                    policy.pop(project, None)
+                else:
+                    policy[project] = result
+        else:
+            project_row(db, scope)
+            before = policy.get(scope)
+            if inherit:
+                if not defaults:
+                    raise ValueError("Save shared permissions first.")
+                result = apply_grant_defaults(before, defaults, {})
+                overrides.pop(scope, None)
+            else:
+                if not isinstance(projects, dict):
+                    raise ValueError("Choose grants for this project.")
+                result = projects.get(scope)
+                if result is not None:
+                    if not isinstance(result, list) or any(not isinstance(op, str) or op not in OPERATIONS for op in result):
+                        raise ValueError("Choose supported operation grants.")
+                    result = sorted(set(result))
+                mark_grant_overrides(shared, scope, before, result)
+            if result is None:
+                policy.pop(scope, None)
+            else:
+                policy[scope] = result
+        # Obsolete projects/operations cannot be authorized accidentally.
+        policy = {p: sorted(set(ops) & OPERATIONS) for p, ops in policy.items() if p in configured}
+        current = {"revision": expected + 1, "projects": policy, "known_operations": sorted(OPERATIONS),
+                   "shared": {"defaults": defaults, "overrides": {p: v for p, v in overrides.items() if p in configured and v}}}
         put_setting(db, key(name), current)
         return current
 
@@ -299,14 +406,16 @@ def development_status(project):
         project_row(db, project)
         record = development(db, project)
         available = effective(db, project, [])
-    return {**record, "profiles": list(PROFILES), "automatic": sorted(available),
+        shared = setting(db, "development_shared", {})
+    return {**record, "shared": {"configured": "profile" in shared, "profile": shared.get("profile"),
+                                  "overridden": project in shared.get("overrides", []), "revision": shared.get("revision", 0)}, "profiles": list(PROFILES), "automatic": sorted(available),
             "requires_separate_grant": sorted(OPERATIONS - available),
             "consequential": sorted(CONSEQUENTIAL),
             "profile_operations": {name: sorted(profile_operations(name)) for name in PROFILES},
             "interactive_platform": sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK)}
 
 
-def set_development(project, profile, expected, confirmed):
+def set_development(project, profile, expected, confirmed, as_override=False):
     if (profile is not None and profile not in PROFILES) or confirmed is not True or type(expected) is not int:
         raise ValueError("Review and confirm the project access profile locally")
     with database() as db:
@@ -315,12 +424,21 @@ def set_development(project, profile, expected, confirmed):
         current = development(db, project)
         if current["revision"] != expected:
             raise ValueError("Project authorization changed. Reload it before saving.")
+        shared = setting(db, "development_shared", {})
+        if "profile" in shared or as_override:
+            overrides = set(shared.get("overrides", []))
+            if "profile" in shared and profile == shared["profile"]:
+                overrides.discard(project)
+            else:
+                overrides.add(project)
+            shared["overrides"] = sorted(overrides)
+            put_setting(db, "development_shared", shared)
         put_setting(db, "development_access:" + project, {"profile": profile, "revision": expected + 1})
         db.execute("UPDATE development_approvals SET state='revoked' WHERE project=? AND state='pending'", (project,))
     return development_status(project)
 
 
-def set_development_all(revisions, profile, confirmed):
+def set_development_all(revisions, profile, confirmed, shared_revision=None):
     if (confirmed is not True or (profile is not None and profile not in PROFILES)
             or not isinstance(revisions, dict)):
         raise ValueError("Review and confirm the shared access profile locally")
@@ -329,14 +447,20 @@ def set_development_all(revisions, profile, confirmed):
         projects = {row["id"] for row in db.execute("SELECT id FROM projects")}
         if not projects or set(revisions) != projects:
             raise ValueError("Project list changed. Reload and review.")
+        shared = setting(db, "development_shared", {})
+        if shared_revision is not None and shared_revision != shared.get("revision", 0):
+            raise ValueError("Shared access changed. Reload and review.")
+        overrides = set(shared.get("overrides", []))
         for project in sorted(projects):
             current = development(db, project)
             expected = revisions[project]
             if type(expected) is not int or current["revision"] != expected:
                 raise ValueError("Project authorization changed. Reload it before saving.")
-            if current["profile"] != profile:
+            if project not in overrides and current["profile"] != profile:
                 put_setting(db, "development_access:" + project, {"profile": profile, "revision": expected + 1})
                 db.execute("UPDATE development_approvals SET state='revoked' WHERE project=? AND state='pending'", (project,))
+        put_setting(db, "development_shared", {"profile": profile, "overrides": sorted(overrides),
+                                               "revision": shared.get("revision", 0) + 1})
     return {project: development_status(project) for project in projects}
 
 

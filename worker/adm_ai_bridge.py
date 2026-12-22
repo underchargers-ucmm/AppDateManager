@@ -142,7 +142,7 @@ def validate_config(enabled, browser_enabled, daily_limit, rules, revision, conf
 
 
 def configure(project, enabled, browser_enabled, daily_limit, rules, revision, confirmed, browser_profile="",
-              review_mode="chat", chat_url="", chat_send_enabled=False):
+              review_mode="chat", chat_url="", chat_send_enabled=False, as_override=False):
     result = validate_config(enabled, browser_enabled, daily_limit, rules, revision, confirmed, browser_profile,
                              review_mode, chat_url, chat_send_enabled)
     with database() as db:
@@ -155,6 +155,18 @@ def configure(project, enabled, browser_enabled, daily_limit, rules, revision, c
         current = {**DEFAULT, **setting(db, "ai_bridge:" + project, {})}
         if current["revision"] != revision:
             raise ValueError("AI workspace authorization changed. Reload and review.")
+        shared = setting(db, "ai_bridge_shared", {})
+        defaults = shared.get("defaults", {})
+        overrides = set(shared.get("overrides", {}).get(project, []))
+        for field in (SHARED_CONFIG if as_override else defaults):
+            if result[field] != current[field]:
+                if field in defaults and result[field] == defaults[field]:
+                    overrides.discard(field)
+                else:
+                    overrides.add(field)
+        if defaults or overrides:
+            shared.setdefault("overrides", {})[project] = sorted(overrides)
+            put_setting(db, "ai_bridge_shared", shared)
         put_setting(db, "ai_bridge:" + project, result)
     return result
 
@@ -162,33 +174,71 @@ def configure(project, enabled, browser_enabled, daily_limit, rules, revision, c
 SHARED_CONFIG = frozenset({"enabled", "browser_enabled", "browser_profile", "daily_limit", "rules", "review_mode"})
 
 
-def configure_all(revisions, changes, confirmed):
-    """Owner-local atomic change across the exact reviewed set of projects."""
+def shared_status(project):
+    with database() as db:
+        project_row(db, project)
+        shared = setting(db, "ai_bridge_shared", {})
+        return {"defaults": shared.get("defaults", {}), "revision": shared.get("revision", 0),
+                "overrides": shared.get("overrides", {}).get(project, [])}
+
+
+def apply_shared_config(db, project, current, defaults, overrides):
+    merged = {**current, **{k: v for k, v in defaults.items() if k not in overrides}}
+    if (not merged["enabled"] or not merged["browser_enabled"]
+            or merged["review_mode"] != current["review_mode"]
+            or merged["browser_profile"] != current["browser_profile"]):
+        merged["chat_send_enabled"] = False
+    if merged != current:
+        result = validate_config(**merged, confirmed=True)
+        put_setting(db, "ai_bridge:" + project, result)
+        return result
+    return current
+
+
+def configure_all(revisions, changes, confirmed, shared_revision=None):
+    """Save a shared default, applying it to all current projects except explicit field overrides."""
     if (confirmed is not True or not isinstance(revisions, dict) or not isinstance(changes, dict)
             or not changes or not set(changes) <= SHARED_CONFIG):
         raise ValueError("Review shared settings locally. Chat URLs and sending consent are project-specific.")
+    # Validate the shared values even if all projects happen to override them.
+    validate_config(**{**DEFAULT, **changes}, confirmed=True)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         projects = {row["id"] for row in db.execute("SELECT id FROM projects")}
         if not projects or set(revisions) != projects:
             raise ValueError("Project list changed. Reload and review.")
+        shared = setting(db, "ai_bridge_shared", {})
+        if shared_revision is not None and shared_revision != shared.get("revision", 0):
+            raise ValueError("Shared reviewer settings changed. Reload and review.")
+        defaults = {**shared.get("defaults", {}), **changes}
+        overrides = shared.get("overrides", {})
         results = {}
         for project in sorted(projects):
             current = {**DEFAULT, **setting(db, "ai_bridge:" + project, {})}
             if type(revisions[project]) is not int or current["revision"] != revisions[project]:
                 raise ValueError("AI workspace authorization changed. Reload and review.")
-            merged = {**current, **changes}
-            if (not merged["enabled"] or not merged["browser_enabled"]
-                    or merged["review_mode"] != current["review_mode"]
-                    or merged["browser_profile"] != current["browser_profile"]):
-                merged["chat_send_enabled"] = False
-            if merged != current:
-                result = validate_config(**merged, confirmed=True)
-                put_setting(db, "ai_bridge:" + project, result)
-            else:
-                result = current
-            results[project] = result
+            results[project] = apply_shared_config(db, project, current, defaults, set(overrides.get(project, [])))
+        put_setting(db, "ai_bridge_shared", {"defaults": defaults, "overrides": overrides,
+                                             "revision": shared.get("revision", 0) + 1})
     return results
+
+
+def inherit_shared(project, revision, shared_revision, confirmed):
+    if confirmed is not True:
+        raise ValueError("Review the shared settings locally.")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        project_row(db, project)
+        current = {**DEFAULT, **setting(db, "ai_bridge:" + project, {})}
+        shared = setting(db, "ai_bridge_shared", {})
+        if current["revision"] != revision or shared.get("revision", 0) != shared_revision:
+            raise ValueError("Settings changed. Reload and review.")
+        if not shared.get("defaults"):
+            raise ValueError("Save shared settings first.")
+        result = apply_shared_config(db, project, current, shared["defaults"], set())
+        shared.get("overrides", {}).pop(project, None)
+        put_setting(db, "ai_bridge_shared", shared)
+    return result
 
 
 def clean_text(value, limit, blank=False):

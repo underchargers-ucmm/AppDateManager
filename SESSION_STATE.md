@@ -1,5 +1,10 @@
 # Repository Session State
 
+## 0.5.16 — shared settings with project overrides
+
+- Owner requested a single shared default with individual project exceptions across AI Workspace, Projects Access and MCP Permissions. Defaults and exceptions persist locally; a later shared save preserves explicit exceptions. Existing grants remain untouched until the owner saves; chat destinations and send consent are still independent. No backend or emulator changes. New project membership and sensitive grants still require a reviewed save.
+- Validation: focused worker regression and actual React synthetic fixtures; native update uses existing supervised test/build/rollback workflow. Synthetic UI testing does not establish a live signed-in chat round trip.
+
 ## 0.5.14 — AI Workspace UX polish, before native install
 
 - Owner approved installing 0.5.14 with Unslop/Ponytail UI polish. Scoped to AI Workspace and its module guide; existing ADM theme, authentication, browser consent, MCP grants, queue logic and project settings unchanged. Before screenshot of the actual rendered React component with synthetic records showed inline, clipped fields, repeated heading and decision inbox below permissions. Now decision inbox and reviewer setup have a responsive grid, labeled full-width fields, semantic states, native filter, concise grouped settings, local confirmation, explicit draft/save/cancel and error feedback. Refresh preserves unsaved changes. Copy is available for awaiting prompts; uncertain sends are not encouraged to retry.

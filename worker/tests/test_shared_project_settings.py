@@ -57,3 +57,57 @@ class SharedProjectSettings(unittest.TestCase):
         self.assertEqual({p:permissions.development_status(p) for p in before}, before)
         result = permissions.set_development_all(revisions, "standard_development", True)
         self.assertTrue(all(result[p]["profile"] == "standard_development" for p in result))
+
+    def test_ai_individual_exception_survives_later_save_all(self):
+        common = {"rules":"Shared", "daily_limit":12, "enabled":True}
+        base = bridge.configure_all(self.revisions, common, True)
+        before = base[self.a]
+        bridge.configure(self.a, before["enabled"], before["browser_enabled"], 4,
+                         before["rules"], before["revision"], True)
+        self.assertEqual(bridge.shared_status(self.a)["overrides"], ["daily_limit"])
+        versions = {p:bridge._config(p)["revision"] for p in self.revisions}
+        result = bridge.configure_all(versions, {"rules":"New shared", "daily_limit":8}, True, 1)
+        self.assertEqual(result[self.a]["daily_limit"],4)
+        self.assertEqual(result[self.b]["daily_limit"],8)
+        self.assertTrue(all(result[p]["rules"] == "New shared" for p in result))
+        restored=bridge.inherit_shared(self.a,result[self.a]["revision"],2,True)
+        self.assertEqual(restored["daily_limit"],8)
+        self.assertEqual(bridge.shared_status(self.a)["overrides"],[])
+        self.assertEqual(bridge._config(self.b),result[self.b])
+
+    def test_profile_exception_survives_later_shared_default(self):
+        initial={p:permissions.development_status(p)["revision"] for p in self.revisions}
+        result=permissions.set_development_all(initial,"standard_development",True)
+        a=permissions.set_development(self.a,"read_only",result[self.a]["revision"],True)
+        self.assertTrue(a["shared"]["overridden"])
+        result=permissions.set_development_all({p:permissions.development_status(p)["revision"] for p in initial},"full_development",True,1)
+        self.assertEqual(result[self.a]["profile"],"read_only")
+        self.assertEqual(result[self.b]["profile"],"full_development")
+        again=permissions.set_development(self.a,"full_development",result[self.a]["revision"],True)
+        self.assertFalse(again["shared"]["overridden"])
+
+    def test_mcp_shared_defaults_and_individual_exceptions(self):
+        ids=[self.a,self.b]
+        p="fixture"
+        base=permissions.save_scoped(p,0,"*",{},{"@member":True,"run_tests":True,"start_build":False},ids,True)
+        self.assertTrue(all(base["projects"][x]==["run_tests"] for x in ids))
+        # Project A explicitly denies run_tests. Other permissions still follow all-project settings.
+        one=permissions.save_scoped(p,1,self.a,{self.a:[]},{},ids,True)
+        self.assertEqual(one["shared"]["overrides"][self.a],{"run_tests": False})
+        later=permissions.save_scoped(p,2,"*",{},{"run_tests":True,"start_build":True},ids,True)
+        self.assertEqual(later["projects"][self.a],["start_build"])
+        self.assertEqual(later["projects"][self.b],["run_tests","start_build"])
+        with self.assertRaises(ValueError):
+            permissions.save_scoped(p,2,"*",{},{"start_build":False},ids,True)
+        with self.assertRaises(ValueError):
+            permissions.save_scoped(p,3,"*",{},{"publish_ota":True},[self.a],True)
+        self.assertEqual(permissions.grants(p),later)
+        restored=permissions.save_scoped(p,3,self.a,{}, {}, ids, True, True)
+        self.assertEqual(restored["projects"][self.a],restored["projects"][self.b])
+        self.assertNotIn(self.a,restored["shared"]["overrides"])
+        # Selectively excluding one project remains an exception after a shared Save All.
+        removed=permissions.save_scoped(p,4,self.a,{}, {}, ids, True)
+        self.assertNotIn(self.a,removed["projects"])
+        again=permissions.save_scoped(p,5,"*",{},{"@member":True},ids,True)
+        self.assertNotIn(self.a,again["projects"])
+        self.assertIn(self.b,again["projects"])

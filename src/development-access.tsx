@@ -4,6 +4,7 @@ import {useEffect, useState} from 'react';
 import {adm, stamp, type Project} from './adm';
 
 export type Access = {profile: string | null; revision: number; automatic: string[]; requires_separate_grant: string[];
+  shared?: {configured:boolean;profile:string|null;overridden:boolean;revision:number};
   consequential: string[]; profile_operations: Record<string, string[]>; interactive_platform: boolean};
 export const accessNames: Record<string, string> = {
   read_only: 'Read Only', standard_development: 'Standard Development', full_development: 'Full Development Access',
@@ -38,12 +39,20 @@ export function DevelopmentAccess({project}: {project: Project}) {
           const changes = added.length ? '\n\nAdds ' + added.map(name => name.replaceAll('_', ' ')).join(', ') : '';
           if (!await confirmAction(`Apply ${accessNames[selection] ?? 'existing permission grants'} to ${project.name}?` + changes)) return;
           setBusy(true); setError(''); setNotice('');
-          try {setStatus(await adm<Access>('save_project_access', {project: project.id, profile: selection || null, revision: status.revision, confirmed: true})); setNotice('Project access saved.');}
+          try {setStatus(await adm<Access>('save_project_access', {project: project.id, profile: selection || null, revision: status.revision, confirmed: true, as_override:true})); setNotice('Project access saved.');}
           catch (reason) {setError(String(reason));}
           finally {setBusy(false);}
         }}>Save access</button>
       </div>
       <small>{status.profile ? accessNames[status.profile] : 'Using existing tunnel grants'}</small>
+      {status.shared?.configured && <div className="actions"><small>{status.shared.overridden ? 'Custom project override' : 'Shared access default'}</small>
+        <button disabled={busy || (!status.shared.overridden && status.profile === status.shared.profile)} onClick={async()=>{
+          if(!await confirmAction('Use the saved shared access profile for this project?'))return;
+          setBusy(true);setError('');setNotice('');
+          try{const next=await adm<Access>('save_project_access',{project:project.id,profile:status.shared!.profile,revision:status.revision,confirmed:true});
+            setStatus(next);setSelection(next.profile ?? '');setNotice('Shared access restored.');}
+          catch(e){setError(String(e));}finally{setBusy(false);}
+        }}>Use shared settings</button></div>}
       {status.profile === 'full_development' && !status.interactive_platform && <p className="error">Interactive PTY requires the macOS sandbox runtime.</p>}
       <details><summary>Permission diagnostics</summary>
         <p><b>Profile operations</b> {status.automatic.map(name => name.replaceAll('_', ' ')).join(', ') || 'None'}</p>
@@ -69,26 +78,26 @@ export function AllDevelopmentAccess({projects}: {projects: Project[]}) {
     return () => {live=false;};
   }, [ids]);
   const rows=Object.values(statuses ?? {});
-  const saved=rows.every(row => row.profile === rows[0]?.profile) ? rows[0]?.profile ?? '' : undefined;
+  const saved=rows[0]?.shared?.configured ? rows[0].shared.profile ?? '' : rows.every(row => row.profile === rows[0]?.profile) ? rows[0]?.profile ?? '' : undefined;
   const current=selection ?? saved;
   const save=async () => {
-    if(!statuses || selection === undefined || busy) return;
-    if(!await confirmAction(`Apply ${accessNames[selection] ?? 'existing permission grants'} to all ${projects.length} configured projects? This changes project access profiles, not the action-level approvals or individual tunnel membership.`))return;
+    if(!statuses || current === undefined || busy) return;
+    if(!await confirmAction(`Save ${accessNames[current] ?? 'existing permission grants'} as the shared default for ${projects.length} configured projects? Individual overrides stay unchanged. This changes project access profiles, not the action-level approvals or individual tunnel membership.`))return;
     setBusy(true);setError('');setNotice('');
     try {
-      setStatuses(await adm<Record<string,Access>>('save_all_project_access',{revisions:Object.fromEntries(Object.entries(statuses).map(([id,value]) => [id,value.revision])),profile:selection || null,confirmed:true}));
+      setStatuses(await adm<Record<string,Access>>('save_all_project_access',{revisions:Object.fromEntries(Object.entries(statuses).map(([id,value]) => [id,value.revision])),profile:current || null,shared_revision:rows[0]?.shared?.revision ?? 0,confirmed:true}));
       setSelection(undefined);setNotice('Shared access profile saved for all projects.');
     }catch(e){setError(String(e));}finally{setBusy(false);}
   };
   return <section className="panel" data-adm-private><div className="section-heading"><div><ModuleTitle topic="Project access" icon="Shield"/><small>All projects · shared access profile</small></div></div>
     {error && <p className="error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
-    {statuses && <><p>Choose an access profile once for every configured project. Existing different profiles stay unchanged until you save.</p>
+    {statuses && <><p>Save one access profile for all projects. Individual overrides are preserved; use shared settings on a project to remove its exception.</p>
       <label className="ai-field">Access profile<select disabled={busy} value={current ?? '__mixed__'} onChange={e=>setSelection(e.target.value)}>
         {current === undefined && <option value="__mixed__" disabled>Different profiles</option>}
         {Object.entries({'':'Existing permission grants',...accessNames}).map(([value,label])=><option key={value} value={value}>{label}</option>)}
       </select></label>
-      <button className="primary" disabled={busy || !projects.length || selection === undefined || selection === saved} onClick={()=>void save()}>Save access for all projects</button>
-      <details><summary>Current project profiles</summary>{projects.map(p=><p key={p.id}>{p.name} · {accessNames[statuses[p.id]?.profile ?? ''] ?? 'Existing permission grants'}</p>)}</details>
+      <button className="primary" disabled={busy || !projects.length || current === undefined} onClick={()=>void save()}>Save access for all projects</button>
+      <details><summary>Current project profiles</summary>{projects.map(p=><p key={p.id}>{p.name} · {accessNames[statuses[p.id]?.profile ?? ''] ?? 'Existing permission grants'}{statuses[p.id]?.shared?.overridden ? ' · Custom override' : ''}</p>)}</details>
     </>}
   </section>;
 }

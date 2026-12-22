@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.16
+
+- Persistent All projects defaults for AI reviewer settings, development access and MCP permissions. Save all preserves individual project overrides; Use shared settings removes an exception. Shared saves are revision-checked and limited to reviewed project scope. Project-specific chat destinations and send consent remain independent.
+
 ## 0.5.15
 
 - Default workspace scope is All projects, without silently picking the first project. AI Workspace combines decision queues and edits shared reviewer settings; MCP access and project profiles have an All projects editor with mixed-state grants and a single reviewed save. Chat destinations, send consent, environment credentials, file roots and device/build operations remain project-specific. Existing grants are unchanged until saved.

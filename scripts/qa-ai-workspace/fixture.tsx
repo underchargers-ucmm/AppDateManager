@@ -14,7 +14,7 @@ let state=JSON.parse(sessionStorage.getItem('fixture-state')||'null')||{config,r
  fixture.calls.push({action,data});
  if(action==='ai_bridge_status')return structuredClone(state);
  if(action==='ai_bridge_browser_profiles')return [{id:'Profile 3',name:'IT'},{id:'Default',name:'Personal'}];
- if(action==='ai_bridge_configure'){if(fixture.fail)throw Error('Synthetic save failure');await new Promise(r=>setTimeout(r,250));state.config={...data,revision:state.config.revision+1};delete state.config.project;delete state.config.confirmed;sessionStorage.setItem('fixture-state',JSON.stringify(state));return state.config;}
+ if(action==='ai_bridge_configure'){if(fixture.fail)throw Error('Synthetic save failure');await new Promise(r=>setTimeout(r,250));state.config={...data,revision:state.config.revision+1};delete state.config.project;delete state.config.confirmed;delete state.config.as_override;sessionStorage.setItem('fixture-state',JSON.stringify(state));return state.config;}
  if(action==='ai_bridge_owner_note'){const row=state.requests.find(r=>r.request_id===data.request_id);row.state='owner_reviewed';row.response={recommendation:'owner_reviewed',reason:data.instruction,next_safe_steps:[]};sessionStorage.setItem('fixture-state',JSON.stringify(state));return row;}
  if(action==='browser_status')return {enabled:false,origin:null,runtime_present:false,runs:[]};
  if(action==='ai_bridge_browser')return {launch_requested:true};

@@ -1537,8 +1537,8 @@ def call(action, data):
         if action == "save_all_project_access":
             if data.get("_actor"):
                 raise ValueError("Review shared access locally in ADM.")
-            return adm_permissions.set_development_all(data["revisions"], data["profile"], data.get("confirmed"))
-        return adm_permissions.set_development(data["project"], data["profile"], data["revision"], data.get("confirmed"))
+            return adm_permissions.set_development_all(data["revisions"], data["profile"], data.get("confirmed"), data.get("shared_revision"))
+        return adm_permissions.set_development(data["project"], data["profile"], data["revision"], data.get("confirmed"), data.get("as_override") is True)
     if action == "interactive_shell":
         import adm_shell
         return adm_shell.request(data["operation"], data)
@@ -1603,10 +1603,17 @@ def call(action, data):
         if action == "ai_bridge_configure_all":
             if data.get("_actor"):
                 raise ValueError("Review shared AI settings locally in ADM.")
-            return bridge.configure_all(data["revisions"], data["changes"], data.get("confirmed"))
+            return bridge.configure_all(data["revisions"], data["changes"], data.get("confirmed"), data.get("shared_revision"))
         project = data["project"]
         if action == "ai_bridge_status":
-            return bridge.status(project, data.get("request_id"))
+            result = bridge.status(project, data.get("request_id"))
+            if not data.get("_actor") and not data.get("request_id"):
+                result["shared"] = bridge.shared_status(project)
+            return result
+        if action == "ai_bridge_inherit":
+            if data.get("_actor"):
+                raise ValueError("Review shared settings locally in ADM.")
+            return bridge.inherit_shared(project, data["revision"], data["shared_revision"], data.get("confirmed"))
         if action == "ai_bridge_browser_profiles":
             if data.get("_actor"):
                 raise ValueError("Select a Chrome profile locally in ADM.")
@@ -1617,7 +1624,7 @@ def call(action, data):
             return bridge.configure(project, data["enabled"], data["browser_enabled"],
                                     data["daily_limit"], data.get("rules", ""), data["revision"], data.get("confirmed"),
                                     data.get("browser_profile", ""), data.get("review_mode", "chat"),
-                                    data.get("chat_url", ""), data.get("chat_send_enabled", False))
+                                    data.get("chat_url", ""), data.get("chat_send_enabled", False), data.get("as_override") is True)
         if action == "ai_bridge_submit":
             return bridge.submit(project, data["request_id"], data["kind"], data["question"],
                                  data.get("evidence", ""), data["requires_owner"], data.get("sha"), data.get("_actor"))
@@ -1818,6 +1825,12 @@ def call(action, data):
             return permissions.status(name)
         if action == "mcp_permissions_attach":
             return permissions.attach(name)
+        if "scope" in data:
+            if data.get("_actor"):
+                raise ValueError("Review grant changes locally in ADM.")
+            return permissions.save_scoped(name, data["revision"], data["scope"], data.get("projects", {}),
+                                           data.get("changes", {}), data.get("project_ids"), data.get("confirmed"),
+                                           data.get("inherit") is True)
         return permissions.save(name, data["projects"], data["revision"], data.get("routine") is True, data.get("selected"))
     if action == "inspect_artifact":
         import adm_artifacts

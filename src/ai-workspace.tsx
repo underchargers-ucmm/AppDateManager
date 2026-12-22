@@ -9,7 +9,8 @@ export type ChromeProfile = {id: string; name: string};
 type Decision = {project: string; request_id: string; request_sha256: string; state: string; created: number; policy_current: boolean; chat_prompt?: string; chat_url?: string;
   request: {kind: string; question: string; evidence: string; requires_owner: boolean; sha?: string};
   response?: {recommendation: string; reason: string; next_safe_steps: string[]}};
-export type Workspace = {config: Config; codex_available: boolean; requests: Decision[]};
+export type SharedReviewer = Partial<Pick<Config, "enabled"|"browser_enabled"|"browser_profile"|"review_mode"|"daily_limit"|"rules">>;
+export type Workspace = {config: Config; codex_available: boolean; requests: Decision[]; shared?: {defaults: SharedReviewer; revision: number; overrides: string[]}};
 export const pending = new Set(['running','awaiting_chat','chat_sending','chat_sent','chat_uncertain']);
 export const needsOwner = (item: Decision) => ['deferred','failed'].includes(item.state);
 const states: Record<string, [string, string]> = {
@@ -71,13 +72,17 @@ export function AiWorkspace({project}: {project: Project}) {
         + (draft.chat_send_enabled ? 'Allow prepared QA questions in this exact chat only. Confirm it is open in the selected profile. Chrome Automation and JavaScript permissions require local approval. No transcript reads.' : 'Prepared prompts only; no automatic browser send.')
       : 'Use the independent Codex CLI reviewer without conversation history.';
     if (!await confirmAction('Save permissions for ' + project.name + ' only? Owner-only requests remain deferred.\n\n' + browser + '\n' + mode)) return;
-    await act('ai_bridge_configure', {...draft, confirmed: true}, 'Project permissions saved.', true);
+    await act('ai_bridge_configure', {...draft, confirmed: true, as_override:true}, 'Project permissions saved.', true);
   };
   const record = async (item: Decision) => {
     const instruction = notes[item.request_id]?.trim();
     if (!instruction || !await confirmAction('Record your instruction for this exact request? This does not execute a change or replace required provider approvals.')) return;
     await act('ai_bridge_owner_note', {request_id: item.request_id, request_sha256: item.request_sha256,
       instruction, confirmed: true}, 'Owner instruction recorded.');
+  };
+  const inherit = async () => {
+    if (!value?.shared || !await confirmAction('Use the saved shared reviewer settings for this project? The conversation URL stays assigned. A changed browser or reviewer mode can require sending consent again.')) return;
+    await act('ai_bridge_inherit', {revision:value.config.revision, shared_revision:value.shared.revision, confirmed:true}, 'Shared settings restored.', true);
   };
   const requests = value?.requests ?? [];
   const waiting = requests.filter(item => pending.has(item.state));
@@ -146,6 +151,10 @@ export function AiWorkspace({project}: {project: Project}) {
       </section>
       <section className="panel ai-settings">
         <div className="section-heading"><h2>Reviewer setup</h2>{dirty && <span className="status queued">Unsaved</span>}</div>
+        {!!Object.keys(value.shared?.defaults ?? {}).length && <div className="ai-settings-group">
+          <small>{value.shared?.overrides.length ? 'Project override · '+value.shared.overrides.length+' custom settings' : 'Shared reviewer defaults'}</small>
+          <button disabled={busy || dirty || (!value.shared?.overrides.length && Object.entries(value.shared?.defaults ?? {}).every(([key,val]) => value.config[key as keyof Config] === val))} onClick={() => void inherit()}>Use shared settings</button>
+        </div>}
         <label className="toggle ai-check"><input type="checkbox" checked={draft.enabled} disabled={busy}
           onChange={e => setDraft({...draft, enabled:e.target.checked, chat_send_enabled:e.target.checked && draft.chat_send_enabled})}/> Enable reviewer</label>
         <p>Routine, reversible QA only. No model requests while idle.</p>
