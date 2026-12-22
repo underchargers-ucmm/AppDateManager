@@ -33,7 +33,7 @@ ADM records which Git folder it last imported: its path, creation time, inode, b
 
 Every imported branch, not only the tracked one, must contain its earlier tip. ADM refuses unrelated or rewound history and names the branch. To enroll a different path or branch, enroll a new project. MCP callers cannot stage, approve or reject a replacement, and see no paths or folder IDs.
 
-ADM 0.5.20 and earlier recorded the volume number instead of the creation time. macOS can change that number when it restarts, so a project could be blocked although nobody touched its repository. After the update, a project whose recorded number still matches is upgraded on its next refresh. A project that is already blocked needs one review, which reports the same folder on disk. Older revisions that ran only through Full Development may need their own execution approval after that.
+ADM 0.5.20 and earlier recorded the volume number instead of the creation time. macOS can change that number when it restarts, so a project could be blocked although nobody touched its repository. After the update, a project whose recorded number still matches is upgraded on its next refresh. A project that is already blocked needs one review, which reports that only the volume number differs. Older revisions that ran only through Full Development may need their own execution approval after that.
 
 ## Bundle handoffs and split files
 

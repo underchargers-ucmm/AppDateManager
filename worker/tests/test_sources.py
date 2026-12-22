@@ -349,6 +349,10 @@ class SourceTests(unittest.TestCase):
                 sources.refresh(store.project_row(db, p))
             with self.assertRaisesRegex(ValueError, "Approve execution"):
                 self.call("queue", p, kind="tests")
+            self.call("queue", p, kind="fetch")  # Already waiting when the owner approves.
+            pending = self.stage(p, first)["pending"]
+            self.assertIn("different Git folder", pending["replacement"]["warnings"][0])
+            self.assertEqual(self.apply(p, pending)["head"], first)
 
     def test_device_number_receipts_upgrade_only_on_an_exact_match(self):
         first = self.init_git()
@@ -375,7 +379,7 @@ class SourceTests(unittest.TestCase):
             with store.database() as db, self.assertRaisesRegex(ValueError, "repository changed"):
                 sources.refresh(store.project_row(db, p))
             pending = self.stage(p, first)["pending"]
-            self.assertIn("Same folder on disk", pending["replacement"]["warnings"][0])
+            self.assertIn("only the volume number differs", pending["replacement"]["warnings"][0])
             self.apply(p, pending)
             worker.run_worker(once=True)
             self.assertFalse(self.status(p)["replaced"])

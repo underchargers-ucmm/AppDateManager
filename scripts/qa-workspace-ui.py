@@ -24,7 +24,8 @@ import time
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-SIZES = [(820, 640), (1024, 768), (1280, 800), (1440, 900), (1920, 1080), (2560, 1440)]
+SIZES = [(680, 530), (820, 640),  # 680x530 is the desktop window's minimum
+          (1024, 768), (1280, 800), (1440, 900), (1920, 1080), (2560, 1440)]
 LONG = "Regional operations console with an unusually long project name for layout checks"
 CHAT = "https://chatgpt.com/c/33333333-3333-4333-8333-333333333333"
 SHIM = """window.__calls = []; window.__TAURI_INTERNALS__ = {invoke: async (command, payload) => {
@@ -387,6 +388,16 @@ def main():
                 shots(page, fixture, args.output)
                 if args.checks:
                     checks(page, fixture, args.output)
+                    for scale in (1.25, 1.5, 2):  # Display scaling changes both density and usable size.
+                        scaled = browser.new_page(viewport={"width": int(1440 / scale), "height": int(900 / scale)}, device_scale_factor=scale)
+                        scaled.add_init_script(SHIM)
+                        scaled.goto(f"http://127.0.0.1:{server.server_port}")
+                        for name in ("Projects", "AI Workspace", "Settings", "Dashboard"):
+                            nav(scaled, name)
+                            scaled.wait_for_timeout(500)
+                            fits(scaled, (name, "scale", scale))
+                        scaled.close()
+                    print("passed: display scaling")
                 browser.close()
         finally:
             server.shutdown()

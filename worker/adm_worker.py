@@ -1545,7 +1545,8 @@ def call(action, data):
         elif action == "source_apply":
             sources.apply_candidate(project, data["sha"], data.get("checksum"), data["expected_sha"], data.get("review"))
             if sources.kind(project) == "local_git":
-                call("queue", {"project": project["id"], "kind": "fetch"})  # Re-verify through the normal refresh.
+                with contextlib.suppress(ValueError):  # Re-verify through the normal refresh, unless one is already queued.
+                    call("queue", {"project": project["id"], "kind": "fetch"})
         elif action == "source_reject":
             sources.reject_candidate(project, data["review"])
         else:

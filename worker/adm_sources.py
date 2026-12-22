@@ -609,8 +609,9 @@ def replacement_review(db, project, repo, current, pending):
     before, after = current["git_identity"], pending["git_identity"]
     span = pending["previous"] + ".." + pending["sha"]
     warnings = []
-    if before[0] == after[0] and before[2] == after[2]:
-        warnings.append("Same folder on disk; only the recorded volume number or creation time differs. macOS can renumber volumes after a restart.")
+    # Only 0.5.20 receipts hold a volume number; a different creation time means the folder was recreated.
+    if before[0] == after[0] and before[2] == after[2] and isinstance(before[1], int):
+        warnings.append("Path and folder ID are unchanged; only the volume number differs. macOS can renumber volumes after a restart.")
     else:
         warnings.append("This is a different Git folder from the one last accepted.")
     if pending["sha"] == pending["previous"]:
