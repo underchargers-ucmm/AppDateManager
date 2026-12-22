@@ -57,6 +57,7 @@ const visibleRequests: Record<string, string> = {
   device_lab_wireless: 'Submit wireless device operation', standalone_qa_approve: 'Approve QA target',
   standalone_qa_revoke: 'Revoke QA target', regression_save_local: 'Save regression policy',
   mcp_permissions_save: 'Save permissions', mcp_permissions_attach: 'Restart tunnel',
+  admin_settings_decide: 'Submit settings decision', host_maintenance_reconnect: 'Reconnect tunnel',
   save_project_access: 'Save project access', development_approval_decide: 'Submit release decision',
   device_lab_enable: 'Update device authorization', device_lab_preview_consent: 'Update preview authorization',
   device_lab_local_mirror: 'Open local preview', browser_configure: 'Update browser authorization',

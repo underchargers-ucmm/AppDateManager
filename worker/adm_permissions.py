@@ -1,4 +1,5 @@
 """Local permission profiles for the ADM MCP server and Homebrew tunnel."""
+import contextlib
 import fcntl
 import os
 import pathlib
@@ -134,14 +135,15 @@ def apply_grant_defaults(grants, defaults, overrides):
     return sorted(result)
 
 
-def save_scoped(name, expected, scope, projects, changes, project_ids, confirmed, inherit=False):
+def save_scoped(name, expected, scope, projects, changes, project_ids, confirmed, inherit=False, *, _db=None):
     """Materialize shared defaults into the existing per-project grant map, keeping exceptions."""
     if confirmed is not True or type(expected) is not int or not isinstance(changes, dict):
         raise ValueError("Review the exact permission changes locally.")
     if any(op not in OPERATIONS | {MEMBER} or type(value) is not bool for op, value in changes.items()):
         raise ValueError("Choose supported shared grants.")
-    with database() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with (database() if _db is None else contextlib.nullcontext(_db)) as db:
+        if _db is None:
+            db.execute("BEGIN IMMEDIATE")
         previous = setting(db, key(name), {})
         if expected != previous.get("revision", 0):
             raise ValueError("The permission profile changed. Reload it before saving.")
@@ -315,6 +317,8 @@ def status(name):
     known = policy.get("known_operations", attach["legacy_operations"])
     with database() as db:
         actual = {project: effective(db, project, ops) for project, ops in configured.items()}
+    import adm_host
+    work_agent = adm_host.launchd("com.adm.tunnel-work")
     return {**attach, **policy, "revision": policy.get("revision", 0),
             "routine": sorted(ROUTINE), "approval": sorted(APPROVAL),
             "available_operations": sorted(OPERATIONS),
@@ -323,7 +327,8 @@ def status(name):
             "new_approval": sorted(APPROVAL - set(known)),
             "project_diagnostics": {p: operation_diagnostics(ops, known) for p, ops in actual.items()},
             "development_profiles": {p: development_status(p) for p in configured},
-            "service_running": service_running(), "last_mcp_response": recent,
+            "service_running": service_running() or work_agent == "running",
+            "work_tunnel": work_agent, "last_mcp_response": recent,
             "verified_since_restart": bool(recent and recent["at"] >= updated and compatible_bridge(recent, bundle_version()) and updated)}
 
 
@@ -415,11 +420,12 @@ def development_status(project):
             "interactive_platform": sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK)}
 
 
-def set_development(project, profile, expected, confirmed, as_override=False):
+def set_development(project, profile, expected, confirmed, as_override=False, *, _db=None):
     if (profile is not None and profile not in PROFILES) or confirmed is not True or type(expected) is not int:
         raise ValueError("Review and confirm the project access profile locally")
-    with database() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with (database() if _db is None else contextlib.nullcontext(_db)) as db:
+        if _db is None:
+            db.execute("BEGIN IMMEDIATE")
         project_row(db, project)
         current = development(db, project)
         if current["revision"] != expected:
@@ -435,15 +441,16 @@ def set_development(project, profile, expected, confirmed, as_override=False):
             put_setting(db, "development_shared", shared)
         put_setting(db, "development_access:" + project, {"profile": profile, "revision": expected + 1})
         db.execute("UPDATE development_approvals SET state='revoked' WHERE project=? AND state='pending'", (project,))
-    return development_status(project)
+    return development_status(project) if _db is None else {"profile": profile, "revision": expected + 1}
 
 
-def set_development_all(revisions, profile, confirmed, shared_revision=None):
+def set_development_all(revisions, profile, confirmed, shared_revision=None, *, _db=None):
     if (confirmed is not True or (profile is not None and profile not in PROFILES)
             or not isinstance(revisions, dict)):
         raise ValueError("Review and confirm the shared access profile locally")
-    with database() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with (database() if _db is None else contextlib.nullcontext(_db)) as db:
+        if _db is None:
+            db.execute("BEGIN IMMEDIATE")
         projects = {row["id"] for row in db.execute("SELECT id FROM projects")}
         if not projects or set(revisions) != projects:
             raise ValueError("Project list changed. Reload and review.")
@@ -461,7 +468,7 @@ def set_development_all(revisions, profile, confirmed, shared_revision=None):
                 db.execute("UPDATE development_approvals SET state='revoked' WHERE project=? AND state='pending'", (project,))
         put_setting(db, "development_shared", {"profile": profile, "overrides": sorted(overrides),
                                                "revision": shared.get("revision", 0) + 1})
-    return {project: development_status(project) for project in projects}
+    return {project: development_status(project) for project in projects} if _db is None else {}
 
 
 def terminal_identity(db, project, source, profile=None, legacy=()):

@@ -292,7 +292,7 @@ def get_adm_capabilities() -> dict:
                              "terminal_recipes", "interactive_pty", "key_manager", "artifact_recovery", "physical_devices", "ota_classification", "local_release_approval", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames", "continuous_device_video", "retained_oauth_sessions",
                              "owner_host_access", "host_files", "host_terminal", "host_jobs", "self_maintenance",
                              "service_control", "project_registration", "native_terminal", "crash_safe_self_update",
-                             "mcp_health_probe", "ai_decision_bridge", "ai_browser_profiles", "ai_chat_decisions"],
+                             "mcp_health_probe", "diagnostic_log_catalog", "local_settings_review", "ai_decision_bridge", "ai_browser_profiles", "ai_chat_decisions"],
             "owner_host_access": host.status()}
 
 
@@ -1406,7 +1406,48 @@ def get_host_audit(project: str, limit: int = 100) -> list[dict]:
 def get_adm_health(project: str) -> dict:
     """Self-diagnostics: running/installed versions, worker, login agent, tunnels, queue and self-maintenance state."""
     host_grant("maintain_adm", project)
-    return {**host.health(), "mcp_bundle_version": START_VERSION}
+    # This successfully authenticated invocation is the MCP handshake evidence;
+    # do not start a second stdio process (which can make health itself time out).
+    import adm_logs
+    result = host.health(probe=False)
+    result["connection"]["mcp_initialized"] = True
+    return {**result, "mcp_bundle_version": START_VERSION, "diagnostic_sources": adm_logs.catalog()}
+
+
+@mcp.tool()
+def get_adm_logs(project: str, source: str | None = None, offset: int | None = None,
+                 generation: str | None = None, limit: int = 32768, query: str | None = None) -> dict:
+    """List ADM diagnostic logs, or fetch a redacted page. Omit offset for tail; use 0 and next_offset for full history.
+    Tunnel and audit sources expose diagnostic fields, not raw payloads. Use get_build_logs for build jobs."""
+    host_grant("maintain_adm", project)
+    import adm_logs
+    return {"sources": adm_logs.catalog()} if source is None else adm_logs.page(source, offset, generation, limit, query)
+
+
+@mcp.tool()
+def get_adm_settings(project: str, kind: Literal["permissions", "project_access", "ai_workspace", "worker", "host_preferences"],
+                     scope: str = "*") -> dict:
+    """Read typed current ADM settings and review revision. All projects is the default; a project ID is an override."""
+    host_grant("maintain_adm", project)
+    import adm_settings_review as review
+    return review.inspect(project, scope, kind, caller())
+
+
+@mcp.tool()
+def request_adm_settings_change(project: str, kind: Literal["permissions", "project_access", "ai_workspace", "worker", "host_preferences"],
+                                patch: dict, revision: str, scope: str = "*") -> dict:
+    """Prepare exact before/after settings for local owner approval; no change is applied by this tool."""
+    host_grant("maintain_adm", project)
+    import adm_settings_review as review
+    return review.propose(project, scope, kind, patch, revision, caller())
+
+
+@mcp.tool()
+def get_adm_settings_requests(project: str, request_id: str | None = None) -> list[dict]:
+    """Read the actual state of your settings review request. Approval is only in local ADM."""
+    host_grant("maintain_adm", project)
+    import adm_settings_review as review
+    return review.listing(project, caller(), request_id)
 
 
 @mcp.tool()

@@ -1,5 +1,12 @@
 # Repository Session State
 
+## 0.5.18 — remote maintenance and reviewed settings
+
+- Owner requested remote diagnostic logs and settings preparation with owner approval only, including shared defaults and individual overrides. Implemented on current main from dc44689; source changes only until supervised installation. Read-only diagnostic catalog and bounded log pages, sanitized tunnel/audit fields, local offline log view, Work LaunchAgent recognition, local reconnect, and separate local-install and last remote call status. Existing KeepAlive remains unchanged; remote access cannot work during a network outage.
+- Four new MCP tools: get_adm_logs, get_adm_settings, request_adm_settings_change and get_adm_settings_requests. Typed reviews cover explicit operation grants, development profiles, AI workspace, worker pause/sleep preference and native Terminal mode. All defaults preserve exceptions. Real setters preview inside a rollback savepoint and apply only via local exact owner approval within one transaction. Stale, revoked, expired and duplicate requests fail closed. Membership, OS permissions, credentials, backend and release authorization stay separate. No live settings changed in validation.
+- Final Mac validation: pytest 289 passed, 8 skipped, 75 subtests; frontend typecheck/Vite and cargo check --locked --offline passed. Existing synthetic rendered React fixture extended: confirmed/cancelled settings review, single submit, receipt, log paging display and widths 320–1100; passed. Real isolated MCP stdio test proved sanitized log retrieval and pending → locally applied receipt. Actual installed desktop approval and live reconnect acceptance remain pending. Owner approved pinned installation after validation; retain all six project grant maps and five QA emulators.
+- See docs/ADM_REMOTE_MAINTENANCE.md for the tool contract and approval sequence.
+
 ## 0.5.17 — one-screen QA session setup
 
 - Owner approved implementation and install. All Projects → AI Workspace → Set up sessions: paste one saved conversation URL per selected project, review the exact destinations and AI review grants, then Save all sessions and Confirm locally. Existing shared settings, project membership, other grants and owner approval boundaries are not changed. New sessions require existing enabled chat reviewer, existing Chrome profile and existing eligible MCP enrollment. Existing session URLs remain distinct. Reconnect both AI clients after saving.

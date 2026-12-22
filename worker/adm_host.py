@@ -71,15 +71,16 @@ def configure(enabled, confirmed, expected, default_profile="full_development", 
     return status()
 
 
-def set_terminal_mode(mode):
+def set_terminal_mode(mode, *, _db=None):
     """Local preference; persists in SQLite across restarts and updates."""
     if mode not in ("visible", "background"):
         raise ValueError("Use visible or background")
-    with database() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with (database() if _db is None else contextlib.nullcontext(_db)) as db:
+        if _db is None:
+            db.execute("BEGIN IMMEDIATE")
         current = setting(db, KEY, {"enabled": False, "revision": 0})
         put_setting(db, KEY, {**current, "terminal_mode": mode})
-    return status()
+    return status() if _db is None else {"terminal_mode": mode}
 
 
 def terminal_mode():
@@ -630,7 +631,10 @@ TUNNEL_AGENTS = ("com.adm.tunnel-work",)
 def launchd(label):
     if sys.platform != "darwin":
         return None
-    result = subprocess.run(["/bin/launchctl", "print", f"gui/{os.getuid()}/{label}"], capture_output=True, timeout=5)
+    try:
+        result = subprocess.run(["/bin/launchctl", "print", f"gui/{os.getuid()}/{label}"], capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unavailable"
     if result.returncode:
         return "not_loaded"
     match = re.search(rb"(?m)^\s*state = (\w+)", result.stdout)
@@ -646,7 +650,32 @@ def installed_version(app=None):
     return None
 
 
-def health():
+def connection_status(probe=False):
+    """Report separate local service and dated remote-call evidence, even when offline."""
+    import adm_worker as worker
+    with database() as db:
+        heartbeat = setting(db, "worker", {})
+        update_health = setting(db, "self_update_health", None)
+        seen = [json.loads(row["value"]) for row in db.execute("SELECT value FROM settings WHERE key LIKE 'mcp_seen:%'")]
+        restarts = [json.loads(row["value"]) for row in db.execute("SELECT value FROM settings WHERE key LIKE 'mcp_restarted:%'")]
+    installed = installed_version()
+    last_seen = max((item["at"] for item in seen if permissions.compatible_bridge(item, installed)), default=None)
+    last_restart = max([value for value in restarts if isinstance(value, (int, float))]
+                       + [(update_health or {}).get("finished") or 0], default=0)
+    worker_ok = worker.worker_active() and heartbeat.get("bundle_version") == installed
+    tunnel = {"homebrew_running": permissions.service_running(), **{label: launchd(label) for label in TUNNEL_AGENTS}}
+    running = tunnel["homebrew_running"] or "running" in tunnel.values()
+    verified = bool(last_seen and last_seen >= last_restart)
+    remote = ("not_yet_verified" if not verified else "last_verified_idle" if time.time() - last_seen > 300 else "verified")
+    if not running:
+        remote = "service_not_running"
+    return {"local_worker": "running" if worker_ok else "not_running_or_mismatched",
+            "mcp_initialized": mcp_probe()["initialized"] if probe else None,
+            "tunnel_service": "running" if running else "not_running",
+            "remote": remote, "remote_last_call": last_seen, "last_restart": last_restart or None}, tunnel
+
+
+def health(probe=True):
     import adm_worker as worker
     import adm_self_update as updater
     with database() as db:
@@ -655,14 +684,7 @@ def health():
         update_health = setting(db, "self_update_health", None)
         active = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running','publishing')").fetchone()[0]
         paused = setting(db, "paused", False)
-        seen = [json.loads(row["value"]) for row in db.execute("SELECT value FROM settings WHERE key LIKE 'mcp_seen:%'")]
-        restarts = [json.loads(row["value"]) for row in db.execute("SELECT value FROM settings WHERE key LIKE 'mcp_restarted:%'")]
-    installed = installed_version()
-    last_seen = max((item["at"] for item in seen if permissions.compatible_bridge(item, installed)), default=None)
-    last_restart = max([value for value in restarts if isinstance(value, (int, float))]
-                       + [(update_health or {}).get("finished") or 0], default=0)
-    worker_ok = worker.worker_active() and heartbeat.get("bundle_version") == installed_version()
-    tunnel = {"homebrew_running": permissions.service_running(), **{label: launchd(label) for label in TUNNEL_AGENTS}}
+    connection, tunnel = connection_status(probe=probe)
     import adm_recover
     return {
         "running_bundle_version": worker.START_WORKER_VERSION, "installed_app_version": installed_version(),
@@ -670,14 +692,7 @@ def health():
         "worker": {"active": worker.worker_active(), "pid": heartbeat.get("pid"),
                    "bundle_version": heartbeat.get("bundle_version"), "schema": heartbeat.get("schema"),
                    "heartbeat": heartbeat.get("updated"), "login_agent": launchd(worker.LABEL)},
-        "tunnel": tunnel,
-        # Each level is only claimed with its own evidence; a local process check never reads as "connected".
-        "connection": {
-            "local_worker": "running" if worker_ok else "not_running_or_mismatched",
-            "mcp_initialized": mcp_probe()["initialized"],
-            "tunnel_service": "running" if tunnel["homebrew_running"] or "running" in tunnel.values() else "not_running",
-            "remote": "verified" if last_seen and last_seen >= last_restart else "not_yet_verified",
-            "remote_last_call": last_seen, "last_restart": last_restart or None},
+        "tunnel": tunnel, "connection": connection,
         "queue": {"paused": paused, "active_jobs": active},
         "self_update_pending": pending, "last_signed_update": update_health,
         "self_maintenance": updater.state(), "install_journal": adm_recover.journal(),
@@ -745,7 +760,7 @@ def restart_tunnel_script():
              if os.access(f"{prefix}/bin/brew", os.X_OK)]
     if permissions.service_running() is False:
         parts = []
-    parts += [f"/bin/launchctl kickstart -k gui/{uid}/{label}" for label in TUNNEL_AGENTS if launchd(label) not in (None, "not_loaded")]
+    parts += [f"/bin/launchctl kickstart -k gui/{uid}/{label}" for label in TUNNEL_AGENTS if launchd(label) not in (None, "not_loaded", "unavailable")]
     return "; ".join(parts) or "true"
 
 

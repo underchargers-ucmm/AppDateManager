@@ -1240,7 +1240,7 @@ def finish_update(version, pending):
 
 LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mode", "host_emergency_stop",
                       "host_registration_revoke", "host_terminal_sessions", "host_terminal_open", "host_terminal_control",
-                      "host_maintenance_status", "host_maintenance_start")
+                      "host_maintenance_status", "host_maintenance_start", "host_maintenance_reconnect")
 
 
 def local_host_action(action, data):
@@ -1272,10 +1272,15 @@ def local_host_action(action, data):
         record = native.meta(session)
         return native.manage(record["project"], session, operation, remote=False)
     if action == "host_maintenance_status":
-        # health() runs a real MCP handshake, so it only runs when the owner asks for it.
+        # Lightweight connection evidence on every status refresh; full probe on demand.
         return {"state": updater.state(), "log": updater.log_tail(data.get("offset", 0)),
                 "health": adm_host.health() if data.get("health") else
-                {"installed_app_version": adm_host.installed_version(), "running_bundle_version": START_WORKER_VERSION}}
+                {"installed_app_version": adm_host.installed_version(), "running_bundle_version": START_WORKER_VERSION,
+                 "connection": adm_host.connection_status()[0]}}
+    if action == "host_maintenance_reconnect":
+        if data.get("confirmed") is not True:
+            raise ValueError("Confirm the tunnel restart locally.")
+        return adm_host.restart_service("owner", "tunnel")
     if action == "host_maintenance_start":
         if data.get("confirmed") is not True:
             raise ValueError("Confirm the ADM maintenance run locally")
@@ -1822,6 +1827,17 @@ def call(action, data):
         if action == "device_lab_screen":
             return lab.read_screen(project["id"], data["job"], data["artifact"])
         return lab.save_pair(project["id"], data["pair"], env)
+    if action in ("admin_settings_reviews", "admin_settings_decide", "admin_diagnostic_logs"):
+        if data.get("_actor"):
+            raise ValueError("Review these settings locally in ADM.")
+        if action == "admin_diagnostic_logs":
+            import adm_logs
+            return {"sources": adm_logs.catalog()} if not data.get("source") else adm_logs.page(
+                data["source"], data.get("offset"), data.get("generation"), data.get("limit", 32768), data.get("query"))
+        import adm_settings_review as review
+        if action == "admin_settings_reviews":
+            return review.listing()
+        return review.decide(data["id"], data["review_digest"], data.get("approved"))
     if action in ("mcp_permissions_status", "mcp_permissions_save", "mcp_permissions_attach"):
         import adm_permissions as permissions
         name = data["profile"]

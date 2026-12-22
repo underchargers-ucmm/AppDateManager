@@ -4,6 +4,7 @@ import {useCallback, useEffect, useState} from 'react';
 import {adm, stamp, type Project} from './adm';
 import {HostFileManager} from './host-file-manager';
 import {OwnerHostAccess} from './development-access';
+import {AdminSettingsReviews, AdminDiagnosticLogs} from './admin-settings-review';
 
 type Policy = Record<string, string[]>;
 type Access = {
@@ -12,7 +13,7 @@ type Access = {
   new_routine?: string[]; new_approval?: string[];
   project_diagnostics?: Record<string, {granted: string[]; missing_routine: string[]; missing_approval: string[]; unsupported: string[]}>;
   development_profiles?: Record<string, {profile: string | null; automatic: string[]}>;
-  service_running: boolean; verified_since_restart: boolean; last_mcp_response?: {at: number; version: string};
+  work_tunnel?:string; service_running: boolean; verified_since_restart: boolean; last_mcp_response?: {at: number; version: string};
 };
 type Mode = 'load' | 'save' | 'attach' | 'inherit';
 const MEMBER = '@member';
@@ -121,6 +122,7 @@ export function McpPermissions({projects}: {projects: Project[]}) {
   ] as const : [];
 
   return <section className="panel">
+    <AdminSettingsReviews/>
     <div className="section-heading"><ModuleTitle topic="MCP permissions" icon="Shield"/>
       <button disabled={busy} onClick={() => void update('load')}>Refresh status</button></div>
     <div className="tabs" role="radiogroup" aria-label="Tunnel profile">
@@ -131,7 +133,7 @@ export function McpPermissions({projects}: {projects: Project[]}) {
     {error && <p role="alert" className="error">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {access && <>
-      <p>{access.attached ? 'Permission profile attached.' : access.available ? 'Existing tunnel detected.' : 'No editable local Homebrew tunnel config detected.'}
+      <p>{access.work_tunnel === 'running' ? 'Work tunnel service running.' : access.attached ? 'Permission profile attached.' : access.available ? 'Existing tunnel detected.' : 'No editable local Homebrew tunnel config detected.'}
         {access.attached && (access.verified_since_restart ? ' MCP responded after the latest restart.' :
           access.service_running ? ' Service running. Awaiting an MCP response.' : ' Service status unavailable.')}</p>
       {access.last_mcp_response && <small>Latest MCP response {stamp(access.last_mcp_response.at)} · ADM {access.last_mcp_response.version ?? 'source'}</small>}
@@ -206,12 +208,13 @@ export function McpPermissions({projects}: {projects: Project[]}) {
       <div className="actions editor-footer">
         <button disabled={busy || !hasUnsaved} onClick={discard}>Discard draft</button>
         <button className="primary" disabled={busy || (scope ? !hasUnsaved : !ids.length)} onClick={() => void update('save')}>{scope ? 'Save project override' : 'Save all'}</button>
-        <button disabled={busy || hasUnsaved || !access.available || !access.revision} onClick={() => void update('attach')}>
-          {access.attached ? 'Restart tunnel' : 'Connect and restart tunnel'}
+        <button disabled={busy || hasUnsaved || access.work_tunnel === 'running' || !access.available || !access.revision} onClick={() => void update('attach')}>
+          {access.work_tunnel === 'running' ? 'Work tunnel active' : access.attached ? 'Restart tunnel' : 'Connect and restart tunnel'}
         </button>
       </div>
     </>}
     <OwnerHostAccess/>
+    <AdminDiagnosticLogs/>
     <HostFileManager projects={projects}/>
   </section>;
 }

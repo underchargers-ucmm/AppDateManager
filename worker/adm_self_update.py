@@ -415,10 +415,25 @@ class Run:
             raise ValueError("Simulated tunnel restart failure")
         if sys.platform != "darwin":
             return
+        # Retry only a previously loaded service that failed to start. Never restart
+        # a running recovered service again; launchd KeepAlive handles network recovery.
+        import adm_host
+        failures = []
         for label in self.journal.get("tunnel_agents", []):
-            if subprocess.run(["/bin/launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
-                              capture_output=True, timeout=20).returncode:
-                raise ValueError("launchd could not restart " + label)
+            for attempt in range(3):
+                try:
+                    ok = subprocess.run(["/bin/launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
+                                        capture_output=True, timeout=20).returncode == 0
+                except (OSError, subprocess.TimeoutExpired):
+                    ok = False
+                if ok:
+                    break
+                time.sleep(2)
+                if adm_host.launchd(label) == "running":
+                    break
+            else:
+                failures.append(label)
+        return failures
 
     def execute(self):
         import adm_host
@@ -453,7 +468,7 @@ class Run:
             self.journal.update(state="open", app=str(self.app), previous=previous, target=target, backup=str(backup),
                                 schema_before=schema, started=time.time(),
                                 tunnel_agents=[label for label in adm_host.TUNNEL_AGENTS
-                                               if adm_host.launchd(label) not in (None, "not_loaded")])
+                                               if adm_host.launchd(label) not in (None, "not_loaded", "unavailable")])
             self.install_watchdog()
             self.record("prepared")
             self.reserve(previous or target, target)
@@ -468,11 +483,15 @@ class Run:
             if options.get("simulate_failure") == "worker_start":
                 raise ValueError("Simulated worker start failure")
             self.bundle_call("self_maintenance_finish", {"current": target})
-            self.restart_tunnels()
+            tunnel_failures = self.restart_tunnels() or []
             self.record("started")
             self.open_app()
             self.phase("health_check")
             result = self.health(target, before)
+            result["local_install_verified"] = True
+            result["tunnel_restart_failures"] = tunnel_failures
+            # This is deliberately a dated local receipt, not a promise that remote clients can connect.
+            result["remote_verification"] = adm_host.connection_status()[0]["remote"]
             self.journal.update(state="committed", committed=time.time())
             adm_recover.write_journal(self.journal)
             adm_recover.remove_watchdog()

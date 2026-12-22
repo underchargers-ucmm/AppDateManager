@@ -130,8 +130,7 @@ export function OwnerHostAccess() {
   }, []);
   const running = maintenance?.state.state === 'running';
   useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => void adm<Maintenance>('host_maintenance_status').then(setMaintenance).catch(() => undefined), 3000);
+    const timer = setInterval(() => void adm<Maintenance>('host_maintenance_status').then(setMaintenance).catch(() => undefined), running ? 3000 : 10000);
     return () => clearInterval(timer);
   }, [running]);
   if (!status) return error ? <p className="error" role="alert">{error}</p> : null;
@@ -214,13 +213,18 @@ export function OwnerHostAccess() {
         <button disabled={!!busy || running} onClick={() => void maintain('repair')}>Repair</button>
         <button disabled={!!busy || running} onClick={() => void maintain('rollback')}>Roll back</button>
         <button disabled={!!busy || running} onClick={() => void maintain('recover')}>Recover install</button>
+        <button disabled={!!busy || running} onClick={() => void act('reconnect',
+          () => adm('host_maintenance_reconnect', {confirmed:true}),
+          'Tunnel restart scheduled. Wait for a new remote MCP response.', 'Restart the existing ADM tunnel? Active MCP requests may disconnect.')}>Reconnect tunnel</button>
         <button disabled={!!busy} onClick={() => void act('health', async () =>
           setMaintenance(await adm<Maintenance>('host_maintenance_status', {health: true})), 'Health checked.')}>Check health</button>
       </div>
+      {maintenance?.state.state === 'succeeded' && connection && connection.remote !== 'verified' &&
+        <p role="status">Local installation passed. {connection.remote === 'last_verified_idle' ? 'Remote connection was verified previously; no recent call.' : 'Remote connectivity is not verified yet. Check the tunnel logs or reconnect when the network returns.'}</p>}
       {connection && <div className="diagnostics">
         {Object.entries(connection).map(([key, value]) => <div key={key}><span>{key.replaceAll('_', ' ')}</span>
-          <span>{typeof value === 'number' && key !== 'mcp_initialized' ? stamp(value) : String(value ?? '—')}</span></div>)}
-        <div><span>audit log</span><span>{maintenance?.health?.audit_intact ? 'intact' : 'check failed'}</span></div>
+          <span>{typeof value === 'number' && key !== 'mcp_initialized' ? stamp(value) : String(value ?? (key === 'mcp_initialized' ? 'Not probed' : '—'))}</span></div>)}
+        {maintenance?.health?.audit_intact !== undefined && <div><span>audit log</span><span>{maintenance.health.audit_intact ? 'intact' : 'check failed'}</span></div>}
       </div>}
       {!!maintenance?.log.output && <details open={running}><summary>Maintenance log</summary><pre className="terminal">{maintenance.log.output}</pre></details>}
     </div></div>

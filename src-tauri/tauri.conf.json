@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "AppDateManager",
-  "version": "0.5.17",
+  "version": "0.5.18",
   "identifier": "com.underchargers.appdatemanager",
   "build": {
     "beforeDevCommand": "npm run dev -- --port 1420 --strictPort",
@@ -93,6 +93,8 @@
       "../worker/adm_web_lab.py": "worker/adm_web_lab.py",
       "../worker/adm_video.py": "worker/adm_video.py",
       "../worker/adm_host.py": "worker/adm_host.py",
+      "../worker/adm_logs.py": "worker/adm_logs.py",
+      "../worker/adm_settings_review.py": "worker/adm_settings_review.py",
       "../worker/adm_self_update.py": "worker/adm_self_update.py",
       "../worker/adm_recover.py": "worker/adm_recover.py",
       "../worker/adm_native_terminal.py": "worker/adm_native_terminal.py"

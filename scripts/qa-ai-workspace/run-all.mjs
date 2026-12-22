@@ -88,6 +88,15 @@ try{
  for(const width of [1100,740,390,320]){await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});await pause(140);assert(await ev('document.documentElement.scrollWidth')<=width+1,'Session setup overflow at '+width);}
  await call('Emulation.setDeviceMetricsOverride',{width:1100,height:900,deviceScaleFactor:1,mobile:false});
  await click('MCP');await wait("document.body.innerText.includes('Shared operation grants')");
+ await click('Approve and apply');await wait("!!document.querySelector('dialog[open]')");
+ await click('Cancel',"document.querySelector('dialog[open]')");assert(await mutations('admin_settings_decide')===0,'Cancel settings review unchanged');
+ await click('Approve and apply');await wait("!!document.querySelector('dialog[open]')");
+ await click('Confirm',"document.querySelector('dialog[open]')");await wait("document.body.innerText.includes('Approved settings saved.')");
+ assert(await mutations('admin_settings_decide')===1,'Exactly one local approval applied');
+ assert(await ev("window.__fixture.reviews[0].state==='applied'"),'Receipt persisted in fixture');
+ await click('Latest');await wait("document.body.innerText.includes('dns_resolution_failure (synthetic)')");
+ for(const width of [1100,740,390,320]){await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});await pause(140);assert(await ev('document.documentElement.scrollWidth')<=width+1,'Settings review/log overflow at '+width);}
+ await call('Emulation.setDeviceMetricsOverride',{width:1100,height:900,deviceScaleFactor:1,mobile:false});
  assert(await ev("document.querySelector('[aria-label=\"MCP project scope\"]').value===''"),'MCP starts All projects');
  const buildBox="Array.from(document.querySelectorAll('.grant-grid label')).find(x=>x.innerText.trim()==='build').querySelector('input')";
  assert(await ev(buildBox+'.indeterminate'),'Existing mixed grant visible');

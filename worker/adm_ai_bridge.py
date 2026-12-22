@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from urllib.parse import urlsplit
 
 # Installed Python sources live inside a signed application bundle.
@@ -142,11 +142,12 @@ def validate_config(enabled, browser_enabled, daily_limit, rules, revision, conf
 
 
 def configure(project, enabled, browser_enabled, daily_limit, rules, revision, confirmed, browser_profile="",
-              review_mode="chat", chat_url="", chat_send_enabled=False, as_override=False):
+              review_mode="chat", chat_url="", chat_send_enabled=False, as_override=False, *, _db=None):
     result = validate_config(enabled, browser_enabled, daily_limit, rules, revision, confirmed, browser_profile,
                              review_mode, chat_url, chat_send_enabled)
-    with database() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with (database() if _db is None else nullcontext(_db)) as db:
+        if _db is None:
+            db.execute("BEGIN IMMEDIATE")
         project_row(db, project)
         if chat_url:
             for row in db.execute("SELECT key,value FROM settings WHERE key LIKE 'ai_bridge:%'"):
@@ -195,15 +196,16 @@ def apply_shared_config(db, project, current, defaults, overrides):
     return current
 
 
-def configure_all(revisions, changes, confirmed, shared_revision=None):
+def configure_all(revisions, changes, confirmed, shared_revision=None, *, _db=None):
     """Save a shared default, applying it to all current projects except explicit field overrides."""
     if (confirmed is not True or not isinstance(revisions, dict) or not isinstance(changes, dict)
             or not changes or not set(changes) <= SHARED_CONFIG):
         raise ValueError("Review shared settings locally. Chat URLs and sending consent are project-specific.")
     # Validate the shared values even if all projects happen to override them.
     validate_config(**{**DEFAULT, **changes}, confirmed=True)
-    with database() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with (database() if _db is None else nullcontext(_db)) as db:
+        if _db is None:
+            db.execute("BEGIN IMMEDIATE")
         projects = {row["id"] for row in db.execute("SELECT id FROM projects")}
         if not projects or set(revisions) != projects:
             raise ValueError("Project list changed. Reload and review.")
