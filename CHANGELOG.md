@@ -2,6 +2,7 @@
 
 ## 0.5.14
 
+- AI Workspace: responsive decision inbox, grouped local setup, clear states and filters, full-width inputs, draft-safe refresh and visible save/error feedback.
 - Direct existing-ChatGPT-conversation decision bridge, local exact-chat assignment and opt-in scoped prompt sending, independently granted MCP response tool, durable advisory receipts and owner-only deferral. No CLI inference in chat mode. Native installation and live browser acceptance require separate owner review.
 
 ## 0.5.8

@@ -10,12 +10,22 @@ type Decision = {project: string; request_id: string; request_sha256: string; st
   request: {kind: string; question: string; evidence: string; requires_owner: boolean; sha?: string};
   response?: {recommendation: string; reason: string; next_safe_steps: string[]}};
 type Workspace = {config: Config; codex_available: boolean; requests: Decision[]};
+const pending = new Set(['running','awaiting_chat','chat_sending','chat_sent','chat_uncertain']);
+const needsOwner = (item: Decision) => ['deferred','failed'].includes(item.state);
+const states: Record<string, [string, string]> = {
+  running: ['Reviewing', 'running'], awaiting_chat: ['Awaiting ChatGPT', 'running'],
+  chat_sending: ['Sending question', 'running'], chat_sent: ['Waiting for reply', 'running'],
+  chat_uncertain: ['Send uncertain', 'uncertain'], deferred: ['Deferred', 'queued'],
+  failed: ['Failed', 'failed'], answered: ['Answered', 'success'], owner_reviewed: ['Owner reviewed', 'success'],
+};
+const stateLabel = (item: Decision) => !item.policy_current ? ['Policy changed','uncertain'] : states[item.state] ?? [item.state.replaceAll('_',' '),''];
 
 export function AiWorkspace({project}: {project: Project}) {
   const [value, setValue] = useState<Workspace>();
   const [draft, setDraft] = useState<Config>();
   const [profiles, setProfiles] = useState<ChromeProfile[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [filter, setFilter] = useState('all');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -28,13 +38,20 @@ export function AiWorkspace({project}: {project: Project}) {
     }
   }, [project.id]);
   useEffect(() => {void load(true).catch(e => setError(String(e)));}, [load]);
-  const running = value?.requests.some(item => ['running','awaiting_chat','chat_sending','chat_sent','chat_uncertain'].includes(item.state)) ?? false;
-  // Local receipt reads only; never call the reviewer on an interval.
+  const running = value?.requests.some(item => pending.has(item.state)) ?? false;
+  // Local receipt reads only while a request is pending; no inference on a timer.
   useEffect(() => {
     if (!running) return;
     const timer = window.setInterval(() => void load().catch(e => setError(String(e))), 4000);
     return () => window.clearInterval(timer);
   }, [running, load]);
+  const dirty = !!draft && !!value && JSON.stringify(draft) !== JSON.stringify(value.config);
+  const refresh = async () => {
+    setBusy(true); setError(''); setNotice('');
+    try {await load(!dirty); setNotice(dirty ? 'Inbox refreshed. Unsaved settings kept.' : 'Workspace refreshed.');}
+    catch (e) {setError(String(e));}
+    finally {setBusy(false);}
+  };
   const act = async (action: string, data: Record<string, unknown>, message: string, reset = false) => {
     setBusy(true); setError(''); setNotice('');
     try {
@@ -46,14 +63,14 @@ export function AiWorkspace({project}: {project: Project}) {
   const save = async () => {
     if (!draft) return;
     const selected = profiles.find(profile => profile.id === draft.browser_profile);
-    const browser = draft.browser_enabled && selected
+    const browser = !draft.browser_enabled ? 'Browser access is off.' : selected
       ? 'Chrome opens the existing profile ' + selected.name + ' (' + selected.id + ').'
       : 'Chrome uses its dedicated project profile.';
     const mode = draft.review_mode === 'chat'
-      ? 'ChatGPT conversation: ' + (draft.chat_url || 'not assigned') + '. '
-        + (draft.chat_send_enabled ? 'Allow the fixed-purpose prompt sender in this exact conversation only. Check that it is open in the selected profile. Chrome Automation and JavaScript permissions must be approved locally. No transcript reads.' : 'Prepared prompts only; no automatic browser send.')
-      : 'Use the legacy independent Codex CLI reviewer, without conversation history.';
-    if (!await confirmAction('Authorize this project only? Owner-only requests remain deferred. ' + browser + ' ' + mode)) return;
+      ? 'Conversation: ' + (draft.chat_url || 'not assigned') + '.\n'
+        + (draft.chat_send_enabled ? 'Allow prepared QA questions in this exact chat only. Confirm it is open in the selected profile. Chrome Automation and JavaScript permissions require local approval. No transcript reads.' : 'Prepared prompts only; no automatic browser send.')
+      : 'Use the independent Codex CLI reviewer without conversation history.';
+    if (!await confirmAction('Save permissions for ' + project.name + ' only? Owner-only requests remain deferred.\n\n' + browser + '\n' + mode)) return;
     await act('ai_bridge_configure', {...draft, confirmed: true}, 'Project permissions saved.', true);
   };
   const record = async (item: Decision) => {
@@ -62,93 +79,130 @@ export function AiWorkspace({project}: {project: Project}) {
     await act('ai_bridge_owner_note', {request_id: item.request_id, request_sha256: item.request_sha256,
       instruction, confirmed: true}, 'Owner instruction recorded.');
   };
-  return <section className="panel" data-adm-private>
-    <div className="section-heading">
-      <div><h2><NavIcon label="AI Workspace"/> AI Workspace</h2><small>{project.name} · on-demand reviewer and ChatGPT browser</small></div>
-      <button disabled={busy} onClick={() => void load(true).catch(e => setError(String(e)))}>Refresh</button>
-    </div>
-    {error && <p className="error" role="alert">{error}</p>}
-    {notice && <p role="status">{notice}</p>}
-    {!value || !draft ? <p>Loading local permissions…</p> : <>
-      <div className="setting-row">
-        <div><strong>On-demand QA reviewer</strong><p>{running ? 'A decision is pending.' : 'Idle — no background inference.'} {draft.review_mode === 'codex' ? (value.codex_available ? 'Legacy Codex CLI available.' : 'Legacy Codex CLI not detected.') : 'Existing ChatGPT conversation; no CLI inference.'}</p>
-          <p>Routine source fixes, local ADM builds, QA and authorized synthetic fixtures only. Other decisions wait for the owner.</p></div>
-        <label className="toggle"><input type="checkbox" checked={draft.enabled} disabled={busy}
-          onChange={e => setDraft({...draft, enabled:e.target.checked, chat_send_enabled:e.target.checked && draft.chat_send_enabled})}/> Enable reviewer</label>
+  const requests = value?.requests ?? [];
+  const waiting = requests.filter(item => pending.has(item.state));
+  const deferred = requests.filter(needsOwner);
+  const resolved = requests.filter(item => !pending.has(item.state) && !needsOwner(item));
+  const shown = filter === 'pending' ? waiting : filter === 'owner' ? deferred : filter === 'resolved' ? resolved : requests;
+  const saved = value?.config;
+  const configStatus = !saved?.enabled ? ['Reviewer off',''] :
+    saved.review_mode === 'chat' && !saved.chat_url ? ['Chat not assigned','queued'] :
+    running ? ['Review pending','running'] : ['Configured · idle','success'];
+  return <section className="ai-workspace" data-adm-private>
+    <div className="panel ai-toolbar">
+      <div>
+        <h2>{project.name}</h2>
+        {saved && <div className="ai-meta"><span className={'status '+configStatus[1]}><i/>{configStatus[0]}</span>
+          <span>{saved.review_mode === 'chat' ? 'ChatGPT conversation' : 'Independent Codex CLI'}</span></div>}
       </div>
-      <label>Reviewer mode
-        <select value={draft.review_mode} disabled={busy}
-          onChange={e => setDraft({...draft, review_mode:e.target.value as Config['review_mode'], chat_send_enabled:false})}>
-          <option value="chat">Existing ChatGPT conversation</option>
-          <option value="codex">Independent Codex CLI (legacy, no chat history)</option>
-        </select>
-      </label>
-      <div className="setting-row">
-        <div><strong>ChatGPT browser</strong><p>Use your existing signed-in Chrome profile or a dedicated project profile. Claude connects through ADM's MCP tools, not a separate browser.</p>
-          <p>ADM does not read your messages or cookies. With separate consent, it can send only a prepared QA question to the exact assigned chat. Claude reads the structured decision in ADM.</p></div>
-        <label className="toggle"><input type="checkbox" checked={draft.browser_enabled} disabled={busy}
-          onChange={e => setDraft({...draft, browser_enabled:e.target.checked, chat_send_enabled:e.target.checked && draft.chat_send_enabled})}/> Allow browser</label>
-      </div>
-      <label>Chrome profile
-        <select value={draft.browser_profile} disabled={busy || !draft.browser_enabled}
-          onChange={e => setDraft({...draft, browser_profile:e.target.value, chat_send_enabled:false})}>
-          <option value="">Dedicated profile for this project</option>
-          {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name} ({profile.id})</option>)}
-          {draft.browser_profile && !profiles.some(profile => profile.id === draft.browser_profile)
-            && <option value={draft.browser_profile} disabled>Selected profile unavailable — choose again</option>}
-        </select>
-      </label>
-      {draft.review_mode === 'chat' && <>
-        <label>Existing ChatGPT conversation URL
-          <input type="url" value={draft.chat_url} maxLength={300} disabled={busy}
-            placeholder="https://chatgpt.com/c/…" onChange={e => setDraft({...draft, chat_url:e.target.value.trim(), chat_send_enabled:false})}/>
-        </label>
-        <p>Assign a different conversation to each project. Open it in the selected signed-in Chrome profile. The answer is returned through submit_ai_decision, not read from the page.</p>
-        <label className="toggle"><input type="checkbox" checked={draft.chat_send_enabled}
-          disabled={busy || !draft.enabled || !draft.browser_enabled || !draft.browser_profile || !draft.chat_url}
-          onChange={e => setDraft({...draft, chat_send_enabled:e.target.checked})}/> Allow sending prepared prompts to this exact chat</label>
-      </>}
-      <label>Maximum reviews per rolling 24 hours
-        <input type="number" min={1} max={30} value={draft.daily_limit} disabled={busy}
-          onChange={e => setDraft({...draft, daily_limit:Number(e.target.value)})}/>
-      </label>
-      <label>Project-specific owner rules (no secrets or personal data)
-        <textarea rows={4} value={draft.rules} disabled={busy} maxLength={4000}
-          onChange={e => setDraft({...draft,rules:e.target.value})}
-          placeholder="e.g. ADM only, no store build, keep all unapproved features disabled."/>
-      </label>
       <div className="actions">
-        <button className="primary" disabled={busy || JSON.stringify(draft)===JSON.stringify(value.config)} onClick={() => void save()}>Save permissions</button>
-        <button disabled={busy || !value.config.browser_enabled} onClick={() => void act('ai_bridge_browser',{target:'chatgpt'},'Chrome launch requested for this project.')}>Open ChatGPT browser</button>
-        <button disabled={busy || !value.config.browser_enabled} onClick={() => void act('ai_bridge_browser',{target:'extensions'},'Extension manager launch requested. Review extension permissions locally.')}>Manage browser extensions</button>
+        <button disabled={busy || !saved?.browser_enabled} onClick={() => void act('ai_bridge_browser',{target:'chatgpt'},'Chrome launch requested for this project.')}>Open ChatGPT <NavIcon label="Arrow" size={15}/></button>
+        <button disabled={busy} onClick={() => void refresh()}><NavIcon label="Refresh" size={15}/> Refresh</button>
       </div>
-      <h3>Decision inbox</h3>
-      <p>Claude asks via ask_ai_supervisor, sends the prepared question via send_ai_chat_prompt, and reads get_ai_supervisor. ChatGPT returns the answer via submit_ai_decision. Each is separately granted; owner-only requests remain deferred.</p>
-      {!value.requests.length && <p className="empty">No submitted questions.</p>}
-      {value.requests.map(item => <div className="setting-row" key={item.request_id}>
-        <div>
-          <strong>{item.request.kind.replaceAll('_',' ')} — {item.state.replaceAll('_',' ')}</strong>
-          <small> · {stamp(item.created)} · {item.request.sha ?? 'No revision'}</small>
-          <p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{item.request.question}</p>
-          {item.request.evidence && <details><summary>Evidence</summary><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{item.request.evidence}</p></details>}
-          {!item.policy_current && <p><strong>Policy changed — do not rely on the earlier recommendation.</strong></p>}
-          {item.chat_prompt && <details>
-            <summary>Prepared ChatGPT prompt</summary>
-            <textarea readOnly rows={5} value={item.chat_prompt} aria-label="Prepared ChatGPT prompt"/>
-            <button disabled={busy} onClick={() => void navigator.clipboard.writeText(item.chat_prompt!).then(() => setNotice('Prepared prompt copied. Paste into the assigned conversation only.')).catch(e => setError(String(e)))}>Copy prompt</button>
-            {item.state === 'chat_uncertain' && <p>Send status uncertain. Check the conversation before doing anything; never automatically resend.</p>}
-          </details>}
-          {item.response && <><strong>{item.response.recommendation.replaceAll('_',' ')}</strong><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{item.response.reason}</p>
-            <ul>{item.response.next_safe_steps.map((step,index) => <li key={index}>{step}</li>)}</ul></>}
-          {['deferred','failed'].includes(item.state) && <>
-            <label>Owner instruction<textarea maxLength={3500} rows={3} value={notes[item.request_id] ?? ''} disabled={busy}
-              onChange={e => setNotes(previous => ({...previous,[item.request_id]:e.target.value}))}/></label>
-            <button disabled={busy || !notes[item.request_id]?.trim()} onClick={() => void record(item)}>Record instruction</button>
-          </>}
+    </div>
+    {error && <div className="banner error" role="alert">{error}<button onClick={() => setError('')}>Dismiss</button></div>}
+    {notice && <div className="banner notice" role="status">{notice}<button onClick={() => setNotice('')}>Dismiss</button></div>}
+    {busy && <p className="ai-working" role="status"><span className="loading-ring"/> Working…</p>}
+    {!value || !draft ? <section className="panel"><p className="empty" role="status">{error ? 'Unable to load local permissions. Refresh to try again.' : 'Loading local permissions…'}</p></section> :
+    <div className="ai-layout">
+      <section className="panel ai-inbox">
+        <div className="section-heading">
+          <div><h2>Decision inbox</h2><small>{waiting.length} pending · {deferred.length} deferred or failed</small></div>
+          <select aria-label="Filter decisions" value={filter} onChange={e=>setFilter(e.target.value)}>
+            <option value="all">All ({requests.length})</option>
+            <option value="pending">Pending ({waiting.length})</option>
+            <option value="owner">Deferred / failed ({deferred.length})</option>
+            <option value="resolved">Resolved ({resolved.length})</option>
+          </select>
         </div>
-      </div>)}
-    </>}
-    <details><summary>Authorized synthetic browser manipulation</summary><BrowserLab project={project}/></details>
+        <p>Claude requests advice; ChatGPT returns a decision through ADM. Owner-only actions remain deferred.</p>
+        {shown.length === 0 && <p className="empty">{requests.length ? 'No questions in this view.' : 'No questions yet. Claude can submit a QA request when the reviewer is enabled.'}</p>}
+        {shown.map(item => {
+          const [label,tone] = stateLabel(item);
+          return <article className="ai-request" key={item.request_id}>
+            <div className="ai-request-head"><span className={'status '+tone}><i/>{label}</span><time dateTime={new Date(item.created*1000).toISOString()}>{stamp(item.created)}</time></div>
+            <h3>{item.request.question}</h3>
+            <small>{item.request.kind.replaceAll('_',' ')}{item.request.sha ? ' · '+item.request.sha.slice(0,7) : ' · No revision'}</small>
+            {!item.policy_current && <p className="ai-warning">Local policy changed. Do not rely on the earlier recommendation.</p>}
+            {item.request.evidence && <details><summary>Evidence</summary><p className="ai-text">{item.request.evidence}</p></details>}
+            {item.chat_prompt && <details>
+              <summary>Prepared prompt</summary>
+              <textarea readOnly rows={5} value={item.chat_prompt} aria-label="Prepared ChatGPT prompt"/>
+              {item.state === 'awaiting_chat' && <button disabled={busy} onClick={() => void navigator.clipboard.writeText(item.chat_prompt!).then(() => setNotice('Prompt copied. Paste into the assigned conversation only.')).catch(e => setError(String(e)))}>Copy prompt</button>}
+            </details>}
+            {item.state === 'chat_uncertain' && <p className="ai-warning">Check the assigned conversation before sending again. Do not automatically resend.</p>}
+            {item.response && <div className="ai-response">
+              <strong>{item.response.recommendation.replaceAll('_',' ')}</strong>
+              <p className="ai-text">{item.response.reason}</p>
+              {item.response.next_safe_steps.length > 0 && <ul>{item.response.next_safe_steps.map((step,index) => <li key={index}>{step}</li>)}</ul>}
+            </div>}
+            {needsOwner(item) && <div className="ai-owner-note">
+              <label className="ai-field">Owner instruction<textarea maxLength={3500} rows={3} value={notes[item.request_id] ?? ''} disabled={busy}
+                onChange={e => setNotes(previous => ({...previous,[item.request_id]:e.target.value}))}/></label>
+              <button disabled={busy || !notes[item.request_id]?.trim()} onClick={() => void record(item)}>Record instruction</button>
+            </div>}
+          </article>;
+        })}
+      </section>
+      <section className="panel ai-settings">
+        <div className="section-heading"><h2>Reviewer setup</h2>{dirty && <span className="status queued">Unsaved</span>}</div>
+        <label className="toggle ai-check"><input type="checkbox" checked={draft.enabled} disabled={busy}
+          onChange={e => setDraft({...draft, enabled:e.target.checked, chat_send_enabled:e.target.checked && draft.chat_send_enabled})}/> Enable reviewer</label>
+        <p>Routine, reversible QA only. No model requests while idle.</p>
+        <label className="ai-field">Reviewer mode
+          <select value={draft.review_mode} disabled={busy}
+            onChange={e => setDraft({...draft, review_mode:e.target.value as Config['review_mode'], chat_send_enabled:false})}>
+            <option value="chat">Existing ChatGPT conversation</option>
+            <option value="codex">Independent Codex CLI (legacy)</option>
+          </select>
+        </label>
+        {draft.review_mode === 'codex' && <p>{value.codex_available ? 'Codex CLI available.' : 'Codex CLI not detected.'} Does not use your chat history.</p>}
+        <div className="ai-settings-group">
+          <h3>Browser</h3>
+          <label className="toggle ai-check"><input type="checkbox" checked={draft.browser_enabled} disabled={busy}
+            onChange={e => setDraft({...draft, browser_enabled:e.target.checked, chat_send_enabled:e.target.checked && draft.chat_send_enabled})}/> Allow browser access</label>
+          <label className="ai-field">Chrome profile
+            <select value={draft.browser_profile} disabled={busy || !draft.browser_enabled}
+              onChange={e => setDraft({...draft, browser_profile:e.target.value, chat_send_enabled:false})}>
+              <option value="">Dedicated project profile</option>
+              {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name} ({profile.id})</option>)}
+              {draft.browser_profile && !profiles.some(profile => profile.id === draft.browser_profile)
+                && <option value={draft.browser_profile} disabled>Selected profile unavailable</option>}
+            </select>
+          </label>
+          {draft.review_mode === 'chat' && <>
+            <label className="ai-field">ChatGPT conversation URL
+              <input type="url" value={draft.chat_url} maxLength={300} disabled={busy}
+                placeholder="https://chatgpt.com/c/…" onChange={e => setDraft({...draft, chat_url:e.target.value.trim(), chat_send_enabled:false})}/>
+            </label>
+            <p>Use a different existing chat for each project. Open it in the selected Chrome profile.</p>
+            <label className="toggle ai-check"><input type="checkbox" checked={draft.chat_send_enabled}
+              disabled={busy || !draft.enabled || !draft.browser_enabled || !draft.browser_profile || !draft.chat_url}
+              onChange={e => setDraft({...draft, chat_send_enabled:e.target.checked})}/> Allow sending prepared prompts to this chat</label>
+            <small>Requires local Chrome Automation permission. ADM does not read replies or cookies.</small>
+          </>}
+          <button className="quiet ai-extension" disabled={busy || !saved?.browser_enabled} onClick={() => void act('ai_bridge_browser',{target:'extensions'},'Extension manager launch requested. Review extension permissions locally.')}>Manage extensions <NavIcon label="Arrow" size={14}/></button>
+        </div>
+        <div className="ai-settings-group">
+          <h3>Review limits and rules</h3>
+          <label className="ai-field">Maximum reviews per 24 hours
+            <input type="number" min={1} max={30} value={draft.daily_limit} disabled={busy}
+              onChange={e => setDraft({...draft, daily_limit:Number(e.target.value)})}/>
+          </label>
+          <label className="ai-field">Project-specific owner rules
+            <textarea rows={4} value={draft.rules} disabled={busy} maxLength={4000}
+              onChange={e => setDraft({...draft,rules:e.target.value})}
+              placeholder="ADM builds only. No unapproved hosted changes."/>
+          </label>
+          <small>No secrets or personal data.</small>
+        </div>
+        <div className="ai-save actions">
+          <button disabled={busy || !dirty} onClick={() => setDraft(value.config)}>Discard changes</button>
+          <button className="primary" disabled={busy || !dirty} onClick={() => void save()}>Save permissions</button>
+        </div>
+        <details className="ai-help"><summary>Connection tools</summary><p>Claude: <code>ask_ai_supervisor</code>, <code>send_ai_chat_prompt</code>, <code>get_ai_supervisor</code>. ChatGPT: <code>submit_ai_decision</code>. Grant the required operations separately. A decision is advisory, not release or database authorization.</p></details>
+      </section>
+    </div>}
+    <details className="panel ai-browser-lab"><summary>Browser Lab · authorized synthetic tests</summary><BrowserLab project={project}/></details>
   </section>;
 }
-
