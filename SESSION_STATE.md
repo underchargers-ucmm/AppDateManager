@@ -6,8 +6,8 @@
 - TRIF root cause, checked read-only on the Mac: the recorded and live identities match on path, inode, branch and directory. Only st_dev differs (16777236 to 16777234) after the Mac restarted on Dec 20. The .git folder dates from Dec 12 and was not replaced. 9d8674c is an ancestor of 863a815 on main; batch-1 is unchanged. Move was enrolled after that restart and would have been blocked by the next one.
 - TRIF still needs one genuine local review after installation. Its 0.5.20 receipt does not match, and ADM does not migrate a mismatch automatically. Nothing in TRIF, its enrollment or ADM's database was changed.
 - Fixed a 0.5.21 test that passed only on a Mac whose real Chrome has Profile 3, and scripts/capture-settings-ui.py, which had failed on main since the shared-permission redesign.
-- Validation results and what remains untested are in the handoff at the end of this entry.
-<!-- validation -->
+- Validated code commit 4467f34: macOS 309 passed, 8 skipped, 91 subtests; native app bundle built, signed ad hoc and smoke-tested; five UI suites passed. A read-only rehearsal on TRIF's real history went from blocked to refreshed in throwaway ADM state. Results, untested areas, installation and the rollback limit are in docs/RELEASE_0_5_21.md.
+- Not installed. The running ADM is still 0.5.20. Next: the owner publishes the branch and approves installation, then reviews TRIF once in Projects.
 
 ## Owner-question notification routing (candidate)
 
