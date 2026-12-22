@@ -339,7 +339,8 @@ class BridgeTests(unittest.TestCase):
             db.execute("UPDATE requests SET created=? WHERE id=?", (time.time()-1000,item["request_id"]))
         self.assertEqual(bridge.status(self.a, item["request_id"])["state"], "deferred")
         self.assertEqual(self.ask(self.a, "Another paid build?", owner=True)["state"], "deferred")
-        self.assertEqual(bridge.send_chat_prompt(**args)["state"], "deferred")
+        with patch.object(bridge, "existing_chrome_profile", return_value="Profile 3"):  # Never read the host's Chrome.
+            self.assertEqual(bridge.send_chat_prompt(**args)["state"], "deferred")
 
     def test_chat_url_rejects_wrong_origins_duplicate_project_and_missing_consent(self):
         base=self.enable_chat(self.a)

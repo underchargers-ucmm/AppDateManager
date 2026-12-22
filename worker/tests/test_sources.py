@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -183,15 +184,146 @@ class SourceTests(unittest.TestCase):
         self.init_git()
         p = self.enroll("local_git")["id"]
         permissions.set_development(p, "full_development", 0, True)
-        import shutil
-        self.source.rename(self.root / "old")
-        shutil.copytree(self.root / "old", self.source)
+        self.replace_repository()
         with self.assertRaisesRegex(ValueError, "Approve execution"):
             self.call("queue", p, kind="tests")
         with store.database() as db:
             project = store.project_row(db, p)
         with self.assertRaisesRegex(ValueError, "repository changed"):
             sources.refresh(project)
+
+    def replace_repository(self, name="old"):
+        """Swap the enrolled directory for an equivalent copy with a different Git directory identity."""
+        self.source.rename(self.root / name)
+        shutil.copytree(self.root / name, self.source)
+
+    def blocked(self, **fields):
+        first = self.init_git()
+        p = self.enroll("local_git", **fields)["id"]
+        self.replace_repository()
+        self.git("branch", "batch-1", first)
+        newest = self.commit("newest")
+        number = self.call("queue", p, kind="fetch")
+        worker.run_worker(once=True)
+        self.assertEqual(worker.call("job_status", {"id": number})["state"], "failed")
+        self.assertIn("Choose Review repository replacement", self.project(p)["poll_error"])
+        return p, first, newest
+
+    def project(self, p):
+        with store.database() as db:
+            return store.project_row(db, p)
+
+    def stage(self, p, head):
+        return self.call("source_stage", p, confirmed=True, expected_sha=head)
+
+    def apply(self, p, pending, **fields):
+        return self.call("source_apply", p, **{"confirmed": True, "expected_sha": pending["previous"], "sha": pending["sha"],
+                                               "checksum": pending["sha256"], "review": pending["review"], **fields})
+
+    def test_replacement_review_applies_refreshes_and_preserves_the_project(self):
+        p, first, newest = self.blocked(directory=".", env={"FIXTURE": "kept"})
+        permissions.set_development(p, "full_development", 0, True)
+        with store.database() as db:
+            store.put_setting(db, "environment_profile:" + p, "staging")
+        before = self.project(p)
+        config = {k: v for k, v in before.items() if k not in ("remote_sha", "poll_error")}
+        self.assertTrue(self.status(p)["replaced"])
+        staged = self.stage(p, first)
+        self.assertEqual(staged["head"], first)
+        self.assertIn("repository changed", self.project(p)["poll_error"])  # Staging never unblocks.
+        review = staged["pending"]["replacement"]
+        self.assertEqual((review["commits"], len(review["log"])), (1, 1))
+        self.assertNotEqual(review["before"], review["after"])
+        self.assertIn("different Git folder", review["warnings"][0])
+        applied = self.apply(p, staged["pending"])
+        self.assertEqual((applied["head"], applied["previous"], applied["pending"]), (newest, first, None))
+        self.assertFalse(applied["replaced"])
+        self.assertEqual(applied["replacements"][0]["to_sha"], newest)
+        worker.run_worker(once=True)  # Applying queues the ordinary refresh.
+        job = worker.call("overview", {})["jobs"][0]
+        self.assertEqual((job["kind"], job["state"], job["sha"]), ("fetch", "success", newest))
+        after = self.project(p)
+        self.assertIsNone(after["poll_error"])
+        self.assertEqual({k: v for k, v in after.items() if k not in ("remote_sha", "poll_error")}, config)
+        self.assertEqual(self.status(p)["branches"], ["batch-1", "main"])
+        with store.database() as db:
+            self.assertEqual(store.setting(db, "environment_profile:" + p), "staging")
+        self.assertEqual(self.run_job(p, "build")["sha"], newest)
+        with self.assertRaisesRegex(ValueError, "has not been replaced"):
+            self.stage(p, newest)
+
+    def test_replacement_rejected_or_stale_never_applies(self):
+        p, first, newest = self.blocked()
+        pending = self.stage(p, first)["pending"]
+        for fields, message in (({"confirmed": False}, "locally"), ({"_actor": {"source": "mcp"}}, "locally"),
+                                ({"review": None}, "after this review"), ({"review": "0" * 64}, "after this review"),
+                                ({"sha": first}, "changed"), ({"expected_sha": newest}, "changed")):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, message):
+                self.apply(p, pending, **fields)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.call("source_reject", p, confirmed=True, review="0" * 64)
+        rejected = self.call("source_reject", p, confirmed=True, review=pending["review"])
+        self.assertIsNone(rejected["pending"])
+        self.assertEqual(rejected["head"], first)
+        self.assertIn("repository changed", self.project(p)["poll_error"])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.apply(p, pending)
+        # Staging the same commit again is a new review; the earlier approval stays stale.
+        again = self.stage(p, first)["pending"]
+        self.assertEqual(again["sha"], pending["sha"])
+        with self.assertRaisesRegex(ValueError, "after this review"):
+            self.apply(p, pending)
+        self.assertEqual(self.apply(p, again)["head"], newest)
+
+    def test_replacement_changed_after_review_needs_a_new_review(self):
+        p, first, _ = self.blocked()
+        with self.subTest("new commit"):
+            pending = self.stage(p, first)["pending"]
+            self.commit("later")
+            with self.assertRaisesRegex(ValueError, "after this review"):
+                self.apply(p, pending)
+        with self.subTest("another repository swap"):
+            pending = self.stage(p, first)["pending"]
+            self.replace_repository("second")
+            with self.assertRaisesRegex(ValueError, "after this review"):
+                self.apply(p, pending)
+        with self.subTest("project configuration"):
+            pending = self.stage(p, first)["pending"]
+            with store.database() as db:
+                store.save_project(db, {**store.project_row(db, p), "name": "Renamed fixture"})
+            with self.assertRaisesRegex(ValueError, "configuration changed"):
+                self.apply(p, pending)
+        self.assertEqual(self.status(p)["head"], first)
+
+    def test_replacement_with_unrelated_history_or_path_is_refused(self):
+        first = self.init_git()
+        self.git("branch", "side")
+        p = self.enroll("local_git")["id"]
+        self.source.rename(self.root / "old")
+        self.source.mkdir()
+        self.git("init", "-qb", "main")
+        self.commit("unrelated")
+        with self.assertRaisesRegex(ValueError, "branch main with older or unrelated"):
+            self.stage(p, first)
+        with self.assertRaisesRegex(ValueError, "enrolled repository path"):
+            self.call("source_stage", p, confirmed=True, expected_sha=first, path=str(self.root / "old"))
+        self.assertIsNone(self.status(p)["pending"])
+        self.assertEqual(self.status(p)["head"], first)
+        folder = self.root / "folder"
+        folder.mkdir()
+        (folder / "Makefile").write_text("all:\n")
+        other = self.enroll("local_folder", folder, name="Folder")["id"]
+        with self.assertRaisesRegex(ValueError, "Refresh the approved local path"):
+            self.stage(other, self.status(other)["head"])
+
+    def test_replacement_details_stay_local(self):
+        p, first, _ = self.blocked()
+        self.stage(p, first)
+        with patch.object(mcp, "PROJECTS", {p}):
+            remote = json.dumps([mcp.list_source_revisions(p), mcp.detect_changes(p), mcp.list_projects()])
+        self.assertNotIn(str(self.source), remote)
+        self.assertNotIn("replace", remote)
+        self.assertNotIn('"review"', remote)
 
     def test_qa_apk_is_scoped_to_job(self):
         sha = self.init_git()

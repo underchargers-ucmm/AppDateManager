@@ -1495,26 +1495,30 @@ def call(action, data):
 
     if action == "enroll_project":
         return sources.enroll(data)
-    if action in ("source_status", "source_stage", "source_apply", "source_approve"):
+    if action in ("source_status", "source_stage", "source_apply", "source_reject", "source_approve"):
         with database() as db:
             project = project_row(db, data["project"])
             if action == "source_status":
-                return sources.status(db, project, data.get("sha"))
+                return sources.status(db, project, data.get("sha"), local=not data.get("_actor"))
             if not sources.managed(project) or data.get("_actor") or data.get("confirmed") is not True:
                 raise ValueError("Review and approve this enrolled source locally in ADM.")
             if setting(db, "self_update_pending", None):
                 raise ValueError("Finish the ADM update before changing the source.")
         if action == "source_stage":
-            if sources.kind(project) not in sources.ARCHIVES:
+            if sources.kind(project) not in (*sources.ARCHIVES, "local_git"):
                 raise ValueError("Refresh the approved local path for this source type.")
             sources.refresh(project, data)
         elif action == "source_apply":
-            sources.apply_candidate(project, data["sha"], data.get("checksum"), data["expected_sha"])
+            sources.apply_candidate(project, data["sha"], data.get("checksum"), data["expected_sha"], data.get("review"))
+            if sources.kind(project) == "local_git":
+                call("queue", {"project": project["id"], "kind": "fetch"})  # Re-verify through the normal refresh.
+        elif action == "source_reject":
+            sources.reject_candidate(project, data["review"])
         else:
             sources.approve(project, data["sha"])
         with database() as db:
             return sources.status(db, project_row(db, project["id"]),
-                                  data.get("sha") if action == "source_approve" else None)
+                                  data.get("sha") if action == "source_approve" else None, local=True)
     if action == "credential":
         import adm_keys
         return adm_keys.legacy_write(data["project"], data["name"], data.get("value"))

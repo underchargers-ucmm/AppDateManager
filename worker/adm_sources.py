@@ -299,6 +299,17 @@ def git_identity(project):
     return [str(repo), info.st_dev, info.st_ino, project["branch"], project["directory"]]
 
 
+def replaced(project, current):
+    """The enrolled path now holds a different Git directory than the last accepted import."""
+    recorded = current.get("git_identity")
+    return bool(recorded) and recorded != git_identity(project)
+
+
+def review_id(pending):
+    # Binds an approval to one staged candidate, including its repository identity and staging time.
+    return hashlib.sha256(store.encode(pending).encode()).hexdigest()
+
+
 def import_revision(repo, project, path, checksum=None):
     source_type = kind(project)
     sha256 = None
@@ -442,7 +453,7 @@ def review_candidate(db, repo, project, candidate, current):
         for branch, oid in candidate["branches"].items():
             prior = current["branches"].get(branch)
             if prior and prior != oid and not ancestor(repo, prior, oid):
-                raise ValueError("The Git import would replace a branch with older or unrelated history.")
+                raise ValueError(f"The Git import would replace the branch {branch} with older or unrelated history.")
         if not ancestor(repo, previous, sha):
             raise ValueError("The incoming commit would replace older or unrelated history.")
         candidate["branches"] = {**current["branches"], **candidate["branches"]}
@@ -461,6 +472,12 @@ def refresh(project, details=None, check=lambda: None):
             if details is not None and details.get("expected_sha") != current["sha"]:
                 raise ValueError("The current source changed. Reload the revisions before importing.")
         chosen = details.get("path", "") if details else ""
+        if details is not None and kind(active) == "local_git":
+            if chosen and chosen != active["repo"]:
+                raise ValueError("Review the replacement at the enrolled repository path.")
+            chosen = ""
+            if not replaced(active, current):
+                raise ValueError("This repository has not been replaced. Use Refresh source.")
         path = location(chosen or active["repo"], kind(active), existing=not chosen)
         candidate = import_revision(repo, active, path, details.get("checksum") if details else None)
         check()
@@ -472,7 +489,7 @@ def refresh(project, details=None, check=lambda: None):
                 raise ValueError("Project settings changed. Retry from the current configuration.")
             if details is None and kind(active) == "local_git":
                 if current.get("git_identity") and current["git_identity"] != candidate["git_identity"]:
-                    raise ValueError("The Git repository changed. Review the replacement in Projects.")
+                    raise ValueError("The Git repository changed. Choose Review repository replacement in Projects.")
                 if not current.get("git_identity"):
                     # Upgrade an old receipt only from previously approved tracked history.
                     prior = current
@@ -485,14 +502,15 @@ def refresh(project, details=None, check=lambda: None):
             if details is not None or kind(active) == "zip_archive" and candidate["sha"] != current["sha"]:
                 pending = {**candidate, "path": str(path), "config_revision": active["revision"]}
                 store.put_setting(db, key(active, "pending"), pending)
-                db.execute("UPDATE projects SET poll_error=NULL WHERE id=?", (active["id"],))
+                if kind(active) != "local_git":  # A replaced repository stays blocked until it is approved.
+                    db.execute("UPDATE projects SET poll_error=NULL WHERE id=?", (active["id"],))
                 return current["sha"], "Source revision is ready for local review."
             new = candidate["sha"] != current["sha"]
             receipt(db, active, candidate, current["sha"] if new else current["previous"])
             return candidate["sha"], "Source refreshed." if new else "Source is up to date."
 
 
-def apply_candidate(project, expected_sha, checksum, expected_head):
+def apply_candidate(project, expected_sha, checksum, expected_head, review=None):
     with locked(project), store.database() as db:
         db.execute("BEGIN IMMEDIATE")
         active = store.project_row(db, project["id"])
@@ -503,6 +521,15 @@ def apply_candidate(project, expected_sha, checksum, expected_head):
             raise ValueError("The incoming source or configuration changed. Review the current import.")
         if store.setting(db, "self_update_pending", None):
             raise ValueError("Finish the ADM update before changing the source.")
+        if kind(active) == "local_git":
+            live = git_directory(location(active["repo"], "local_git", existing=True))
+            tip = output(live, "rev-parse", "--verify", "refs/heads/" + active["branch"] + "^{commit}")
+            if review != review_id(pending) or pending["git_identity"] != git_identity(active) or tip != pending["sha"]:
+                raise ValueError("The repository changed after this review. Review the replacement again.")
+            log = store.setting(db, key(active, "replacements"), [])
+            store.put_setting(db, key(active, "replacements"), [
+                {"approved": time.time(), "from": current["git_identity"], "to": pending["git_identity"],
+                 "from_sha": expected_head, "to_sha": expected_sha}, *log][:20])
         if pending["path"] != active["repo"]:
             row = db.execute("SELECT config FROM projects WHERE id=?", (active["id"],)).fetchone()
             config = {**json.loads(row["config"]), "repo": pending["path"]}
@@ -510,6 +537,15 @@ def apply_candidate(project, expected_sha, checksum, expected_head):
             db.execute("UPDATE projects SET config=? WHERE id=?", (store.encode(config), active["id"]))
         candidate = {k: v for k, v in pending.items() if k not in ("path", "config_revision", "previous")}
         return receipt(db, active, candidate, expected_head if expected_head != expected_sha else current["previous"])
+
+
+def reject_candidate(project, review):
+    with locked(project), store.database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        pending = store.setting(db, key(project, "pending"), None)
+        if not pending or review != review_id(pending):
+            raise ValueError("The incoming source changed. Review the current import.")
+        store.put_setting(db, key(project, "pending"), None)
 
 
 def execution_allowed(db, project, sha):
@@ -557,7 +593,31 @@ def approve(project, sha):
         return True
 
 
-def status(db, project, requested=None):
+def replacement_review(db, project, repo, current, pending):
+    """Local-only facts the owner compares before approving; never returned to MCP callers."""
+    before, after = current["git_identity"], pending["git_identity"]
+    span = pending["previous"] + ".." + pending["sha"]
+    warnings = []
+    if before[0] == after[0] and before[2] == after[2]:
+        warnings.append("Same folder on disk; only its volume number changed. macOS can renumber volumes after a restart.")
+    else:
+        warnings.append("This is a different Git folder from the one last accepted.")
+    if pending["sha"] == pending["previous"]:
+        warnings.append("The incoming revision is identical to the accepted one.")
+    if pending["source_head"] != pending["sha"]:
+        warnings.append("The checkout is not on the tracked branch tip. ADM imports the tracked branch.")
+    incoming = output(repo, "for-each-ref", "--format=%(refname:strip=3)", "refs/adm/incoming/").splitlines()
+    if missing := sorted(set(current["branches"]) - set(incoming)):
+        warnings.append("Branches missing from this repository, kept from the earlier import: " + ", ".join(missing))
+    import adm_permissions
+    warnings.append("Full Development lets this revision run without a separate execution approval."
+                    if adm_permissions.full_development(db, project["id"])
+                    else "Running this revision still needs its own execution approval.")
+    return {"before": before[:3], "after": after[:3], "commits": int(output(repo, "rev-list", "--count", span)),
+            "log": output(repo, "log", "--max-count=8", "--format=%h %s", span).splitlines(), "warnings": warnings}
+
+
+def status(db, project, requested=None, *, local=False):
     if not managed(project):
         return {"type": kind(project), "head": project["remote_sha"], "previous": None, "pending": None,
                 "revisions": [{"sha": project["remote_sha"], "approved": True}] if project["remote_sha"] else []}
@@ -574,10 +634,20 @@ def status(db, project, requested=None):
         revisions.insert(0, requested)
     def changes(before, after):
         return output(repo, "diff", "--no-ext-diff", "--shortstat", before, after)
+    extra = {}
+    if local and kind(project) == "local_git":
+        with contextlib.suppress(ValueError):  # An unavailable path is reported by the refresh itself.
+            extra["replaced"] = replaced(project, current)
+        extra["replacements"] = store.setting(db, key(project, "replacements"), [])
     if pending and current.get("sha"):
-        pending = {k: pending[k] for k in ("sha", "sha256", "observed", "previous")}
+        staged = pending
+        pending = {k: staged[k] for k in ("sha", "sha256", "observed", "previous")}
         pending["changes"] = changes(pending["previous"], pending["sha"])
-    return {"type": kind(project), "head": current.get("sha"), "previous": current.get("previous"),
+        if local:
+            pending["review"] = review_id(staged)
+            if kind(project) == "local_git":
+                pending["replacement"] = replacement_review(db, project, repo, current, staged)
+    return {**extra, "type": kind(project), "head": current.get("sha"), "previous": current.get("previous"),
             "changes": changes(current["previous"], current["sha"]) if current.get("previous") else None,
             "sha256": current.get("sha256"), "source_head": current.get("source_head"), "branches": sorted(branches),
             "detected_adapter": current.get("detected_adapter"), "pending": pending,
