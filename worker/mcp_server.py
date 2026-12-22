@@ -7,6 +7,12 @@ import asyncio
 import base64
 import os
 import time
+import sys
+
+# Installed Python sources live inside a signed application bundle.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
 from mcp.server.fastmcp import FastMCP, Image
 

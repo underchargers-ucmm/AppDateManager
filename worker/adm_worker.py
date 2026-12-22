@@ -19,6 +19,11 @@ import threading
 import time
 import zipfile
 
+# Installed Python sources live inside a signed application bundle.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 import adm_adapters as adapters
 import adm_android as android
 import adm_expo as expo

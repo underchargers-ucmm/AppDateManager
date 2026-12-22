@@ -17,6 +17,11 @@ import uuid
 from contextlib import closing, contextmanager
 from urllib.parse import urlsplit
 
+# Installed Python sources live inside a signed application bundle.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 from adm_store import ROOT, database, project_row, setting, put_setting
 
 SAFE_KINDS = frozenset({"qa_plan", "qa_triage", "qa_code_fix", "qa_build", "qa_fixture"})

@@ -16,6 +16,11 @@ import sys
 import tempfile
 import time
 
+# Installed Python sources live inside a signed application bundle.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 import adm_permissions as permissions
 import adm_recover
 import adm_store as store
@@ -396,6 +401,8 @@ class Run:
             raise ValueError("The installed MCP server did not initialize: " + str(probe.get("error") or probe["missing_tools"]))
         if probe["version"] != version or probe["revision"] != permissions.PROTOCOL:
             raise ValueError("The installed MCP bridge version or protocol is incompatible")
+        if sys.platform == "darwin":
+            self.sh(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(self.app)])
         after = self.snapshot()
         if after != before:
             raise ValueError("Project registrations or permissions changed during the update")
