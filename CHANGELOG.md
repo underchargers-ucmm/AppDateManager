@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.19
+
+- Native MCP form elicitation for bounded, already-authorized routine settings reviews. Exact diff, explicit decision, atomic shared/project application and durable receipt. Unsupported clients defer. Privilege increases, security/identity configuration and release approvals remain independently local; form replies are not cryptographic human identity proof.
+
 ## 0.5.17
 
 - One local QA session setup in All Projects → AI Workspace. Assign distinct existing ChatGPT conversations and consent to the four exact advisory operations together for selected, already enrolled projects. One transaction, stale/duplicate checks, preserved shared defaults and unrelated permissions. Reuse each conversation throughout QA; no inference while idle.

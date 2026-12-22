@@ -1,4 +1,4 @@
-"""Remote preparation, local approval, atomic application of typed ADM settings.
+"""Remote preparation, reviewed approval, atomic application of typed ADM settings.
 
 The requester never invokes a local setter directly. Reuse the real setters in a
 rolled-back savepoint to show the actual resulting settings, then replay exactly
@@ -169,7 +169,7 @@ def propose(project, scope, kind, patch, revision, actor):
 
 
 def public(row):
-    return {k: v for k, v in row.items() if k != "actor"}
+    return {**{k: v for k, v in row.items() if k != "actor"}, "chat_eligible": chat_eligible(row)}
 
 
 def listing(project=None, actor=None, ident=None):
@@ -189,8 +189,82 @@ def listing(project=None, actor=None, ident=None):
         return sorted(output, key=lambda r: r["created"], reverse=True)
 
 
-def decide(ident, review_digest, approved):
-    """Called only by the local ADM owner UI. No MCP tool applies a request."""
+def chat_eligible(row):
+    """An MCP client can synthesize elicitation responses. Never delegate new
+    privileges, security policy, browser destinations/consent or release approvals.
+    Compare the actual preview as well as the requested patch.
+    """
+    kind, patch = row["kind"], row["patch"]
+    before, after = row["before"], row["after"]
+    if kind == "worker":
+        return True
+    if kind == "host_preferences":
+        return patch == {"terminal_mode": "visible"}
+    if kind == "ai_workspace":
+        if set(patch) != {"daily_limit"}:
+            return False
+        for p, prev in before["config"].items():
+            updated = after["config"][p]
+            if any(prev[k] != updated[k] for k in prev if k not in ("daily_limit", "revision")):
+                return False
+        old, new = before["shared"]["defaults"], after["shared"]["defaults"]
+        if {k:v for k,v in old.items() if k != "daily_limit"} != {k:v for k,v in new.items() if k != "daily_limit"}:
+            return False
+        return all(set(before["shared"]["overrides"][p]) - {"daily_limit"} ==
+                   set(after["shared"]["overrides"][p]) - {"daily_limit"} for p in before["projects"])
+    if kind == "permissions":
+        if not set(patch) <= permissions.ROUTINE or any(patch.values()):
+            return False
+        for field in ("grants", "effective"):
+            for p, prev in before[field].items():
+                if (after[field][p] is None or not set(after[field][p]) <= set(prev or [])
+                        or not set(prev or []) - set(after[field][p]) <= set(patch)):
+                    return False
+        # Don't silently set a new true default or override, including membership.
+        def true_fields(fields):
+            return {k for k,v in fields.items() if v is True}
+        if not true_fields(after["shared"]["defaults"]) <= true_fields(before["shared"]["defaults"]):
+            return False
+        return all(true_fields(after["shared"]["overrides"][p]) <=
+                   true_fields(before["shared"]["overrides"][p]) for p in before["projects"])
+    return False
+
+
+def chat_prompt(row):
+    """Exact, bounded diff of the persisted preview (not caller-supplied prose)."""
+    names = row["before"]["projects"]
+    lines = [
+        "ADM settings review",
+        f"Scope: {'All projects' if row['scope'] == '*' else json.dumps(names[row['scope']], ensure_ascii=False)}",
+        "Projects: " + ", ".join(json.dumps(name, ensure_ascii=False) for name in names.values()),
+        f"Category: {row['kind']} | Request: {row['id']}",
+        f"Review: {row['review_digest']}",
+        "MCP profile: " + row["profile"],
+    ]
+    def changes(a, b, path=()):
+        if a == b:
+            return
+        if isinstance(a, dict) and isinstance(b, dict):
+            for key in sorted(set(a) | set(b)):
+                changes(a.get(key), b.get(key), path + (key,))
+        elif path and path[-1] != "revision":
+            label = " / ".join(json.dumps(names[key], ensure_ascii=False) if key in names else key for key in path)
+            lines.append(f"{label}: {json.dumps(a, ensure_ascii=False)} → {json.dumps(b, ensure_ascii=False)}")
+    changes(row["before"], row["after"])
+    lines.append("Approve applies only this exact change. Reject or cancel changes no settings. Existing action-level approvals still apply.")
+    prompt = "\n".join(lines)
+    if len(prompt) > 12000:
+        raise ValueError("Review this larger request locally; the complete diff will not fit in chat.")
+    return prompt
+
+
+def decide_chat(project, actor, ident, review_digest, approved):
+    """Only the native elicitation handler calls this, never an MCP argument."""
+    return decide(ident, review_digest, approved, _chat=(project, actor))
+
+
+def decide(ident, review_digest, approved, *, _chat=None):
+    """Local owner review, or restricted native MCP elicitation."""
     if type(approved) is not bool:
         raise ValueError("Approve or reject the reviewed request locally.")
     with database() as db:
@@ -203,6 +277,11 @@ def decide(ident, review_digest, approved):
             raise ValueError("Reload the exact pending request.")
         if row["expires"] <= time.time():
             raise ValueError("This request expired. Ask for a fresh review.")
+        if _chat is not None:
+            project, actor = _chat
+            if row["project"] != project or row["actor"] != actor or not chat_eligible(row):
+                raise ValueError("This request requires local owner review.")
+            targets(db, project, row["scope"], actor)
         if approved:
             ids, profile = targets(db, row["project"], row["scope"], row["actor"])
             before = snapshot(db, ids, profile, row["kind"])
@@ -211,6 +290,7 @@ def decide(ident, review_digest, approved):
             apply(db, ids, profile, row["scope"], row["kind"], row["patch"], before)
             if snapshot(db, ids, profile, row["kind"]) != row["after"]:
                 raise ValueError("The reviewed result changed. Nothing was applied.")
-        row.update(state="applied" if approved else "rejected", decided=time.time())
+        row.update(state="applied" if approved else "rejected", decided=time.time(),
+                   decision_channel="mcp_elicitation" if _chat is not None else "local_owner")
         put_setting(db, KEY, rows)
         return public(row)

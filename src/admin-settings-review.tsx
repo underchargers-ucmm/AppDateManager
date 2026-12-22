@@ -4,7 +4,7 @@ import {confirmAction} from './action-feedback';
 
 type Review = {
   id: string; project: string; scope: string; kind: string; profile: string;
-  state: string; created: number; expires: number; review_digest: string;
+  chat_eligible?: boolean; decision_channel?: string; state: string; created: number; expires: number; review_digest: string;
   before: Record<string, unknown>; after: Record<string, unknown>;
 };
 type Change = {field: string; before: unknown; after: unknown};
@@ -53,7 +53,7 @@ export function AdminSettingsReviews() {
   return <section className="panel" data-adm-private>
     <div className="section-heading"><div><h3>Settings approval inbox</h3><small>{pending.length} awaiting review</small></div>
       <button disabled={!!busy} onClick={() => void load().catch(e => setError(String(e)))}>Refresh</button></div>
-    <p className="muted">AI prepares exact settings changes. Apply or reject them here; no permission change happens until approved.</p>
+    <p className="muted">Routine settings can be reviewed in a compatible chat. Security and new access grants must still be reviewed here.</p>
     {error && <p className="error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {!pending.length && <p>No pending settings requests.</p>}
     {pending.map(row => {
@@ -62,6 +62,7 @@ export function AdminSettingsReviews() {
       return <div key={row.id} className="setting-row"><div style={{minWidth:0,overflowWrap:'anywhere'}}>
         <strong>{kindName[row.kind] ?? row.kind} · {row.scope === '*' ? 'All projects' : names[row.scope]}</strong>
         <p className="muted">{Object.values(names).join(', ')} · {row.profile} · Expires {stamp(row.expires)}</p>
+        <p className="muted">{row.chat_eligible ? 'Chat review available on compatible clients' : 'Local owner review required'}</p>
         <details open><summary>Review {changes.length} changes</summary>
           {changes.length ? changes.map(change => {
             const name = change.field.split(' / ').map(part => names[part] ?? part.replaceAll('_',' ')).join(' / ');
@@ -75,7 +76,7 @@ export function AdminSettingsReviews() {
       </div></div>;
     })}
     {!!history.length && <details><summary>Past requests ({history.length})</summary>
-      {history.slice(0,20).map(row => <p key={row.id}>{kindName[row.kind] ?? row.kind} · {row.state} · {stamp(row.created)}</p>)}</details>}
+      {history.slice(0,20).map(row => <p key={row.id}>{kindName[row.kind] ?? row.kind} · {row.state} · {row.decision_channel === 'mcp_elicitation' ? 'Chat review · ' : ''}{stamp(row.created)}</p>)}</details>}
   </section>;
 }
 

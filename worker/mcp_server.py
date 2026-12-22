@@ -14,7 +14,8 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
-from mcp.server.fastmcp import FastMCP, Image
+from mcp.server.fastmcp import FastMCP, Image, Context
+from pydantic import BaseModel, Field
 
 from adm_store import ACTIVE, database, integer, project_row, setting
 from adm_worker import bundle_version, call as worker_call, project_environment, worker_active
@@ -261,8 +262,17 @@ def scoped(project):
     permissions.seen(PROFILE, START_VERSION)
 
 
+def chat_form_supported(ctx: Context) -> bool:
+    client = ctx.session.client_params
+    capability = client.capabilities.elicitation if client is not None else None
+    if capability is None:
+        return False
+    # Older MCP versions advertised a bare elicitation object for form mode.
+    return getattr(capability, "form", None) is not None or not capability.model_dump(exclude_none=True)
+
+
 @mcp.tool()
-def get_adm_capabilities() -> dict:
+def get_adm_capabilities(ctx: Context) -> dict:
     """Report this MCP process version and explicit local operation grants."""
     installed = bundle_version()
     if installed != START_VERSION:
@@ -292,8 +302,9 @@ def get_adm_capabilities() -> dict:
                              "terminal_recipes", "interactive_pty", "key_manager", "artifact_recovery", "physical_devices", "ota_classification", "local_release_approval", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames", "continuous_device_video", "retained_oauth_sessions",
                              "owner_host_access", "host_files", "host_terminal", "host_jobs", "self_maintenance",
                              "service_control", "project_registration", "native_terminal", "crash_safe_self_update",
-                             "mcp_health_probe", "diagnostic_log_catalog", "local_settings_review", "ai_decision_bridge", "ai_browser_profiles", "ai_chat_decisions"],
-            "owner_host_access": host.status()}
+                             "mcp_health_probe", "diagnostic_log_catalog", "local_settings_review", "restricted_chat_settings_review", "ai_decision_bridge", "ai_browser_profiles", "ai_chat_decisions"],
+            "owner_host_access": host.status(),
+            "settings_chat_form_supported": chat_form_supported(ctx)}
 
 
 @mcp.tool()
@@ -1436,7 +1447,7 @@ def get_adm_settings(project: str, kind: Literal["permissions", "project_access"
 @mcp.tool()
 def request_adm_settings_change(project: str, kind: Literal["permissions", "project_access", "ai_workspace", "worker", "host_preferences"],
                                 patch: dict, revision: str, scope: str = "*") -> dict:
-    """Prepare exact before/after settings for local owner approval; no change is applied by this tool."""
+    """Prepare exact before/after settings; no change is applied here. Then call confirm_adm_settings_change for eligible chat review."""
     host_grant("maintain_adm", project)
     import adm_settings_review as review
     return review.propose(project, scope, kind, patch, revision, caller())
@@ -1444,10 +1455,51 @@ def request_adm_settings_change(project: str, kind: Literal["permissions", "proj
 
 @mcp.tool()
 def get_adm_settings_requests(project: str, request_id: str | None = None) -> list[dict]:
-    """Read the actual state of your settings review request. Approval is only in local ADM."""
+    """Read the durable settings review receipt; pending is not approved."""
     host_grant("maintain_adm", project)
     import adm_settings_review as review
     return review.listing(project, caller(), request_id)
+
+
+class SettingsChoice(BaseModel):
+    apply_reviewed_change: bool = Field(description="Yes: approve and apply the exact displayed settings. No: reject without changes.", strict=True)
+
+
+@mcp.tool()
+async def confirm_adm_settings_change(project: str, request_id: str, review_digest: str, ctx: Context) -> dict:
+    """Ask for a native MCP chat confirmation of a previously prepared, routine settings review.
+    The tool accepts no approval flag. Privilege or security changes remain local—even on clients
+    with elicitation, because an MCP client could synthesize a response. Cancel/timeout leaves pending.
+    """
+    host_grant("maintain_adm", project)
+    import adm_settings_review as review
+    actor = caller()
+    rows = review.listing(project, actor, request_id)
+    if not rows or rows[0]["review_digest"] != review_digest:
+        raise ValueError("Read the exact request receipt again.")
+    row = rows[0]
+    if row["state"] != "pending":
+        return row
+    if not row["chat_eligible"]:
+        return {**row, "confirmation": "local_required", "reason": "Security, new privileges or non-delegated settings require local owner review."}
+    if not chat_form_supported(ctx):
+        return {**row, "confirmation": "client_unsupported", "reason": "This client does not advertise MCP form elicitation. Nothing changed."}
+    try:
+        prompt = review.chat_prompt(row)
+        result = await asyncio.wait_for(ctx.elicit(prompt, SettingsChoice), timeout=120)
+    except Exception:
+        return {**row, "confirmation": "unavailable", "reason": "The native review did not complete. Read the receipt; do not retry automatically."}
+    if result.action == "cancel" or (result.action == "accept" and result.data is None):
+        return {**row, "confirmation": "cancelled", "reason": "Nothing was applied."}
+    if result.action == "decline" or (result.action == "accept" and result.data.apply_reviewed_change is False):
+        approved = False
+    elif result.action == "accept" and result.data.apply_reviewed_change is True:
+        approved = True
+    else:
+        return {**row, "confirmation": "unavailable"}
+    # Recheck grants and installed version after waiting for the client.
+    host_grant("maintain_adm", project)
+    return review.decide_chat(project, actor, request_id, review_digest, approved)
 
 
 @mcp.tool()

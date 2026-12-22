@@ -1,4 +1,4 @@
-# ADM remote maintenance and settings review (0.5.18)
+# ADM remote maintenance and settings review
 
 ## Diagnose without manual Terminal commands
 
@@ -11,11 +11,12 @@
 
 ## Settings workflow
 
-The owner can stay in the local ADM approval inbox instead of manually editing settings. An already scoped connection with `maintain_adm` and Owner Host Access can:
+ADM prepares exact reviews so the owner need not edit settings manually. An already scoped connection with `maintain_adm` and Owner Host Access can:
 1. Call `get_adm_settings(project, kind, scope)`. The default scope is ALL; use a project ID for an individual override. ALL requires every current project to be enrolled in the caller's saved MCP permission profile. Legacy connections must use a saved profile.
 2. Call `request_adm_settings_change(project, kind, patch, revision, scope)` with the returned exact revision. The request performs a rolled-back preview of the real setter; no settings are applied.
-3. In **Settings → MCP access → Settings approval inbox**, the owner reviews the actual before/after and approves or rejects. Only the local owner UI applies the reviewed state atomically. A stale, expired, duplicated, revoked or out-of-scope request must not apply. Pending requests last 24 hours; history is bounded to 100 requests.
-4. Call `get_adm_settings_requests(project, request_id)` for the durable result. Do not interpret submission as approval. If the owner is unavailable, continue independent QA and defer the change.
+3. If the receipt has `chat_eligible: true`, call `confirm_adm_settings_change(project, request_id, review_digest)`. It has no approval boolean argument: the MCP server requests a native form containing the exact persisted diff, and commits only after a positive response. Reject changes no settings; cancel, unsupported client, timeout or lost connection leaves the request pending unless the durable receipt says otherwise. The installed connection reports `settings_chat_form_supported` in `get_adm_capabilities`. A client can synthesize form replies, so these receipts are labeled MCP elicitation, not independently authenticated human approval.
+4. For protected settings, or if this client cannot display the native form, use **Settings → MCP access → Settings approval inbox** for independent local owner consent. Both paths reuse the same atomic setter, exact preview, scope and revision checks. A stale, expired, duplicated, revoked or out-of-scope request must not apply. Pending requests last 24 hours; history is bounded to 100 requests.
+5. Call `get_adm_settings_requests(project, request_id)` for the durable result. Do not interpret submission as approval. If the owner is unavailable, continue independent QA and defer the change.
 
 Supported patch categories:
 | kind | patch |
@@ -26,4 +27,6 @@ Supported patch categories:
 | worker | paused, prevent_sleep (existing per-job sleep behavior), All only |
 | host_preferences | terminal_mode: visible or background, All only |
 
-Shared defaults preserve per-project overrides. No raw database, Keychain, source path, browser session, signing material, operating-system permissions or release approval writes are exposed by this workflow. Project release/environment config uses the existing specialized tools and their approvals. No automatic privilege grant, new project enrollment, production action, external-service approval, or owner-host enablement is performed. Updating the app does not change live settings. External MCP clients may need to reconnect/reload the tool catalog to discover the four new tools.
+Chat review is limited to worker pause/sleep preferences, visible Terminal mode, AI Workspace daily request limit, and revoking already saved routine operations (no new explicit or effective grants or membership; only exact selected operations). A shared save that would affect unrelated settings remains local. New grants, development profiles, browser routes/send consent, the reviewer policy, background Terminal mode, credentials and release actions still require their existing independent local review. No chat client may assert approval through a tool parameter, and AI advisory decisions cannot be used as owner approval.
+
+Shared defaults preserve per-project overrides. No raw database, Keychain, source path, browser session, signing material, operating-system permissions or release approval writes are exposed by this workflow. Project release/environment config uses the existing specialized tools and their approvals. No automatic privilege grant, new project enrollment, production action, external-service approval, or owner-host enablement is performed. Updating the app does not change live settings. External MCP clients may need to reconnect/reload the tool catalog to discover settings and diagnostic tools.

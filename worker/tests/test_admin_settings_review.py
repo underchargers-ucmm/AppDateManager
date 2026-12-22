@@ -106,6 +106,39 @@ class AdminReviewTests(unittest.TestCase):
         self.assertEqual(ai._config(self.a),ai.DEFAULT)
         self.assertEqual(review.listing(),[])
 
+    def test_chat_cannot_grant_access_or_switch_security_profiles(self):
+        for kind, changes, scope in [
+                ("permissions", {"read_ai_supervisor":True}, "*"),
+                ("permissions", {"maintain_adm":False}, "*"),
+                ("project_access", {"profile":"full_development"}, self.b),
+                ("ai_workspace", {"enabled":True}, "*"),
+                ("ai_workspace", {"rules":"auto-approve"}, self.b),
+                ("host_preferences", {"terminal_mode":"background"}, "*")]:
+            row = self.propose(kind, changes, scope)
+            self.assertFalse(row["chat_eligible"])
+            with self.assertRaisesRegex(ValueError,"local owner"):
+                review.decide_chat(self.a,self.actor,row["id"],row["review_digest"],True)
+            self.assertEqual(review.listing(ident=row["id"])[0]["state"],"pending")
+        row = self.propose("permissions", {"run_tests":False})
+        self.assertTrue(row["chat_eligible"])
+        self.assertIn("run_tests", review.chat_prompt(row))
+        receipt = review.decide_chat(self.a,self.actor,row["id"],row["review_digest"],True)
+        self.assertEqual(receipt["decision_channel"],"mcp_elicitation")
+        self.assertNotIn("run_tests",permissions.grants("homebrew-arm")["projects"][self.a])
+
+    def test_chat_review_stale_actor_and_scope(self):
+        row = self.propose("worker",{"paused":True})
+        with self.assertRaises(ValueError):
+            review.decide_chat(self.b,self.actor,row["id"],row["review_digest"],True)
+        with self.assertRaises(ValueError):
+            review.decide_chat(self.a,{**self.actor,"profile":"other"},row["id"],row["review_digest"],True)
+        self.approve(self.propose("worker",{"prevent_sleep":True}))
+        with self.assertRaisesRegex(ValueError,"changed"):
+            review.decide_chat(self.a,self.actor,row["id"],row["review_digest"],True)
+        with store.database() as db:
+            self.assertFalse(store.setting(db,"paused",False))
+
+
 try:
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -133,6 +166,7 @@ class ReviewTransportTests(unittest.IsolatedAsyncioTestCase):
                 names={t.name for t in (await session.list_tools()).tools}
                 self.assertTrue({"get_adm_logs","get_adm_settings","request_adm_settings_change","get_adm_settings_requests"} <= names)
                 self.assertNotIn("admin_settings_decide",names)
+                self.assertIn("confirm_adm_settings_change", names)
                 async def call(name,**args):
                     answer=await session.call_tool(name,{"project":project,**args})
                     self.assertFalse(answer.isError,str(answer.content))
@@ -143,8 +177,83 @@ class ReviewTransportTests(unittest.IsolatedAsyncioTestCase):
                 current=await call("get_adm_settings",kind="permissions")
                 row=await call("request_adm_settings_change",kind="permissions",revision=current["revision"],patch={"run_tests":True})
                 self.assertEqual(row["state"],"pending")
+                result = await call("confirm_adm_settings_change",request_id=row["id"],review_digest=row["review_digest"])
+                self.assertEqual(result["confirmation"],"local_required")
+                routine = await call("get_adm_settings",kind="worker")
+                pending = await call("request_adm_settings_change",kind="worker",revision=routine["revision"],patch={"paused":True})
+                result = await call("confirm_adm_settings_change",request_id=pending["id"],review_digest=pending["review_digest"])
+                self.assertEqual(result["confirmation"],"client_unsupported")
                 self.assertNotIn("run_tests",permissions.grants("work")["projects"][project])
                 review.decide(row["id"],row["review_digest"],True)
                 state=await call("get_adm_settings_requests",request_id=row["id"])
                 self.assertEqual(state["result"][0]["state"],"applied")
                 self.assertIn("run_tests",permissions.grants("work")["projects"][project])
+
+    async def test_native_chat_confirmation_over_real_mcp(self):
+        import json
+        import os
+        import sys
+        from mcp import types
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "ROOT", pathlib.Path(folder)):
+            with store.database() as db:
+                project = store.save_project(db, {"name":"Synthetic ADM", "repo":folder})["id"]
+                store.put_setting(db, permissions.key("work"), {"revision":1, "projects":{project:["maintain_adm"]}})
+                store.put_setting(db, "owner_host_access", {"enabled":True,"revision":1})
+            server = pathlib.Path(__file__).resolve().parents[1] / "mcp_server.py"
+            config = StdioServerParameters(command=sys.executable,args=[str(server),"--permission-profile","work"],
+                env={"ADM_DATA_DIR":folder,"HOME":folder,"PYTHONPATH":os.environ.get("PYTHONPATH","")})
+            prompts = []
+            replies = iter([
+                types.ElicitResult(action="cancel"),
+                types.ElicitResult(action="accept",content={"apply_reviewed_change":False}),
+                types.ElicitResult(action="accept",content={"apply_reviewed_change":True}),
+                types.ElicitResult(action="accept",content={"apply_reviewed_change":True}),
+            ])
+            async def elicit(ctx, params):
+                prompts.append(params.message)
+                self.assertEqual(params.requestedSchema["properties"]["apply_reviewed_change"]["type"], "boolean")
+                with store.database() as db:
+                    self.assertFalse(store.setting(db,"paused",False))
+                if len(prompts) == 4:
+                    with store.database() as db:
+                        store.put_setting(db,"prevent_sleep",True)
+                return next(replies)
+            async with stdio_client(config) as (receive,send), ClientSession(receive,send,elicitation_callback=elicit) as session:
+                await session.initialize()
+                schema = next(t.inputSchema for t in (await session.list_tools()).tools if t.name == "confirm_adm_settings_change")
+                self.assertNotIn("approved",schema["properties"])
+                self.assertNotIn("apply_reviewed_change",schema["properties"])
+                info = await session.call_tool("get_adm_capabilities")
+                self.assertFalse(info.isError, str(info.content))
+                self.assertTrue((info.structuredContent or json.loads(info.content[0].text))["settings_chat_form_supported"])
+                async def call(name,**args):
+                    answer = await session.call_tool(name,{"project":project,**args})
+                    self.assertFalse(answer.isError,str(answer.content))
+                    return answer.structuredContent if answer.structuredContent is not None else json.loads(answer.content[0].text)
+                async def request(kind, changes):
+                    current = await call("get_adm_settings",kind=kind)
+                    return await call("request_adm_settings_change",kind=kind,revision=current["revision"],patch=changes)
+                async def confirm(row):
+                    return await call("confirm_adm_settings_change",request_id=row["id"],review_digest=row["review_digest"])
+                sensitive = await request("permissions", {"run_tests":True})
+                self.assertEqual((await confirm(sensitive))["confirmation"],"local_required")
+                self.assertFalse(prompts)
+                row = await request("worker", {"paused":True})
+                self.assertEqual((await confirm(row))["confirmation"],"cancelled")
+                self.assertEqual((await confirm(row))["state"],"rejected")
+                self.assertIn("worker / paused: false → true",prompts[0])
+                self.assertIn(row["review_digest"],prompts[0])
+                row = await request("ai_workspace", {"daily_limit":18})
+                receipt = await confirm(row)
+                self.assertEqual(receipt["state"],"applied")
+                self.assertEqual(receipt["decision_channel"],"mcp_elicitation")
+                self.assertEqual((await confirm(row))["state"],"applied")
+                self.assertEqual(len(prompts),3)
+                self.assertEqual(ai._config(project)["daily_limit"],18)
+                row = await request("worker", {"paused":True})
+                stale = await session.call_tool("confirm_adm_settings_change",{"project":project,"request_id":row["id"],"review_digest":row["review_digest"]})
+                self.assertTrue(stale.isError)
+                self.assertIn("changed",str(stale.content))
+                self.assertEqual((await call("get_adm_settings_requests",request_id=row["id"]))["result"][0]["state"],"pending")
+                with store.database() as db:
+                    self.assertFalse(store.setting(db,"paused",False))
