@@ -4,21 +4,21 @@ import {confirmAction} from './action-feedback';
 import {NavIcon} from './nav-icon';
 import {BrowserLab} from './browser-lab';
 
-type Config = {enabled: boolean; browser_enabled: boolean; browser_profile: string; review_mode: "chat" | "codex"; chat_url: string; chat_send_enabled: boolean; daily_limit: number; rules: string; revision: number};
-type ChromeProfile = {id: string; name: string};
+export type Config = {enabled: boolean; browser_enabled: boolean; browser_profile: string; review_mode: "chat" | "codex"; chat_url: string; chat_send_enabled: boolean; daily_limit: number; rules: string; revision: number};
+export type ChromeProfile = {id: string; name: string};
 type Decision = {project: string; request_id: string; request_sha256: string; state: string; created: number; policy_current: boolean; chat_prompt?: string; chat_url?: string;
   request: {kind: string; question: string; evidence: string; requires_owner: boolean; sha?: string};
   response?: {recommendation: string; reason: string; next_safe_steps: string[]}};
-type Workspace = {config: Config; codex_available: boolean; requests: Decision[]};
-const pending = new Set(['running','awaiting_chat','chat_sending','chat_sent','chat_uncertain']);
-const needsOwner = (item: Decision) => ['deferred','failed'].includes(item.state);
+export type Workspace = {config: Config; codex_available: boolean; requests: Decision[]};
+export const pending = new Set(['running','awaiting_chat','chat_sending','chat_sent','chat_uncertain']);
+export const needsOwner = (item: Decision) => ['deferred','failed'].includes(item.state);
 const states: Record<string, [string, string]> = {
   running: ['Reviewing', 'running'], awaiting_chat: ['Awaiting ChatGPT', 'running'],
   chat_sending: ['Sending question', 'running'], chat_sent: ['Waiting for reply', 'running'],
   chat_uncertain: ['Send uncertain', 'uncertain'], deferred: ['Deferred', 'queued'],
   failed: ['Failed', 'failed'], answered: ['Answered', 'success'], owner_reviewed: ['Owner reviewed', 'success'],
 };
-const stateLabel = (item: Decision) => !item.policy_current ? ['Policy changed','uncertain'] : states[item.state] ?? [item.state.replaceAll('_',' '),''];
+export const stateLabel = (item: Decision) => !item.policy_current ? ['Policy changed','uncertain'] : states[item.state] ?? [item.state.replaceAll('_',' '),''];
 
 export function AiWorkspace({project}: {project: Project}) {
   const [value, setValue] = useState<Workspace>();

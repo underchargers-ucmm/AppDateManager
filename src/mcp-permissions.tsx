@@ -19,6 +19,7 @@ const operationCatalog = (access: Access) => [...new Set([...(access.available_o
 
 export function McpPermissions({projects}: {projects: Project[]}) {
   const [profile, setProfile] = useState('homebrew-arm');
+  const [scope, setScope] = useState('');
   const [access, setAccess] = useState<Access>();
   const [policy, setPolicy] = useState<Policy>({});
   const [busy, setBusy] = useState(false);
@@ -40,6 +41,7 @@ export function McpPermissions({projects}: {projects: Project[]}) {
 
   const update = async (mode: Mode) => {
     if (busy || (!access && mode !== 'load')) return;
+    if (mode === 'save' && !await confirmAction('Save the reviewed project permission grants? Only selected projects and operations will be authorized. Existing action-level approvals and project access profiles still apply.')) return;
     setBusy(true); setError(''); setNotice('');
     try {
       if (mode === 'attach') {
@@ -57,7 +59,18 @@ export function McpPermissions({projects}: {projects: Project[]}) {
     finally {setBusy(false);}
   };
 
-  const selected = Object.keys(policy);
+  const ids = projects.map(project => project.id);
+  const allAuthorized = ids.length > 0 && ids.every(id => Object.hasOwn(policy,id));
+  const someAuthorized = ids.some(id => Object.hasOwn(policy,id));
+  const visibleProjects = scope ? projects.filter(project => project.id === scope) : [];
+  const sharedGrant = (op: string, checked: boolean) => setPolicy(previous => Object.fromEntries(
+    Object.entries(previous).map(([id, grants]) => [id, ids.includes(id)
+      ? checked ? [...new Set([...grants,op])] : grants.filter(item => item !== op)
+      : grants])));
+  const sharedGroup = (ops: string[], checked: boolean) => setPolicy(previous => Object.fromEntries(
+    Object.entries(previous).map(([id, grants]) => [id, ids.includes(id)
+      ? checked ? [...new Set([...grants,...ops])] : grants.filter(item => !ops.includes(item))
+      : grants])));
   const operations = access ? operationCatalog(access) : [];
   const selectGrants = async (ids: string[], all: boolean) => {
     if (!access || !ids.length) return;
@@ -114,14 +127,36 @@ export function McpPermissions({projects}: {projects: Project[]}) {
         {!!access.new_routine?.length && <p>Routine · {access.new_routine.map(label).join(', ')}</p>}
         {!!access.new_approval?.length && <p>Separate authorization · {access.new_approval.map(label).join(', ')}</p>}
       </div></div>}
-      <p>Select all permissions to include routine, development and separate grants. This only edits the draft. Project access profiles and action-level approvals still apply.</p>
-      <div className="actions">
-        <button disabled={busy || !selected.length} onClick={() => selectGrants(selected,true)}>Select all permissions · selected projects</button>
-        <button disabled={busy || !projects.length} onClick={() => selectGrants(projects.map(project => project.id),true)}>Select all permissions · all configured projects</button>
-        <button disabled={busy || !selected.length} onClick={() => selectGrants(selected,false)}>Select routine only · selected projects</button>
-        <button disabled={busy || !projects.length} onClick={() => selectGrants(projects.map(project => project.id),false)}>Select routine only · all configured projects</button>
-      </div>
-      {projects.map(project => <div className="setting-row" key={project.id}>
+      <label className="ai-field">Project scope<select aria-label="MCP project scope" value={scope} disabled={busy} onChange={e => setScope(e.target.value)}>
+        <option value="">All projects</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select></label>
+      {!scope && <div className="setting-row"><div>
+        <h3>Shared operation grants</h3>
+        <p>Choose permissions once for all configured projects. Mixed checkboxes indicate different saved grants; changing a checkbox updates the draft for every project. Separate action approvals still apply.</p>
+        <label className="toggle"><input type="checkbox" checked={allAuthorized}
+          ref={el => {if (el) el.indeterminate = someAuthorized && !allAuthorized;}} disabled={busy || !ids.length}
+          onChange={e => {const checked=e.target.checked; setPolicy(previous => {
+            const next={...previous}; for (const id of ids) {if (checked) next[id] ??= []; else delete next[id];} return next;
+          });}}/>Authorize all configured projects</label>
+        <small>{ids.filter(id => Object.hasOwn(policy,id)).length}/{ids.length} authorized in draft</small>
+        <div className="actions">
+          <button disabled={busy || !ids.length} onClick={() => selectGrants(ids,true)}>Select all permissions</button>
+          <button disabled={busy || !ids.length} onClick={() => selectGrants(ids,false)}>Select routine only</button>
+        </div>
+        {!allAuthorized && <p>Authorize all configured projects above to edit individual shared permissions.</p>}
+        {groups.map(([group,ops]) => !!ops.length && <fieldset className="grant-group" key={group} disabled={busy || !allAuthorized}>
+          <legend>{group} · {ops.filter(op => ids.every(id => policy[id]?.includes(op))).length}/{ops.length} shared</legend>
+          <div className="actions">
+            <button type="button" onClick={async () => (group !== 'Separate authorization' || await confirmAction('Select every separate-authorization grant for all configured projects? Action-level approvals still apply.')) && sharedGroup(ops,true)}>Select all</button>
+            <button type="button" onClick={() => sharedGroup(ops,false)}>Clear all</button>
+          </div>
+          <div className="grant-grid">{ops.map(op => {const every=ids.length>0 && ids.every(id => policy[id]?.includes(op)); const some=ids.some(id => policy[id]?.includes(op)); return <label className="toggle" key={op}>
+            <input type="checkbox" checked={every} ref={el => {if (el) el.indeterminate=some&&!every;}} onChange={e => sharedGrant(op,e.target.checked)}/><span>{label(op)}</span>
+          </label>;})}</div>
+        </fieldset>)}
+        <details><summary>Effective access by project</summary>{projects.map(p => <p key={p.id}>{p.name} · {access.project_diagnostics?.[p.id]?.granted.length ?? 0}/{operations.length} effective grants · {label(access.development_profiles?.[p.id]?.profile ?? 'explicit grants')}</p>)}</details>
+      </div></div>}
+      {visibleProjects.map(project => <div className="setting-row" key={project.id}>
         <div>
           <label className="toggle"><input type="checkbox" checked={Object.hasOwn(policy, project.id)}
             disabled={busy} onChange={e => toggleProject(project.id, e.target.checked)}/>{project.name}</label>

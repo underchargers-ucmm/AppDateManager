@@ -368,3 +368,9 @@ Baseline `9a5e3816f5dfdc08ae40a47433ab96e5d7291fb8`. This document belongs to th
 - Installed c779469, then repaired the same version at 9b1423e after finding Python startup generated unsigned bytecode in the sealed application resources.
 - Repair passed 234 tests (8 skipped), TypeScript/Vite and native build, then worker/MCP health. External strict codesign verification passed after the reconnect; zero .pyc files in the installed worker resources. All five QA emulators remain connected; caffeinate remains active.
 - UI regression harness uses a synthetic backend; no real ChatGPT/Claude question or answer was sent. The local owner still needs to select the existing Chrome profile and exact conversation for each project, enable chat sending, and grant the two bridge operations to the appropriate MCP clients. No app or hosted project changes.
+
+### 0.5.15 All projects scope
+
+- Local UI defaults to All projects throughout ADM. AI Workspace shows the combined queue and shares reviewed reviewer settings; Projects → Access shares profiles; Settings → MCP access edits grants once across all configured projects. Mixed saved values are not silently overwritten. Explicit project selection still isolates credentials, chat URLs and sending consent, devices, folders, build actions and releases.
+- Atomic bulk AI settings and access-profile saves require local confirmation, the complete current project set and exact revisions. No remote wildcard/MCP grants or automatic authorization paths were introduced. New projects are not automatically granted sensitive permissions.
+- Focused backend tests pass; both headless UI suites pass, including common saves, preserved distinct conversations, mixed grants, cancellation, responsive layout. Production frontend builds cleanly. Tests operate only on synthetic state.

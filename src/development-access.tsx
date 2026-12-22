@@ -53,6 +53,46 @@ export function DevelopmentAccess({project}: {project: Project}) {
   </section>;
 }
 
+/** One explicitly reviewed profile change across all current projects. */
+export function AllDevelopmentAccess({projects}: {projects: Project[]}) {
+  const ids = projects.map(p => p.id).sort().join(',');
+  const [statuses,setStatuses] = useState<Record<string,Access>>();
+  const [selection,setSelection] = useState<string>();
+  const [error,setError] = useState('');
+  const [busy,setBusy] = useState(false);
+  const [notice,setNotice] = useState('');
+  useEffect(() => {
+    let live=true;
+    void Promise.all(ids.split(',').filter(Boolean).map(async id => [id,await adm<Access>('project_access',{project:id})] as const))
+      .then(rows => {if(live){setStatuses(Object.fromEntries(rows));setSelection(undefined);}})
+      .catch(e => {if(live)setError(String(e));});
+    return () => {live=false;};
+  }, [ids]);
+  const rows=Object.values(statuses ?? {});
+  const saved=rows.every(row => row.profile === rows[0]?.profile) ? rows[0]?.profile ?? '' : undefined;
+  const current=selection ?? saved;
+  const save=async () => {
+    if(!statuses || selection === undefined || busy) return;
+    if(!await confirmAction(`Apply ${accessNames[selection] ?? 'existing permission grants'} to all ${projects.length} configured projects? This changes project access profiles, not the action-level approvals or individual tunnel membership.`))return;
+    setBusy(true);setError('');setNotice('');
+    try {
+      setStatuses(await adm<Record<string,Access>>('save_all_project_access',{revisions:Object.fromEntries(Object.entries(statuses).map(([id,value]) => [id,value.revision])),profile:selection || null,confirmed:true}));
+      setSelection(undefined);setNotice('Shared access profile saved for all projects.');
+    }catch(e){setError(String(e));}finally{setBusy(false);}
+  };
+  return <section className="panel" data-adm-private><div className="section-heading"><div><ModuleTitle topic="Project access" icon="Shield"/><small>All projects · shared access profile</small></div></div>
+    {error && <p className="error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
+    {statuses && <><p>Choose an access profile once for every configured project. Existing different profiles stay unchanged until you save.</p>
+      <label className="ai-field">Access profile<select disabled={busy} value={current ?? '__mixed__'} onChange={e=>setSelection(e.target.value)}>
+        {current === undefined && <option value="__mixed__" disabled>Different profiles</option>}
+        {Object.entries({'':'Existing permission grants',...accessNames}).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+      </select></label>
+      <button className="primary" disabled={busy || !projects.length || selection === undefined || selection === saved} onClick={()=>void save()}>Save access for all projects</button>
+      <details><summary>Current project profiles</summary>{projects.map(p=><p key={p.id}>{p.name} · {accessNames[statuses[p.id]?.profile ?? ''] ?? 'Existing permission grants'}</p>)}</details>
+    </>}
+  </section>;
+}
+
 type Registered = Record<string, {caller?: string; profile?: string; at?: number; name?: string}>;
 type HostAccess = {enabled: boolean; revision: number; default_profile: string | null; roots: string[];
   terminal_mode: 'visible' | 'background'; registered: Registered; terminal?: Record<string, unknown> | null};

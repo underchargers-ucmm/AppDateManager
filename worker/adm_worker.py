@@ -1530,10 +1530,14 @@ def call(action, data):
         if action == "host_file_revoke":
             return host_files.revoke(project, data["root_id"], data.get("confirmed"))
         return host_files.approve(project, data["root_id"], data["plan_id"], data.get("confirmed"))
-    if action in ("project_access", "save_project_access"):
+    if action in ("project_access", "save_project_access", "save_all_project_access"):
         import adm_permissions
         if action == "project_access":
             return adm_permissions.development_status(data["project"])
+        if action == "save_all_project_access":
+            if data.get("_actor"):
+                raise ValueError("Review shared access locally in ADM.")
+            return adm_permissions.set_development_all(data["revisions"], data["profile"], data.get("confirmed"))
         return adm_permissions.set_development(data["project"], data["profile"], data["revision"], data.get("confirmed"))
     if action == "interactive_shell":
         import adm_shell
@@ -1596,6 +1600,10 @@ def call(action, data):
         return web_lab.evidence(data["project"],data["job"],data.get("artifact") if action=="web_lab_screen" else None)
     if action.startswith("ai_bridge_"):
         import adm_ai_bridge as bridge
+        if action == "ai_bridge_configure_all":
+            if data.get("_actor"):
+                raise ValueError("Review shared AI settings locally in ADM.")
+            return bridge.configure_all(data["revisions"], data["changes"], data.get("confirmed"))
         project = data["project"]
         if action == "ai_bridge_status":
             return bridge.status(project, data.get("request_id"))

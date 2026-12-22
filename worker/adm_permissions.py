@@ -320,6 +320,26 @@ def set_development(project, profile, expected, confirmed):
     return development_status(project)
 
 
+def set_development_all(revisions, profile, confirmed):
+    if (confirmed is not True or (profile is not None and profile not in PROFILES)
+            or not isinstance(revisions, dict)):
+        raise ValueError("Review and confirm the shared access profile locally")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        projects = {row["id"] for row in db.execute("SELECT id FROM projects")}
+        if not projects or set(revisions) != projects:
+            raise ValueError("Project list changed. Reload and review.")
+        for project in sorted(projects):
+            current = development(db, project)
+            expected = revisions[project]
+            if type(expected) is not int or current["revision"] != expected:
+                raise ValueError("Project authorization changed. Reload it before saving.")
+            if current["profile"] != profile:
+                put_setting(db, "development_access:" + project, {"profile": profile, "revision": expected + 1})
+                db.execute("UPDATE development_approvals SET state='revoked' WHERE project=? AND state='pending'", (project,))
+    return {project: development_status(project) for project in projects}
+
+
 def terminal_identity(db, project, source, profile=None, legacy=()):
     project_row(db, project)
     record = development(db, project)

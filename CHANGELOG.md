@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.15
+
+- Default workspace scope is All projects, without silently picking the first project. AI Workspace combines decision queues and edits shared reviewer settings; MCP access and project profiles have an All projects editor with mixed-state grants and a single reviewed save. Chat destinations, send consent, environment credentials, file roots and device/build operations remain project-specific. Existing grants are unchanged until saved.
+
 ## 0.5.14
 
 - AI Workspace: responsive decision inbox, grouped local setup, clear states and filters, full-width inputs, draft-safe refresh and visible save/error feedback.

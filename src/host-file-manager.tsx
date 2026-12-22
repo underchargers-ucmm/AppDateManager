@@ -12,7 +12,7 @@ const modes = {scan: 'Scan only', read: 'Scan and read text', all: 'All supporte
 
 // Local Settings only. No remote UI targets, no MCP enrollment or approval route.
 export function HostFileManager({projects}: {projects: Project[]}) {
-  const [project, setProject] = useState(projects[0]?.id ?? '');
+  const [project, setProject] = useState('');
   const [path, setPath] = useState('~');
   const [mode, setMode] = useState<Root['mode']>('scan');
   const [status, setStatus] = useState<Status>({roots: [], plans: []});
@@ -23,7 +23,7 @@ export function HostFileManager({projects}: {projects: Project[]}) {
   const [review, setReview] = useState<Review>();
   const inFlight = useRef(false);
   useEffect(() => {
-    if (!projects.some(p => p.id === project)) setProject(projects[0]?.id ?? '');
+    if (!projects.some(p => p.id === project)) setProject('');
   }, [projects, project]);
   useEffect(() => {
     let active = true;
@@ -68,6 +68,7 @@ export function HostFileManager({projects}: {projects: Project[]}) {
       <button disabled={locked || !project} onClick={() => void run()}>{busy && !review ? 'Refreshing…' : 'Refresh folders and plans'}</button></div>
     <p>Authorize your Home, a project folder or a mounted external volume for one MCP project. OS privacy restrictions and protected paths still apply. All includes scan, read, create, move, recoverable removal and restore. Every mutation requires one reviewed local approval.</p>
     <label>Project<select value={project} disabled={locked} onChange={e => setProject(e.target.value)}>
+      <option value="">Choose a project for folder access</option>
       {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
     </select></label>
     <label>Folder path<input value={path} disabled={locked} onChange={e => setPath(e.target.value)} placeholder="~/Sites"/></label>
@@ -84,7 +85,7 @@ export function HostFileManager({projects}: {projects: Project[]}) {
     {busy && <p role="status" aria-live="polite">Submitting and verifying saved state…</p>}
     {error && <p role="alert" className="error">{error}</p>}
     {notice && <p role="status" className="notice">{notice}</p>}
-    {!loading && !status.roots.length && <p>No folders enrolled for this project.</p>}
+    {!loading && !status.roots.length && <p>{project ? "No folders enrolled for this project." : "Select a project to review its folder grants."}</p>}
     {status.roots.map(r => <div className="setting-row" key={r.id}><div>
       <strong>{r.label} · {r.mode}</strong><p>{r.path}</p>
       <button disabled={locked} onClick={() => {

@@ -16,11 +16,12 @@ import {RegressionGuard} from './regression-guard';
 import {CloudSync} from './cloud-sync';
 import {BrowserLab} from './browser-lab';
 import {AiWorkspace} from './ai-workspace';
+import {AllAiWorkspace} from './all-ai-workspace';
 import {StandaloneQA} from './standalone-qa';
 import {WebLab} from './web-lab';
 import {Terminal} from './terminal';
 import {KeyManager} from './key-manager';
-import {DevelopmentAccess} from './development-access';
+import {DevelopmentAccess, AllDevelopmentAccess} from './development-access';
 import {ArtifactRecovery, ReleaseApprovals, OtaClassification} from './development-operations';
 
 const ProjectShell = lazy(() => import('./project-shell').then(module => ({default: module.ProjectShell})));
@@ -32,7 +33,6 @@ const navigation = [
   ['System', ['Key Manager', 'Environment', 'Settings']],
 ] as const;
 type Page = typeof navigation[number][1][number];
-const scopedPages = new Set<Page>(['Development Files', 'Terminal', 'AI Workspace', 'Web Lab', 'Device Lab', 'OTA Updates']);
 const jobLabels: Record<string, string> = {
   auto: 'Automatic run', build: 'Build', tests: 'Tests', fetch: 'Fetch', preflight: 'Preflight',
   recover_apk: 'Recover APK', classify_ota: 'Classify OTA', device_lab: 'Device Lab', publish: 'Publish OTA',
@@ -282,9 +282,7 @@ function App() {
   useEffect(() => {main.current?.scrollTo(0, 0);}, [page, editing]);
   const projects = snapshot?.projects ?? [];
   const eligibleProjects = projects.filter(p => page === 'Device Lab' ? androidAdapters.has(p.adapter) : page !== 'OTA Updates' || p.adapter === 'expo');
-  const singleProject = scopedPages.has(page) || (page === 'Projects' && projectTab !== 'Overview');
-  const selected = projectId ? projects.find(p => p.id === projectId) : eligibleProjects[0];
-  const selectedScope = eligibleProjects.some(p => p.id === selected?.id) ? selected?.id : '';
+  const selected = projectId ? eligibleProjects.find(p => p.id === projectId) : undefined;
   const artifactList = snapshot?.artifacts.filter(item => !projectId || item.project === projectId) ?? [];
   const allJobs = snapshot?.jobs ?? [];
   const jobs = projectId ? allJobs.filter(job => job.project === projectId) : allJobs;
@@ -309,6 +307,8 @@ function App() {
   };
   const go = (target: Page, settingsTab: 'Worker' | 'Templates' = 'Worker') => leaveEditor(() => {
     if (target === 'Settings') setSettingsStart(settingsTab);
+    if (projectId && ((target === 'Device Lab' && !projects.some(p => p.id === projectId && androidAdapters.has(p.adapter)))
+      || (target === 'OTA Updates' && !projects.some(p => p.id === projectId && p.adapter === 'expo')))) setProjectId('');
     setPage(target); setEditing(undefined); setEnrolled(false); setNotice(''); setError(''); setConfirm(undefined);
   });
   const chooseProject = (value: string) => {
@@ -432,6 +432,10 @@ function App() {
     </div>;
   };
 
+  const projectChooser = (description: string) => <section className="panel" data-adm-private><h2>All projects</h2><p>{description}</p>
+    <div className="actions">{eligibleProjects.map(p => <button key={p.id} onClick={() => chooseProject(p.id)}>{p.name}</button>)}</div>
+    {!eligibleProjects.length && <Empty>No compatible projects configured.</Empty>}
+  </section>;
   const pageTitle = editing ? (editing === 'new' ? 'Enroll project' : 'Edit project') : page;
   const pageGuide = editing ? 'Project configuration' : page;
   const metricCards: {icon: IconName; name: string; count: number; detail: string; page: Page}[] = [
@@ -474,9 +478,9 @@ function App() {
         <div className="actions page-actions">
           {!editing && projects.length > 0 && page !== 'Settings' && <label className="scope-control" data-adm-private>
             <NavIcon label="Projects" size={16}/>
-            <select aria-label="Project filter" value={singleProject ? (projectId && selectedScope ? projectId : '') : projectId}
+            <select aria-label="Project filter" value={selected?.id ?? ''}
               onChange={e => chooseProject(e.target.value)}>
-              <option value="">{!singleProject ? 'All projects' : !projectId && selected ? 'Default · ' + selected.name : 'Choose a project'}</option>
+              <option value="">All projects</option>
               {eligibleProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </label>}
@@ -498,11 +502,12 @@ function App() {
       {busy && <div className="progress" role="status" aria-label="Working"/>}
       {!snapshot && !error && <section className="panel"><div className="empty" role="status"><span className="loading-ring"/>Loading local workspace…</div></section>}
 
-      {snapshot && page === 'AI Workspace' && (selected ? <AiWorkspace key={selected.id} project={selected}/> : <Empty>Select a project.</Empty>)}
-      {snapshot && page === 'Web Lab' && (selected ? <WebLab key={selected.id} project={selected}/> : <Empty>Select the TSKR mobile project.</Empty>)}
+      {snapshot && page === 'AI Workspace' && (selected ? <AiWorkspace key={selected.id} project={selected}/> :
+        <AllAiWorkspace key={'all:'+projects.map(p=>p.id).join(',')} projects={projects} choose={chooseProject}/>)}
+      {snapshot && page === 'Web Lab' && (selected ? <WebLab key={selected.id} project={selected}/> : projectChooser('Choose a project to run its web tests.'))}
       {snapshot && page === 'Device Lab' && (selected && androidAdapters.has(selected.adapter)
         ? <DeviceLab key={selected.id} project={selected} edit={() => {go('Projects'); setEditing(selected);}}/>
-        : <section className="panel"><Empty>Select an Android project to configure test devices.</Empty></section>)}
+        : projectChooser('Choose an Android project to configure its test devices.'))}
 
       {snapshot && page === 'Dashboard' && <>
         <div className="metrics">
@@ -560,7 +565,7 @@ function App() {
                 setSnapshot(previous => previous && {...previous, projects: previous.projects.some(item => item.id === result.id)
                   ? previous.projects.map(item => item.id === result.id ? {...item, ...result} : item)
                   : [...previous.projects, result]});
-                if (!isEnrollment || !remoteEnabled) setProjectId(result.id);
+                // Preserve the chosen global/project scope after edits and enrollment.
                 editorDirty.current = false;
                 setProjectTab('Overview'); setEditing(undefined); setEnrolled(isEnrollment);
                 setNotice(isEnrollment ? 'Project enrolled.' : 'Project settings saved.');
@@ -568,15 +573,17 @@ function App() {
               } finally {inFlight.current = false; setBusy(false);}
             }}/>
         : <>
-          {selected && <div className="actions project-tabs" role="tablist" aria-label="Project sections">
+          {projects.length > 0 && <div className="actions project-tabs" role="tablist" aria-label="Project sections">
             {(['Overview', 'Environment', 'Access'] as const).map(tab => <button role="tab" aria-selected={projectTab === tab}
               key={tab} onClick={() => setProjectTab(tab)}>{tab}</button>)}
           </div>}
           {projectTab === 'Environment' && selected && <ProjectEnvironment key={selected.id} project={selected} busy={busy}
             restore={revision => setConfirm({text: `Restore the previous public values for ${selected.name}?`, label: 'Restore',
               run: () => adm('update_project_environment', {project: selected.id, expected_revision: revision, restore: true, approved: true})})}/>}
-          {projectTab === 'Access' && selected && <DevelopmentAccess key={selected.id} project={selected}/>}
-          {(!selected || projectTab === 'Overview') && <div className="project-list" data-adm-project-state={enrolled ? 'enrolled' : 'projects'}>
+          {projectTab === 'Access' && (selected ? <DevelopmentAccess key={selected.id} project={selected}/> :
+            <AllDevelopmentAccess key={'all:'+projects.map(p=>p.id).join(',')} projects={projects}/>)}
+          {projectTab === 'Environment' && !selected && projectChooser('Environment variables and credentials are project-specific. Choose a project to edit them.')}
+          {projectTab === 'Overview' && <div className="project-list" data-adm-project-state={enrolled ? 'enrolled' : 'projects'}>
           {projects.filter(p => !projectId || p.id === projectId).map(p => <article key={p.id} className="panel project-card">
             <div className="section-heading">
               <span className="icon-tile"><NavIcon label="Projects" size={21}/></span>
@@ -659,7 +666,7 @@ function App() {
       ]}/>}
 
       {snapshot && page === 'OTA Updates' && (!selected || selected.adapter !== 'expo'
-        ? <section className="panel"><Empty>Select an Expo project to inspect its installed baseline and releases.</Empty></section>
+        ? projectChooser('Choose an Expo project to inspect its installed baseline and releases.')
         : <ModuleSections key={selected.id} label="OTA sections" sections={[
           {label: 'Compatibility', icon: 'Shield', content: <>
           <section className="panel">
@@ -719,7 +726,7 @@ function App() {
             edit={() => {go('Projects'); setEditing(selected);}}/>},
           {label: 'Regression Guard', icon: 'Shield', content: <RegressionGuard project={selected}/>},
         ]}/>
-        : <section className="panel"><Empty>Add a project to prepare a development checkout.</Empty></section>)}
+        : projectChooser('Choose a project to manage its development files.'))}
 
       {page === 'Terminal' && (selected
         ? <ModuleSections key={selected.id} label="Terminal sections" sections={[
@@ -729,7 +736,7 @@ function App() {
             prepare={() => work(selected, 'prepare_workspace', {sha: selected.remote_sha ?? undefined})}
             edit={() => {go('Projects'); setEditing(selected);}}/>},
         ]}/>
-        : <section className="panel"><Empty>Add a project to open a terminal.</Empty></section>)}
+        : projectChooser('Choose a project to open its terminal.'))}
 
       {page === 'Environment' && <ModuleSections key={projectId} label="Environment sections" sections={[
         {label: 'Diagnostics', icon: 'Monitor', content:
@@ -768,7 +775,7 @@ function App() {
           ] : []),
           {label: 'Standalone App Testing', icon: 'Device Lab' as const, content: <StandaloneQA key={selected.id} project={selected}/>},
           {label: 'Browser Lab', icon: 'Monitor' as const, content: <BrowserLab project={selected}/>},
-        ] : []),
+        ] : [{label: 'Project settings', icon: 'Environment' as const, content: projectChooser('Choose a project for its environment, SDK and test settings.')}]),
       ]}/>}
 
       {snapshot && page === 'Settings' && <ModuleSections key={settingsStart} initial={settingsStart} label="Settings sections" sections={[

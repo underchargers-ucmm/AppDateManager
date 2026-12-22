@@ -122,8 +122,8 @@ def existing_chrome_profile(ident):
     return ident
 
 
-def configure(project, enabled, browser_enabled, daily_limit, rules, revision, confirmed, browser_profile="",
-              review_mode="chat", chat_url="", chat_send_enabled=False):
+def validate_config(enabled, browser_enabled, daily_limit, rules, revision, confirmed, browser_profile="",
+                    review_mode="chat", chat_url="", chat_send_enabled=False):
     if (confirmed is not True or type(enabled) is not bool or type(browser_enabled) is not bool
             or type(daily_limit) is not int or not 1 <= daily_limit <= 30 or type(revision) is not int):
         raise ValueError("Review the exact browser/reviewer configuration locally.")
@@ -136,6 +136,15 @@ def configure(project, enabled, browser_enabled, daily_limit, rules, revision, c
         conversation_url(chat_url)
     if chat_send_enabled and (review_mode != "chat" or not enabled or not browser_enabled or not browser_profile or not chat_url):
         raise ValueError("Select the existing Chrome profile and exact chat, and enable the reviewer and browser first.")
+    return {"enabled": enabled, "browser_enabled": browser_enabled, "browser_profile": browser_profile,
+            "daily_limit": daily_limit, "rules": rules, "revision": revision + 1,
+            "review_mode": review_mode, "chat_url": chat_url, "chat_send_enabled": chat_send_enabled}
+
+
+def configure(project, enabled, browser_enabled, daily_limit, rules, revision, confirmed, browser_profile="",
+              review_mode="chat", chat_url="", chat_send_enabled=False):
+    result = validate_config(enabled, browser_enabled, daily_limit, rules, revision, confirmed, browser_profile,
+                             review_mode, chat_url, chat_send_enabled)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         project_row(db, project)
@@ -146,11 +155,40 @@ def configure(project, enabled, browser_enabled, daily_limit, rules, revision, c
         current = {**DEFAULT, **setting(db, "ai_bridge:" + project, {})}
         if current["revision"] != revision:
             raise ValueError("AI workspace authorization changed. Reload and review.")
-        result = {"enabled": enabled, "browser_enabled": browser_enabled, "browser_profile": browser_profile,
-                  "daily_limit": daily_limit, "rules": rules, "revision": revision + 1,
-                  "review_mode": review_mode, "chat_url": chat_url, "chat_send_enabled": chat_send_enabled}
         put_setting(db, "ai_bridge:" + project, result)
     return result
+
+
+SHARED_CONFIG = frozenset({"enabled", "browser_enabled", "browser_profile", "daily_limit", "rules", "review_mode"})
+
+
+def configure_all(revisions, changes, confirmed):
+    """Owner-local atomic change across the exact reviewed set of projects."""
+    if (confirmed is not True or not isinstance(revisions, dict) or not isinstance(changes, dict)
+            or not changes or not set(changes) <= SHARED_CONFIG):
+        raise ValueError("Review shared settings locally. Chat URLs and sending consent are project-specific.")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        projects = {row["id"] for row in db.execute("SELECT id FROM projects")}
+        if not projects or set(revisions) != projects:
+            raise ValueError("Project list changed. Reload and review.")
+        results = {}
+        for project in sorted(projects):
+            current = {**DEFAULT, **setting(db, "ai_bridge:" + project, {})}
+            if type(revisions[project]) is not int or current["revision"] != revisions[project]:
+                raise ValueError("AI workspace authorization changed. Reload and review.")
+            merged = {**current, **changes}
+            if (not merged["enabled"] or not merged["browser_enabled"]
+                    or merged["review_mode"] != current["review_mode"]
+                    or merged["browser_profile"] != current["browser_profile"]):
+                merged["chat_send_enabled"] = False
+            if merged != current:
+                result = validate_config(**merged, confirmed=True)
+                put_setting(db, "ai_bridge:" + project, result)
+            else:
+                result = current
+            results[project] = result
+    return results
 
 
 def clean_text(value, limit, blank=False):
