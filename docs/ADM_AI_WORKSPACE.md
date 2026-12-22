@@ -1,5 +1,9 @@
 # AI Workspace — direct ChatGPT conversations
 
+### One-screen session setup (0.5.17)
+
+After setting the shared reviewer to ChatGPT mode with an existing Chrome profile, open AI Workspace in All Projects and choose **Set up sessions**. Open or create a conversation once per project in the selected Chrome profile (a new conversation needs its first message so it has a unique URL). Paste each exact chat URL; select only the projects to route. Save all sessions and review the confirmation. This atomically authorizes sending to those exact chats and adds only ask_ai_supervisor, read_ai_supervisor, send_ai_chat_prompt, and submit_ai_decision on the selected existing MCP profile. Unselected projects, membership, shared settings, and all unrelated grants stay unchanged. The same chat is used for the entire session; close duplicate copies of its tab yourself. Reconnect both AI clients and verify a harmless request in each. Chrome consent and any required owner action remain local.
+
 ## Owner setup (per project)
 1. Open ADM → AI Workspace. Enable reviewer, select **Existing ChatGPT conversation**, and enable browser.
 2. Select the existing work Chrome profile. Paste the exact URL of the existing ChatGPT conversation (no query or fragment). Assign a different conversation to TRIF and TSKR, even when both use the same Chrome profile. This is local configuration; do not commit private conversation URLs.

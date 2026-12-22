@@ -241,6 +241,70 @@ def inherit_shared(project, revision, shared_revision, confirmed):
     return result
 
 
+# Only the existing advisory review operations are added; membership and other grants are untouched.
+SESSION_GRANTS = frozenset({"ask_ai_supervisor", "read_ai_supervisor", "send_ai_chat_prompt", "submit_ai_decision"})
+
+
+def setup_sessions(profile, permission_revision, sessions, confirmed):
+    """Local owner-reviewed, atomic chat routing and narrow per-project grant setup."""
+    import adm_permissions as permissions
+    if (confirmed is not True or profile not in permissions.PREFIXES
+            or type(permission_revision) is not int or not isinstance(sessions, dict)
+            or not 1 <= len(sessions) <= 200):
+        raise ValueError("Review the selected sessions and exact grants locally.")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        policy = setting(db, permissions.key(profile), {})
+        if not policy or policy.get("revision", 0) != permission_revision:
+            raise ValueError("MCP permissions changed or are not saved. Reload and review.")
+        grants = policy.get("projects", {})
+        shared = policy.get("shared", {"defaults": {}, "overrides": {}})
+        # Validate the complete proposed routing map, including projects not selected.
+        routes = {}
+        configs = {}
+        next_grants = {}
+        for row in db.execute("SELECT id FROM projects"):
+            project = row["id"]
+            current = {**DEFAULT, **setting(db, "ai_bridge:" + project, {})}
+            url = current["chat_url"]
+            if project in sessions:
+                entry = sessions[project]
+                if (not isinstance(entry, dict) or set(entry) != {"revision", "chat_url"}
+                        or type(entry["revision"]) is not int or entry["revision"] != current["revision"]):
+                    raise ValueError("Project settings changed. Reload and review.")
+                if project not in grants:
+                    raise ValueError("Project is not enrolled in this MCP permission profile.")
+                url = conversation_url(entry["chat_url"])
+                result = validate_config(**{**current, "chat_url": url, "chat_send_enabled": True}, confirmed=True)
+                if all(result[k] == current[k] for k in result if k != "revision"):
+                    result = current
+                configs[project] = result
+                after = sorted(set(grants[project]) | SESSION_GRANTS)
+                if not SESSION_GRANTS <= permissions.effective(db, project, after):
+                    raise ValueError("The project's existing access profile restricts AI review. Review it separately.")
+                next_grants[project] = after
+            if url:
+                ident = url.rsplit("/", 1)[-1].lower()
+                if ident in routes:
+                    raise ValueError("Use a separate conversation for each project, without duplicate URLs.")
+                routes[ident] = project
+        if set(configs) != set(sessions):
+            raise ValueError("Project list changed. Reload and review.")
+        for project, config in configs.items():
+            put_setting(db, "ai_bridge:" + project, config)
+        changed = False
+        for project, after in next_grants.items():
+            if set(after) != set(grants[project]):
+                permissions.mark_grant_overrides(shared, project, grants[project], after)
+                grants[project] = after
+                changed = True
+        if changed:
+            put_setting(db, permissions.key(profile), {**policy, "projects": grants, "shared": shared,
+                                                       "revision": permission_revision + 1})
+        return {"projects": sorted(configs), "grants": sorted(SESSION_GRANTS),
+                "permission_revision": permission_revision + int(changed)}
+
+
 def clean_text(value, limit, blank=False):
     if (not isinstance(value, str) or len(value) > limit or (not blank and not value.strip())
             or any(ord(ch) < 32 and ch not in "\n\t\r" for ch in value)):

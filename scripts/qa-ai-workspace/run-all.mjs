@@ -71,6 +71,22 @@ try{
  await click('Open project inbox');await wait("document.body.innerText.includes('Use shared settings')");
  await click('Use shared settings');await wait("!!document.querySelector('dialog[open]')");await click('Confirm',"document.querySelector('dialog[open]')");await wait("document.body.innerText.includes('Shared settings restored')");
  assert(await ev("window.__fixture.workspaces.a.config.rules==='New shared rule'"),'Reset project to shared setting');
+ await click('AI');await wait("document.body.innerText.includes('QA session setup')");
+ await click('Set up sessions');await wait("!!document.querySelector('[aria-label=\"TRIF conversation URL\"]')");
+ const first='https://chatgpt.com/c/33333333-3333-4333-8333-333333333333';
+ const second='https://chatgpt.com/c/44444444-4444-4444-8444-444444444444';
+ await fill('[aria-label="TRIF conversation URL"]',first);
+ await fill('[aria-label="TSKR conversation URL"]',first);
+ assert(await buttonDisabled('Save all sessions (2)'),'Duplicate chat cannot save');
+ await fill('[aria-label="TSKR conversation URL"]',second);
+ await click('Save all sessions (2)');await wait("!!document.querySelector('dialog[open]')");
+ await click('Cancel',"document.querySelector('dialog[open]')");assert(await mutations('ai_bridge_setup_sessions')===0,'Session setup requires local confirmation');
+ await click('Save all sessions (2)');await wait("!!document.querySelector('dialog[open]')");
+ await click('Confirm',"document.querySelector('dialog[open]')");await wait("document.body.innerText.includes('Sessions saved.')");
+ assert(await ev("window.__fixture.workspaces.a.config.chat_url==="+JSON.stringify(first)+"&&window.__fixture.workspaces.b.config.chat_url==="+JSON.stringify(second)), 'One save gives each project a distinct chat');
+ assert(await ev("Object.values(window.__fixture.mcp.projects).every(ops=>ops.includes('submit_ai_decision')&&ops.includes('send_ai_chat_prompt')&&!ops.includes('release'))"),'Setup adds only review access');
+ for(const width of [1100,740,390,320]){await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});await pause(140);assert(await ev('document.documentElement.scrollWidth')<=width+1,'Session setup overflow at '+width);}
+ await call('Emulation.setDeviceMetricsOverride',{width:1100,height:900,deviceScaleFactor:1,mobile:false});
  await click('MCP');await wait("document.body.innerText.includes('Shared operation grants')");
  assert(await ev("document.querySelector('[aria-label=\"MCP project scope\"]').value===''"),'MCP starts All projects');
  const buildBox="Array.from(document.querySelectorAll('.grant-grid label')).find(x=>x.innerText.trim()==='build').querySelector('input')";

@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useState} from 'react';
 import {adm, stamp, type Project} from './adm';
 import {confirmAction} from './action-feedback';
+import {AiSessionSetup} from './ai-session-setup';
 import {pending, needsOwner, stateLabel, type Config, type Workspace, type ChromeProfile} from './ai-workspace';
 
 type Shared = Pick<Config, 'enabled' | 'browser_enabled' | 'browser_profile' | 'review_mode' | 'daily_limit' | 'rules'>;
@@ -78,6 +79,7 @@ export function AllAiWorkspace({projects, choose}: {projects: Project[]; choose:
     {error && <p className="banner error" role="alert">{error}</p>}
     {notice && <p className="banner notice" role="status">{notice}</p>}
     {busy && <p role="status">Working…</p>}
+    {values && <AiSessionSetup projects={projects} values={values} profiles={profiles} onSaved={()=>load(true)}/>}
     {!values ? <section className="panel"><p className="empty">Loading project settings…</p></section> : <div className="ai-layout">
       <section className="panel ai-inbox"><div className="section-heading"><div><h2>Decision inbox</h2><small>{waiting.length} pending · {deferred.length} deferred or failed</small></div>
         <select aria-label="Filter decisions" value={filter} onChange={e => setFilter(e.target.value)}><option value="all">All ({requests.length})</option><option value="pending">Pending ({waiting.length})</option><option value="owner">Deferred / failed ({deferred.length})</option><option value="resolved">Resolved ({resolved.length})</option></select>

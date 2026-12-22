@@ -10,7 +10,7 @@ import '../../src/style.css';
 const projects = [{...blank,id:'a',name:'TRIF'},{...blank,id:'b',name:'TSKR'}];
 const config={enabled:true,browser_enabled:true,browser_profile:'Profile 3',review_mode:'chat',chat_send_enabled:true,daily_limit:12,rules:'QA only',revision:1};
 const workspaces=Object.fromEntries(projects.map((p,i)=>[p.id,{config:{...config,rules:i?'Other QA rule':'QA only',chat_url:'https://chatgpt.com/c/'+(i?'22222222-2222-4222-8222-222222222222':'11111111-1111-4111-8111-111111111111')},requests:[{project:p.id,request_id:'same',request_sha256:'synthetic',state:'awaiting_chat',created:1797898120,policy_current:true,request:{kind:'qa_plan',question:'Question for '+p.name,evidence:'synthetic',requires_owner:false}}],codex_available:true}]));
-const mcp={revision:1,available:true,attached:true,legacy_projects:[],legacy_operations:[],projects:{a:['read','build'],b:['read']},routine:['read'],approval:['release'],available_operations:['read','build','release'],new_operations:[],service_running:true,verified_since_restart:true};
+const mcp={revision:1,available:true,attached:true,legacy_projects:[],legacy_operations:[],projects:{a:['read','build'],b:['read']},routine:['read'],approval:['release','ask_ai_supervisor','read_ai_supervisor','send_ai_chat_prompt','submit_ai_decision'],available_operations:['read','build','release','ask_ai_supervisor','read_ai_supervisor','send_ai_chat_prompt','submit_ai_decision'],new_operations:[],service_running:true,verified_since_restart:true};
 const access=Object.fromEntries(projects.map(p=>[p.id,{profile:p.id==='a'?'read_only':'standard_development',revision:1,automatic:[],requires_separate_grant:[],consequential:[],profile_operations:{},interactive_platform:true}]));
 (window as any).__fixture={workspaces,mcp,access,calls:[],selected:''};
 (window as any).__TAURI_INTERNALS__={invoke:async(_cmd,{action,data})=>{
@@ -22,6 +22,11 @@ const access=Object.fromEntries(projects.map(p=>[p.id,{profile:p.id==='a'?'read_
  if(action==='ai_bridge_inherit'){const w=workspaces[data.project];Object.assign(w.config,w.shared.defaults);w.shared.overrides=[];w.config.revision++;return w.config;}
  if(action==='browser_status')return {enabled:false,origin:null,runtime_present:false,runs:[]};
  if(action==='mcp_permissions_status')return structuredClone(mcp);
+ if(action==='ai_bridge_setup_sessions'){
+   if(!data.confirmed||data.permission_revision!==mcp.revision)throw Error('Unreviewed or stale setup');
+   for(const [id,session] of Object.entries(data.sessions)){const w=workspaces[id];if(w.config.revision!==session.revision)throw Error('Stale setup');w.config.chat_url=session.chat_url;w.config.chat_send_enabled=true;w.config.revision++;mcp.projects[id]=[...new Set([...mcp.projects[id],'ask_ai_supervisor','read_ai_supervisor','send_ai_chat_prompt','submit_ai_decision'])];}mcp.revision++;return true;
+ }
+
  if(action==='mcp_permissions_save'){
    mcp.shared??={defaults:{},overrides:{}};
    if(data.scope==='*'){Object.assign(mcp.shared.defaults,data.changes);for(const id of data.project_ids){const ops=new Set(mcp.projects[id]??[]);const values={...mcp.shared.defaults,...mcp.shared.overrides[id]};if(values['@member']===false){delete mcp.projects[id];continue;}for(const [op,on] of Object.entries(values)){if(op!=='@member'){if(on)ops.add(op);else ops.delete(op);}}mcp.projects[id]=[...ops];}}

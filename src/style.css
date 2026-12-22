@@ -463,3 +463,9 @@ dialog.panel { max-height: 85vh; overflow-y: auto; }
 .ai-working { display: flex; gap: 8px; align-items: center; }
 .ai-browser-lab > .panel { border: 0; padding: 16px 0 0; margin: 0; box-shadow: none; }
 @container (max-width: 740px) { .ai-layout { grid-template-columns: minmax(0,1fr); gap: 0; } }
+
+.ai-session-setup { margin-bottom: 16px; }
+.ai-session-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 12px; margin: 14px 0; }
+.ai-session-row { min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+.ai-session-row .ai-field { margin-top: 8px; }
+.ai-session-row small { display: block; overflow-wrap: anywhere; }

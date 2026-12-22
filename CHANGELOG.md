@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.17
+
+- One local QA session setup in All Projects → AI Workspace. Assign distinct existing ChatGPT conversations and consent to the four exact advisory operations together for selected, already enrolled projects. One transaction, stale/duplicate checks, preserved shared defaults and unrelated permissions. Reuse each conversation throughout QA; no inference while idle.
+
 ## 0.5.16
 
 - Persistent All projects defaults for AI reviewer settings, development access and MCP permissions. Save all preserves individual project overrides; Use shared settings removes an exception. Shared saves are revision-checked and limited to reviewed project scope. Project-specific chat destinations and send consent remain independent.

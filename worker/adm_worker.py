@@ -1600,6 +1600,10 @@ def call(action, data):
         return web_lab.evidence(data["project"],data["job"],data.get("artifact") if action=="web_lab_screen" else None)
     if action.startswith("ai_bridge_"):
         import adm_ai_bridge as bridge
+        if action == "ai_bridge_setup_sessions":
+            if data.get("_actor"):
+                raise ValueError("Review AI session setup locally in ADM.")
+            return bridge.setup_sessions(data["profile"], data["permission_revision"], data["sessions"], data.get("confirmed"))
         if action == "ai_bridge_configure_all":
             if data.get("_actor"):
                 raise ValueError("Review shared AI settings locally in ADM.")

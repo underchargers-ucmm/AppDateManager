@@ -1,5 +1,10 @@
 # Repository Session State
 
+## 0.5.17 — one-screen QA session setup
+
+- Owner approved implementation and install. All Projects → AI Workspace → Set up sessions: paste one saved conversation URL per selected project, review the exact destinations and AI review grants, then Save all sessions and Confirm locally. Existing shared settings, project membership, other grants and owner approval boundaries are not changed. New sessions require existing enabled chat reviewer, existing Chrome profile and existing eligible MCP enrollment. Existing session URLs remain distinct. Reconnect both AI clients after saving.
+- Four isolated backend tests pass (atomic two-project save, idempotence, duplicate/stale/invalid route, nonmember and restricted profile, remote caller denied); rendered React fixture passes confirmation/cancel, duplicate prevention, shared default and project overrides, narrow grants, and 320–1100px no horizontal overflow. Frontend production build passes. Real signed-in browser sending and real model callback are not tested. No live configuration is changed by installation.
+
 ## 0.5.16 — shared settings with project overrides
 
 - Owner requested a single shared default with individual project exceptions across AI Workspace, Projects Access and MCP Permissions. Defaults and exceptions persist locally; a later shared save preserves explicit exceptions. Existing grants remain untouched until the owner saves; chat destinations and send consent are still independent. No backend or emulator changes. New project membership and sensitive grants still require a reviewed save.
