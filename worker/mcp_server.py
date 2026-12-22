@@ -510,8 +510,11 @@ def get_ai_supervisor(project: str, request_id: str | None = None) -> dict:
 @mcp.tool()
 def ask_ai_supervisor(project: str, request_id: str, kind: str, question: str, requires_owner: bool,
                       evidence: str = "", sha: str | None = None) -> dict:
-    """Submit one sanitized advisory QA question; returns immediately. Owner-only questions are deferred.
-    Use a UUID for idempotency. When awaiting_chat, use the prepared prompt and send_ai_chat_prompt. Read get_ai_supervisor after independent QA, not continuously.
+    """Submit one sanitized QA question; returns immediately. Owner-only questions can be routed
+    as notifications to the locally authorized exact chat, never as AI approvals; otherwise deferred.
+    Use a UUID for idempotency. When awaiting_chat, use the prepared prompt and send_ai_chat_prompt.
+    Read get_ai_supervisor after independent QA, not continuously. owner_notified means send clicked,
+    not consent; owner/provider approval must still be obtained through its authorized route.
     Kinds: qa_plan, qa_triage, qa_code_fix, qa_build, qa_fixture. Never submit secrets or personal records.
     A recommendation is not permission to bypass local or provider approval."""
     grant("ask_ai_supervisor", project)
@@ -529,7 +532,7 @@ def open_ai_browser(project: str, target: Literal["chatgpt"] = "chatgpt") -> dic
 
 @mcp.tool()
 def send_ai_chat_prompt(project: str, request_id: str, request_sha256: str, policy_revision: int) -> dict:
-    """Send the already prepared QA prompt only in the locally approved existing ChatGPT conversation.
+    """Send the already prepared QA or owner-notification prompt only in the locally approved existing ChatGPT conversation.
     Separate grant and local consent required. Never sends arbitrary script or text. If uncertain, do not retry;
     continue independent QA. No browser reply scraping or approval automation."""
     grant("send_ai_chat_prompt", project)

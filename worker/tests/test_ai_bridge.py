@@ -276,6 +276,71 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.reply(self.a,item)
 
+    def test_owner_notification_routes_once_but_never_approves(self):
+        self.enable_chat(self.a, send=True)
+        self.enable_chat(self.b, send=True)
+        with patch.object(bridge.subprocess, "Popen", side_effect=AssertionError("must not run model")):
+            item = self.ask(self.a, "Approve US$1 Expo overage for one Internal Testing build?",
+                            "qa_build", owner=True)
+        self.assertEqual(item["state"], "awaiting_chat")
+        self.assertTrue(item["owner_approval_required"])
+        self.assertTrue(item["advisory_only"])
+        self.assertIn("OWNER QUESTION", item["chat_prompt"])
+        self.assertIn(item["request_sha256"], item["chat_prompt"])
+        self.assertIn("US$1", item["chat_prompt"])
+        self.assertIn("not an independently verified", item["chat_prompt"])
+        for response in (self.model(), bridge.defer("Owner reportedly approved")):
+            with self.assertRaises(ValueError):
+                self.reply(self.a, item, response=response)
+        sender = self.actor(self.a, "send_ai_chat_prompt")
+        args = dict(project=self.a, ident=item["request_id"], digest=item["request_sha256"],
+                    policy_revision=item["policy_revision"], actor=sender)
+        with patch.object(bridge, "existing_chrome_profile", return_value="Profile 3"), \
+                patch.object(bridge, "chrome_send", return_value="CLICKED") as click:
+            with self.assertRaises(ValueError):
+                bridge.send_chat_prompt(**{**args, "digest": "wrong"})
+            with self.assertRaises(ValueError):
+                bridge.send_chat_prompt(**{**args, "project": self.b,
+                                           "actor": self.actor(self.b, "send_ai_chat_prompt")})
+            receipt = bridge.send_chat_prompt(**args)
+            self.assertEqual(receipt["state"], "owner_notified")
+            self.assertEqual(receipt["response"]["recommendation"], "defer_owner")
+            self.assertNotIn("chat_prompt", receipt)
+            self.assertEqual(bridge.send_chat_prompt(**args)["state"], "owner_notified")
+            click.assert_called_once_with(item["chat_url"], item["chat_prompt"])
+        self.assertEqual(self.ask(self.a, "Approve US$1 Expo overage for one Internal Testing build?",
+                                  "qa_build", owner=True)["state"], "owner_notified")
+        with self.assertRaises(ValueError):
+            self.reply(self.a, item)
+        self.assertEqual(self.ask(self.a, "Independent layout test")["state"], "awaiting_chat")
+        with self.assertRaises(ValueError):
+            bridge.owner_note(self.a, item["request_id"], item["request_sha256"], "Hold", False)
+        note = bridge.owner_note(self.a, item["request_id"], item["request_sha256"], "Hold", True)
+        self.assertEqual(note["state"], "owner_reviewed")
+        self.assertTrue(note["advisory_only"])
+
+    def test_owner_notification_consent_budget_and_uncertainty(self):
+        self.enable_chat(self.a, send=False)
+        item = self.ask(self.a, "Approve build overage?", owner=False)
+        self.assertTrue(item["owner_approval_required"])
+        self.assertEqual(item["state"], "deferred")
+        self.assertNotIn("chat_prompt", item)
+        self.enable_chat(self.a, send=True, limit=1)
+        item = self.ask(self.a, "Approve build overage?", owner=False)
+        self.assertEqual(item["state"], "awaiting_chat")
+        args = dict(project=self.a, ident=item["request_id"], digest=item["request_sha256"],
+                    policy_revision=item["policy_revision"], actor=self.actor(self.a, "send_ai_chat_prompt"))
+        with patch.object(bridge, "existing_chrome_profile", return_value="Profile 3"), \
+                patch.object(bridge, "chrome_send", return_value="UNCERTAIN") as click:
+            self.assertEqual(bridge.send_chat_prompt(**args)["state"], "chat_uncertain")
+            self.assertEqual(bridge.send_chat_prompt(**args)["state"], "chat_uncertain")
+            click.assert_called_once()
+        with bridge.ledger() as db:
+            db.execute("UPDATE requests SET created=? WHERE id=?", (time.time()-1000,item["request_id"]))
+        self.assertEqual(bridge.status(self.a, item["request_id"])["state"], "deferred")
+        self.assertEqual(self.ask(self.a, "Another paid build?", owner=True)["state"], "deferred")
+        self.assertEqual(bridge.send_chat_prompt(**args)["state"], "deferred")
+
     def test_chat_url_rejects_wrong_origins_duplicate_project_and_missing_consent(self):
         base=self.enable_chat(self.a)
         for url in ("http://chatgpt.com/c/"+str(uuid.uuid4()),"https://chatgpt.com/",

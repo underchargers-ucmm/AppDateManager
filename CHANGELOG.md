@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.21 — owner-question notifications
+
+- Route owner-only questions, including paid-build overage, to the exact already-authorized project chat as bounded notifications. Record send-only receipts, preserve genuine owner/provider confirmation, refuse AI decisions on owner questions, and continue independent QA. No new grants or automatic approvals.
+
 ## 0.5.20
 
 - Restricted fallback for chat clients without form elicitation: separate locally granted Apply reviewed routine settings operation, exact digest-bound execution and receipts labeled delegated MCP. Excluded from automatic Full Development/Routine grants, revocable and required on every affected project. No new grants/security changes, credentials, release approvals or independent human identity claims.

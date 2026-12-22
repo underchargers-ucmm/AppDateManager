@@ -1,5 +1,9 @@
 # Repository Session State
 
+## Owner-question notification routing (candidate)
+
+- Owner reported that Claude kept Expo paid-build questions in its own chat. Previously the AI bridge deferred every owner-only question before chat dispatch. New behavior routes a sanitized notification only when exact-chat sending is locally authorized; owner_notified means send clicked, not approval. Existing per-project grants, rate limits, deduplication, policy revision, scoped URL and uncertain-send rules remain binding. No AI owner approvals or provider confirmation bypass. Focused AI bridge tests 21/21 passed; full Mac pytest 297 passed, 8 skipped, 75 subtests passed; TypeScript/Vite build passed. Candidate branch only; actual owner confirmation and live routing are not tested. No running ADM installation, project grants, credentials, or TSKR/TRIF emulator state changed.
+
 ## 0.5.20 — automatic native build correction
 
 - Owner reported failed automatic runs. Installed ADM 0.5.19 was healthy; actual auto jobs 9965 and 9974 failed at Compile local artifact, Tauri CLI 2.13.0 rejected worker-provided CI=1 because --ci expects true/false. Job 9974 had passed its 294 Python checks and frontend build before the failure.

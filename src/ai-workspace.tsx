@@ -6,17 +6,18 @@ import {BrowserLab} from './browser-lab';
 
 export type Config = {enabled: boolean; browser_enabled: boolean; browser_profile: string; review_mode: "chat" | "codex"; chat_url: string; chat_send_enabled: boolean; daily_limit: number; rules: string; revision: number};
 export type ChromeProfile = {id: string; name: string};
-type Decision = {project: string; request_id: string; request_sha256: string; state: string; created: number; policy_current: boolean; chat_prompt?: string; chat_url?: string;
+type Decision = {project: string; request_id: string; request_sha256: string; state: string; created: number; policy_current: boolean; owner_approval_required?: boolean; chat_prompt?: string; chat_url?: string;
   request: {kind: string; question: string; evidence: string; requires_owner: boolean; sha?: string};
   response?: {recommendation: string; reason: string; next_safe_steps: string[]}};
 export type SharedReviewer = Partial<Pick<Config, "enabled"|"browser_enabled"|"browser_profile"|"review_mode"|"daily_limit"|"rules">>;
 export type Workspace = {config: Config; codex_available: boolean; requests: Decision[]; shared?: {defaults: SharedReviewer; revision: number; overrides: string[]}};
 export const pending = new Set(['running','awaiting_chat','chat_sending','chat_sent','chat_uncertain']);
-export const needsOwner = (item: Decision) => ['deferred','failed'].includes(item.state);
+export const needsOwner = (item: Decision) => ['deferred','failed','owner_notified'].includes(item.state);
 const states: Record<string, [string, string]> = {
   running: ['Reviewing', 'running'], awaiting_chat: ['Awaiting ChatGPT', 'running'],
   chat_sending: ['Sending question', 'running'], chat_sent: ['Waiting for reply', 'running'],
   chat_uncertain: ['Send uncertain', 'uncertain'], deferred: ['Deferred', 'queued'],
+  owner_notified: ['Owner question sent · confirmation pending', 'queued'],
   failed: ['Failed', 'failed'], answered: ['Answered', 'success'], owner_reviewed: ['Owner reviewed', 'success'],
 };
 export const stateLabel = (item: Decision) => !item.policy_current ? ['Policy changed','uncertain'] : states[item.state] ?? [item.state.replaceAll('_',' '),''];
@@ -116,7 +117,7 @@ export function AiWorkspace({project}: {project: Project}) {
           <select aria-label="Filter decisions" value={filter} onChange={e=>setFilter(e.target.value)}>
             <option value="all">All ({requests.length})</option>
             <option value="pending">Pending ({waiting.length})</option>
-            <option value="owner">Deferred / failed ({deferred.length})</option>
+            <option value="owner">Owner review / deferred / failed ({deferred.length})</option>
             <option value="resolved">Resolved ({resolved.length})</option>
           </select>
         </div>
@@ -209,7 +210,7 @@ export function AiWorkspace({project}: {project: Project}) {
           <button disabled={busy || !dirty} onClick={() => setDraft(value.config)}>Discard changes</button>
           <button className="primary" disabled={busy || !dirty} onClick={() => void save()}>Save permissions</button>
         </div>
-        <details className="ai-help"><summary>Connection tools</summary><p>Claude: <code>ask_ai_supervisor</code>, <code>send_ai_chat_prompt</code>, <code>get_ai_supervisor</code>. ChatGPT: <code>submit_ai_decision</code>. Grant the required operations separately. A decision is advisory, not release or database authorization.</p></details>
+        <details className="ai-help"><summary>Connection tools</summary><p>Claude: <code>ask_ai_supervisor</code>, <code>send_ai_chat_prompt</code>, <code>get_ai_supervisor</code>. ChatGPT: <code>submit_ai_decision</code>. Grant the required operations separately. Owner-only questions can be sent as notifications to the authorized chat; a sent notification is not an approval. A decision is advisory, not release or database authorization.</p></details>
       </section>
     </div>}
     <details className="panel ai-browser-lab"><summary>Browser Lab · authorized synthetic tests</summary><BrowserLab project={project}/></details>
