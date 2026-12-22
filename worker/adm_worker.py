@@ -1612,7 +1612,8 @@ def call(action, data):
         if action == "ai_bridge_setup_sessions":
             if data.get("_actor"):
                 raise ValueError("Review AI session setup locally in ADM.")
-            return bridge.setup_sessions(data["profile"], data["permission_revision"], data["sessions"], data.get("confirmed"))
+            return bridge.setup_sessions(data["profile"], data["permission_revision"], data["sessions"], data.get("confirmed"),
+                                         data.get("share_chats") is True)
         if action == "ai_bridge_configure_all":
             if data.get("_actor"):
                 raise ValueError("Review shared AI settings locally in ADM.")
@@ -1637,7 +1638,12 @@ def call(action, data):
             return bridge.configure(project, data["enabled"], data["browser_enabled"],
                                     data["daily_limit"], data.get("rules", ""), data["revision"], data.get("confirmed"),
                                     data.get("browser_profile", ""), data.get("review_mode", "chat"),
-                                    data.get("chat_url", ""), data.get("chat_send_enabled", False), data.get("as_override") is True)
+                                    data.get("chat_url", ""), data.get("chat_send_enabled", False), data.get("as_override") is True,
+                                    data.get("share_chat") is True)
+        if action == "ai_bridge_check":
+            if data.get("_actor"):
+                raise ValueError("Test the AI connection locally in ADM.")
+            return bridge.check_connection(project)
         if action == "ai_bridge_submit":
             return bridge.submit(project, data["request_id"], data["kind"], data["question"],
                                  data.get("evidence", ""), data["requires_owner"], data.get("sha"), data.get("_actor"))

@@ -142,19 +142,25 @@ def validate_config(enabled, browser_enabled, daily_limit, rules, revision, conf
             "review_mode": review_mode, "chat_url": chat_url, "chat_send_enabled": chat_send_enabled}
 
 
+def conversation_id(url):
+    return url.rsplit("/", 1)[-1].lower()
+
+
 def configure(project, enabled, browser_enabled, daily_limit, rules, revision, confirmed, browser_profile="",
-              review_mode="chat", chat_url="", chat_send_enabled=False, as_override=False, *, _db=None):
+              review_mode="chat", chat_url="", chat_send_enabled=False, as_override=False, share_chat=False, *, _db=None):
     result = validate_config(enabled, browser_enabled, daily_limit, rules, revision, confirmed, browser_profile,
                              review_mode, chat_url, chat_send_enabled)
     with (database() if _db is None else nullcontext(_db)) as db:
         if _db is None:
             db.execute("BEGIN IMMEDIATE")
         project_row(db, project)
-        if chat_url:
-            for row in db.execute("SELECT key,value FROM settings WHERE key LIKE 'ai_bridge:%'"):
-                if row["key"] != "ai_bridge:" + project and json.loads(row["value"]).get("chat_url", "").rsplit("/",1)[-1].lower() == chat_url.rsplit("/",1)[-1].lower():
-                    raise ValueError("Use a different conversation for each project.")
         current = {**DEFAULT, **setting(db, "ai_bridge:" + project, {})}
+        # An already shared assignment stays valid; a new one needs the owner's explicit choice.
+        if chat_url and share_chat is not True and conversation_id(chat_url) != conversation_id(current["chat_url"]):
+            for row in db.execute("SELECT key,value FROM settings WHERE key LIKE 'ai_bridge:%'"):
+                if (row["key"] != "ai_bridge:" + project
+                        and conversation_id(json.loads(row["value"]).get("chat_url", "")) == conversation_id(chat_url)):
+                    raise ValueError("Another project uses this conversation. Choose to share it, or assign a different one.")
         if current["revision"] != revision:
             raise ValueError("AI workspace authorization changed. Reload and review.")
         shared = setting(db, "ai_bridge_shared", {})
@@ -248,7 +254,7 @@ def inherit_shared(project, revision, shared_revision, confirmed):
 SESSION_GRANTS = frozenset({"ask_ai_supervisor", "read_ai_supervisor", "send_ai_chat_prompt", "submit_ai_decision"})
 
 
-def setup_sessions(profile, permission_revision, sessions, confirmed):
+def setup_sessions(profile, permission_revision, sessions, confirmed, share_chats=False):
     """Local owner-reviewed, atomic chat routing and narrow per-project grant setup."""
     import adm_permissions as permissions
     if (confirmed is not True or profile not in permissions.PREFIXES
@@ -264,6 +270,7 @@ def setup_sessions(profile, permission_revision, sessions, confirmed):
         shared = policy.get("shared", {"defaults": {}, "overrides": {}})
         # Validate the complete proposed routing map, including projects not selected.
         routes = {}
+        moved = set()
         configs = {}
         next_grants = {}
         for row in db.execute("SELECT id FROM projects"):
@@ -278,6 +285,8 @@ def setup_sessions(profile, permission_revision, sessions, confirmed):
                 if project not in grants:
                     raise ValueError("Project is not enrolled in this MCP permission profile.")
                 url = conversation_url(entry["chat_url"])
+                if conversation_id(url) != conversation_id(current["chat_url"]):
+                    moved.add(project)
                 result = validate_config(**{**current, "chat_url": url, "chat_send_enabled": True}, confirmed=True)
                 if all(result[k] == current[k] for k in result if k != "revision"):
                     result = current
@@ -287,10 +296,9 @@ def setup_sessions(profile, permission_revision, sessions, confirmed):
                     raise ValueError("The project's existing access profile restricts AI review. Review it separately.")
                 next_grants[project] = after
             if url:
-                ident = url.rsplit("/", 1)[-1].lower()
-                if ident in routes:
-                    raise ValueError("Use a separate conversation for each project, without duplicate URLs.")
-                routes[ident] = project
+                routes.setdefault(conversation_id(url), set()).add(project)
+        if share_chats is not True and any(len(ids) > 1 and ids & moved for ids in routes.values()):
+            raise ValueError("Two projects use the same conversation. Choose to share it, or use separate URLs.")
         if set(configs) != set(sessions):
             raise ValueError("Project list changed. Reload and review.")
         for project, config in configs.items():
@@ -348,6 +356,9 @@ def ledger():
             "digest TEXT NOT NULL, payload TEXT NOT NULL, policy_revision INTEGER NOT NULL, "
             "state TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, "
             "response TEXT, attempted INTEGER NOT NULL, actor TEXT, claimed INTEGER NOT NULL, PRIMARY KEY(project,id))")
+        # A separate table keeps the requests layout readable by an earlier ADM after a rollback.
+        db.execute("CREATE TABLE IF NOT EXISTS dispatches (project TEXT NOT NULL, id TEXT NOT NULL, result TEXT NOT NULL, "
+                   "at REAL NOT NULL, PRIMARY KEY(project,id))")
         yield db
 
 
@@ -396,7 +407,9 @@ def receipt(row, cfg=None):
 
 
 def chat_prompt(item, rules):
-    identity = {k: item[k] for k in ("project", "request_id", "request_sha256", "policy_revision")}
+    with database() as db:  # Projects may share one conversation, so every prompt names its own.
+        name = project_row(db, item["project"])["name"]
+    identity = {"project_name": name, **{k: item[k] for k in ("project", "request_id", "request_sha256", "policy_revision")}}
     if item["owner_approval_required"]:
         return (
             "OWNER QUESTION FROM CLAUDE THROUGH ADM — notification only. Present the exact sanitized question, "
@@ -437,18 +450,40 @@ def expire(db, project, revision):
                (now,json.dumps(defer("Local chat policy changed; request is stale.")),project,revision))
 
 
+# Results where nothing was typed or clicked, so sending the same prompt again is safe.
+UNSENT = {
+    "NO_TAB": "The assigned conversation is not open in Chrome. Open it, then send again.",
+    "DUPLICATE_TABS": "The assigned conversation is open in more than one tab. Close the extra tabs, then send again.",
+    "WRONG_TAB": "The tab moved to another conversation. Reopen the assigned one, then send again.",
+    "NO_COMPOSER": "The message box was not found. Check that ChatGPT is signed in and fully loaded, then send again.",
+    "BUSY": "ChatGPT is still answering in this conversation. Send again when it finishes.",
+    "DRAFT_EXISTS": "The conversation has an unsent draft or attachment. Clear it, then send again.",
+    "NOT_AVAILABLE": "Google Chrome is not available on this Mac. Copy the prepared prompt instead.",
+}
+UNCERTAIN = ("ADM could not confirm the send. Check the conversation before doing anything else. If nothing was typed, allow "
+             "ADM to control Google Chrome in macOS Privacy & Security and enable JavaScript from Apple Events in Chrome.")
+
+
+def explain(result):
+    return "Sent to the assigned conversation." if result == "CLICKED" else UNSENT.get(result, UNCERTAIN)
+
+
 def status(project, only=None):
     project_key(project)
     cfg = _config(project)
     with ledger() as db:
+        sent = {row["id"]: {"result": row["result"], "explanation": explain(row["result"]), "at": row["at"]}
+                for row in db.execute("SELECT * FROM dispatches WHERE project=?", (project,))}
+        def view(row):
+            return {**receipt(row, cfg), "dispatch": sent.get(row["id"])}
         expire(db, project, cfg["revision"])
         if only is not None:
             row = db.execute("SELECT * FROM requests WHERE project=? AND id=?", (project, request_id(only))).fetchone()
             if not row:
                 raise ValueError("Decision request not found in this project.")
-            return receipt(row, cfg)
+            return view(row)
         rows = db.execute("SELECT * FROM requests WHERE project=? ORDER BY created DESC LIMIT 60", (project,)).fetchall()
-        return {"config": cfg, "codex_available": bool(codex_binary()), "requests": [receipt(row, cfg) for row in rows]}
+        return {"config": cfg, "codex_available": bool(codex_binary()), "requests": [view(row) for row in rows]}
 
 
 def submit(project, ident, kind, question, evidence, requires_owner, sha=None, actor=None, spawn=True):
@@ -589,6 +624,7 @@ def chrome_send(url, prompt):
     if sys.platform != "darwin" or not pathlib.Path("/Applications/Google Chrome.app").is_dir():
         return "NOT_AVAILABLE"
     # Both phases independently verify origin and exact conversation. No content leaves the tab.
+    # Without a prompt, the first phase only reports whether the composer is ready; nothing is typed or sent.
     prefix = "(function(){const url=" + json.dumps(url) + ";const prompt=" + json.dumps(prompt) + ";"
     guard = r"""
         if (location.href !== url) return 'WRONG_TAB';
@@ -601,12 +637,14 @@ def chrome_send(url, prompt):
     prepare = prefix + guard + """
         if (value() || Array.from(document.querySelectorAll('input[type="file"]')).some(input => input.files && input.files.length)
             || document.querySelector('button[data-testid="remove-attachment"]')) return 'DRAFT_EXISTS';
+        if (!prompt) return 'OPEN';
         e.focus();
         if (!document.execCommand('insertText', false, prompt)) return 'UNCERTAIN';
         if (value() !== prompt.trim()) return 'UNCERTAIN';
         return 'READY';})()
     """
-    send = prefix + guard + """
+    # The prompt is already typed here, so any guard failure leaves the outcome unknown.
+    send = prefix + re.sub(r"return '[A-Z_]+'", "return 'UNCERTAIN'", guard) + """
         if (value() !== prompt.trim() || !b || b.disabled || b.getAttribute('aria-disabled') === 'true') return 'UNCERTAIN';
         b.click();
         return 'CLICKED';})()
@@ -617,9 +655,47 @@ def chrome_send(url, prompt):
         if result.returncode:
             return "UNCERTAIN"
         code = result.stdout.strip()
-        return code if code in {"CLICKED","NO_TAB","DUPLICATE_TABS","WRONG_TAB","NO_COMPOSER","BUSY","DRAFT_EXISTS","UNCERTAIN"} else "UNCERTAIN"
+        return code if code in {"CLICKED", "OPEN", "UNCERTAIN", *UNSENT} else "UNCERTAIN"
     except (OSError, subprocess.TimeoutExpired):
         return "UNCERTAIN"
+
+
+def check_connection(project):
+    """Owner-run test of every link in the route. Sends no message and changes nothing."""
+    import adm_permissions as permissions
+    cfg = _config(project)
+    checks = []
+    def add(label, ok, detail):
+        checks.append({"label": label, "ok": ok, "detail": detail})
+        return ok
+    add("Reviewer", cfg["enabled"], "Enabled." if cfg["enabled"] else "Turn on Enable reviewer and save.")
+    if cfg["review_mode"] == "chat":
+        assigned = add("Conversation", bool(cfg["chat_url"]),
+                       "Assigned." if cfg["chat_url"] else "Paste the existing ChatGPT conversation URL and save.")
+        profile = next((p["name"] for p in chrome_profiles() if p["id"] == cfg["browser_profile"]), None)
+        chrome = add("Chrome profile", cfg["browser_enabled"] and bool(profile), f"{profile}." if cfg["browser_enabled"] and profile
+                     else "Allow browser access and choose the signed-in Chrome profile.")
+        sending = add("Sending", cfg["chat_send_enabled"], "Allowed for this conversation." if cfg["chat_send_enabled"]
+                      else "Off. Prepared prompts must be copied by hand until you allow sending.")
+        if assigned and chrome and sending:
+            result = chrome_send(conversation_url(cfg["chat_url"]), "")
+            add("Open tab", result == "OPEN", "Found and ready." if result == "OPEN" else explain(result))
+        else:
+            add("Open tab", None, "Not tested. Fix the items above first.")
+    else:
+        found = bool(codex_binary())
+        add("Codex CLI", found, "Found." if found else "Install Codex CLI or switch to the ChatGPT conversation.")
+    with database() as db:
+        granted = {op for name in permissions.PREFIXES
+                   for op in permissions.effective(db, project, setting(db, permissions.key(name), {}).get("projects", {}).get(project, []))}
+        seen = max((row["at"] for name in permissions.PREFIXES if (row := setting(db, "mcp_seen:" + name))), default=None)
+    missing = sorted(SESSION_GRANTS - granted)
+    add("MCP grants", not missing, "Claude can ask and ChatGPT can answer." if not missing
+        else "Grant in Settings → MCP access: " + ", ".join(missing))
+    add("MCP connection", bool(seen and time.time() - seen < 86400),
+        "An MCP client called ADM within the last day." if seen and time.time() - seen < 86400
+        else "No MCP call in the last day. Reconnect Claude and ChatGPT to ADM.")
+    return {"project": project, "ready": all(item["ok"] for item in checks), "checks": checks, "tested": time.time()}
 
 
 def send_chat_prompt(project, ident, digest, policy_revision, actor):
@@ -656,7 +732,7 @@ def send_chat_prompt(project, ident, digest, policy_revision, actor):
     except Exception:
         result = "UNCERTAIN"
     new_state = (("owner_notified" if owner_only else "chat_sent") if result == "CLICKED" else
-                 "awaiting_chat" if result in {"NO_TAB","DUPLICATE_TABS","DRAFT_EXISTS","NOT_AVAILABLE"}
+                 "awaiting_chat" if result in UNSENT
                  else "chat_uncertain")
     notification = (json.dumps(defer("Owner-question send clicked in the assigned chat. "
                                     "Genuine owner/provider confirmation is still required; no approval granted."))
@@ -665,13 +741,14 @@ def send_chat_prompt(project, ident, digest, policy_revision, actor):
         db.execute("UPDATE requests SET state=?,updated=?,response=COALESCE(?,response) "
                    "WHERE project=? AND id=? AND state='chat_sending'",
                    (new_state,time.time(),notification,project,ident))
+        db.execute("INSERT OR REPLACE INTO dispatches VALUES(?,?,?,?)", (project, ident, result, time.time()))
     answer = status(project,ident)
     answer["dispatch_result"] = result
     if result == "CLICKED":
         answer["dispatch_note"] = ("Owner-question send clicked; wait for the existing authorized owner/provider confirmation."
                                    if owner_only else "Send clicked; wait for submit_ai_decision, not browser text.")
     else:
-        answer["dispatch_note"] = "No verified send; inspect the selected chat locally. Never automatically retry an uncertain send."
+        answer["dispatch_note"] = explain(result) + ("" if result in UNSENT else " Never automatically retry an uncertain send.")
     return answer
 
 

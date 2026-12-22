@@ -378,6 +378,64 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(click.call_count,2)
         self.assertEqual(self.reply(self.a,item)["state"],"answered")
 
+    def test_shared_conversation_is_an_explicit_choice_and_keeps_requests_apart(self):
+        url=self.enable_chat(self.a)["chat_url"]
+        def share(project, **fields):
+            with patch.object(bridge,"existing_chrome_profile",return_value="Profile 3"):
+                return bridge.configure(project,True,True,12,"",bridge._config(project)["revision"],True,"Profile 3","chat",url,True,**fields)
+        with self.assertRaisesRegex(ValueError,"Choose to share it"):
+            share(self.b)
+        share(self.b,share_chat=True)
+        share(self.b)  # Later edits keep the approved assignment without asking again.
+        a,b=self.ask(self.a),self.ask(self.b)
+        self.assertEqual(a["chat_url"],b["chat_url"])
+        with store.database() as db:
+            names=[store.project_row(db,p)["name"] for p in (self.a,self.b)]
+        for item,name in zip((a,b),names):
+            self.assertIn(json.dumps(name),item["chat_prompt"])
+        with self.assertRaises(ValueError):
+            self.reply(self.b,a)
+        self.assertEqual(self.reply(self.a,a)["state"],"answered")
+        self.assertEqual(bridge.status(self.b,b["request_id"])["state"],"awaiting_chat")
+
+    def test_failed_routing_is_explained_and_only_safe_results_can_resend(self):
+        self.enable_chat(self.a,send=True)
+        item=self.ask(self.a)
+        self.assertIsNone(item["dispatch"])
+        args=dict(project=self.a,ident=item["request_id"],digest=item["request_sha256"],
+                  policy_revision=item["policy_revision"],actor=self.actor(self.a,"send_ai_chat_prompt"))
+        with patch.object(bridge,"existing_chrome_profile",return_value="Profile 3"):
+            for result in bridge.UNSENT:
+                with self.subTest(result=result), patch.object(bridge,"chrome_send",return_value=result):
+                    self.assertEqual(bridge.send_chat_prompt(**args)["state"],"awaiting_chat")
+                    stored=bridge.status(self.a,item["request_id"])["dispatch"]
+                    self.assertEqual((stored["result"],stored["explanation"]),(result,bridge.UNSENT[result]))
+            with patch.object(bridge,"chrome_send",return_value="UNCERTAIN"):
+                self.assertEqual(bridge.send_chat_prompt(**args)["state"],"chat_uncertain")
+        self.assertIn("could not confirm",bridge.status(self.a)["requests"][0]["dispatch"]["explanation"])
+
+    def test_connection_check_reports_each_link_without_sending(self):
+        def check():
+            return {c["label"]:c["ok"] for c in bridge.check_connection(self.a)["checks"]}
+        profiles=[{"id":"Profile 3","name":"IT"}]
+        with patch.object(bridge,"chrome_profiles",return_value=profiles), patch.object(bridge,"chrome_send") as probe:
+            self.assertEqual(check(),{"Reviewer":False,"Conversation":False,"Chrome profile":False,"Sending":False,
+                                      "Open tab":None,"MCP grants":False,"MCP connection":False})
+            self.enable_chat(self.a)
+            self.assertIsNone(check()["Open tab"])
+            probe.assert_not_called()  # No browser contact until the owner allows sending.
+            url=self.enable_chat(self.a,send=True)["chat_url"]
+            probe.return_value="NO_TAB"
+            self.assertIs(check()["Open tab"],False)
+            probe.assert_called_once_with(url,"")
+            probe.return_value="OPEN"
+            permissions.save_scoped("homebrew-arm",0,"*",{},
+                {"@member":True,**dict.fromkeys(bridge.SESSION_GRANTS,True)},[self.a,self.b],True)
+            permissions.seen("homebrew-arm","0.5.21")
+            result=bridge.check_connection(self.a)
+            self.assertTrue(result["ready"],result)
+        self.assertEqual(bridge.status(self.a)["requests"],[])
+
     def test_chat_sender_local_opt_in_and_original_grant(self):
         self.enable_chat(self.a,send=False)
         item=self.ask(self.a)
@@ -422,3 +480,12 @@ execCommand(a,b,text){draft=text;return true}};
         self.assertEqual(result.stdout.strip(),"DRAFT_EXISTS 0")
         result=subprocess.run([node,"-e",fixture+f"\nlocation.href='https://chatgpt.com/c/other';console.log(({prepare}),clicked)"],check=True,text=True,capture_output=True)
         self.assertEqual(result.stdout.strip(),"WRONG_TAB 0")
+        # After typing, a busy chat is an unknown outcome; before typing it is a safe refusal.
+        result=subprocess.run([node,"-e",fixture+f"\nbusy=true;const p=({prepare});draft={json.dumps(prompt)};console.log(p,({send}),clicked)"],check=True,text=True,capture_output=True)
+        self.assertEqual(result.stdout.strip(),"BUSY UNCERTAIN 0")
+        with patch.object(bridge.sys,"platform","darwin"), patch.object(pathlib.Path,"is_dir",return_value=True), \
+                patch.object(bridge.subprocess,"run",return_value=subprocess.CompletedProcess([],0,"OPEN\n","")) as run:
+            self.assertEqual(bridge.chrome_send(url,""),"OPEN")
+            probe=run.call_args.args[0][4]
+        result=subprocess.run([node,"-e",fixture+f"\nconsole.log(({probe}),clicked,JSON.stringify(draft))"],check=True,text=True,capture_output=True)
+        self.assertEqual(result.stdout.strip(),'OPEN 0 ""')

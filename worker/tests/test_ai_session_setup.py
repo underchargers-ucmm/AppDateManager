@@ -57,6 +57,21 @@ class SessionSetupTests(unittest.TestCase):
         bridge.setup_sessions(self.profile,2,sessions,True)
         self.assertEqual(self.snapshot(),after)
 
+    def test_two_projects_share_one_conversation_only_when_chosen(self):
+        shared = {p:{**entry,"chat_url":self.urls[self.a]} for p,entry in self.sessions.items()}
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError,"Choose to share it"):
+            bridge.setup_sessions(self.profile,1,shared,True)
+        self.assertEqual(self.snapshot(),before)
+        bridge.setup_sessions(self.profile,1,shared,True,True)
+        self.assertEqual(bridge._config(self.a)["chat_url"],bridge._config(self.b)["chat_url"])
+        # Saving an unrelated project later does not require choosing again, but joining the chat does.
+        entry = {"revision":bridge._config(self.c)["revision"],"chat_url":self.urls[self.c]}
+        bridge.setup_sessions(self.profile,2,{self.c:entry},True)
+        entry = {"revision":bridge._config(self.c)["revision"],"chat_url":self.urls[self.a]}
+        with self.assertRaisesRegex(ValueError,"Choose to share it"):
+            bridge.setup_sessions(self.profile,3,{self.c:entry},True)
+
     def test_refuses_bad_confirmation_stale_duplicate_and_nonmember(self):
         before = self.snapshot()
         cases = [
