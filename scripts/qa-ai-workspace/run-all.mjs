@@ -12,7 +12,7 @@ try{
  server=await createServer({logLevel:'error',server:{host:'127.0.0.1',port:0,strictPort:true}});
  await server.listen();
  const port=server.httpServer.address().port;
- chrome=spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',['--headless','--disable-gpu','--disable-background-networking','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+tmp,'http://127.0.0.1:'+port+'/scripts/qa-ai-workspace/all.html'],{stdio:'ignore'});
+ chrome=spawn(process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',[...(process.env.CHROME_ARGS?.split(' ') ?? []),'--headless','--disable-gpu','--disable-background-networking','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+tmp,'http://127.0.0.1:'+port+'/scripts/qa-ai-workspace/all.html'],{stdio:'ignore'});
  let ep;for(let i=0;i<60;i++){try{ep=(await fs.readFile(path.join(tmp,'DevToolsActivePort'),'utf8')).split('\n')[0];break}catch{await pause(200)}}
  if(!ep)throw Error('No fixture DevTools port');
  let tab;for(let i=0;i<60;i++){tab=(await (await fetch('http://127.0.0.1:'+ep+'/json/list')).json()).find(t=>t.type==='page' && t.url.includes('/scripts/qa-ai-workspace/'));if(tab){await pause(800);break;}await pause(200)}

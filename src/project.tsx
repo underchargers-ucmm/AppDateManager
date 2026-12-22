@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState, type ReactNode} from 'react';
-import {adm, androidAdapters, blank, commandNames, managedSource, sourceType, sourceTypes, type Job, type Project, type SourceStatus, type SourceType} from './adm';
+import {androidAdapters, blank, commandNames, managedSource, sourceType, sourceTypes, type Project, type SourceType} from './adm';
 import {confirmAction} from './action-feedback';
 import {ModuleInfo, type Guide} from './module-guide';
 
@@ -7,12 +7,12 @@ export function Field({label, children, wide = false}: {label: string; children:
   return <label className={wide ? 'wide' : ''}>{label}{children}</label>;
 }
 
-const adapters = {
+export const adapters = {
   custom: 'Custom commands', expo: 'Expo', 'react-native': 'React Native', android: 'Native Android',
   ios: 'Native iOS · configured command', flutter: 'Flutter for Android', web: 'React, Vite, or Next.js',
   rust: 'Rust or Tauri', electron: 'Electron',
 };
-const editorGuides = {General: 'Project configuration', Pipeline: 'Project pipeline', Android: 'Android configuration',
+const editorGuides = {General: 'Project configuration', Pipeline: 'Project pipeline', Environment: 'Project inputs', Android: 'Android configuration',
   'Expo Updates': 'Expo configuration', iOS: 'Project pipeline'} satisfies Record<string, Guide>;
 type EditorTab = keyof typeof editorGuides;
 const stepTitles = {prepare: 'Prepare dependencies', unit: 'Unit tests', integration: 'Integration tests',
@@ -26,7 +26,7 @@ const sourceLocations = {
   remote_git: 'GitHub HTTPS URL', local_git: 'Local Git repository path', git_bundle: 'Git bundle path',
   local_folder: 'Local source folder path', zip_archive: 'ZIP archive path',
 };
-const platforms = {android: 'Android', ios: 'iOS', desktop: 'Desktop', web: 'Web'};
+export const platforms = {android: 'Android', ios: 'iOS', desktop: 'Desktop', web: 'Web'};
 const iosInputs = {
   IOS_BUNDLE_IDENTIFIER: 'Bundle identifier', IOS_DEVELOPMENT_TEAM: 'Apple Development team',
   IOS_DEVICE_UDID: 'Authorized device UDID', IOS_SCHEME: 'Xcode scheme',
@@ -50,12 +50,20 @@ export function ProjectEditor({initial, save, cancel, busy, dirty, settled}: {
   useEffect(() => {dirty?.(draft !== pristine.current);}, [draft, dirty]);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
+  const [section, setSection] = useState<EditorTab>('General');
+  const [invalid, setInvalid] = useState('');
+  const flag = (field: HTMLElement, label: string, message: string) => {
+    setInvalid(field.getAttribute('name') ?? ''); setProblem(label + ': ' + message);
+    field.scrollIntoView({block: 'center'}); field.focus({preventScroll: true});
+  };
   const type = sourceType(project);
   const snapshot = type === 'local_folder' || type === 'zip_archive';
   const archive = type === 'git_bundle' || type === 'zip_archive';
   const fixedSource = !!initial && managedSource(initial);
-  const ios = project.adapter === 'ios' || (['expo', 'react-native'].includes(project.adapter) && project.platforms?.includes('ios'));
-  const tabs: EditorTab[] = ['General', 'Pipeline', ...(androidAdapters.has(project.adapter) ? ['Android' as const] : []),
+  const targets = project.platforms ?? [];
+  const ios = project.adapter === 'ios' || (['expo', 'react-native'].includes(project.adapter) && targets.includes('ios'));
+  const android = androidAdapters.has(project.adapter) && (!targets.length || targets.includes('android'));
+  const tabs: EditorTab[] = ['General', 'Pipeline', 'Environment', ...(android ? ['Android' as const] : []),
     ...(ios ? ['iOS' as const] : []), ...(project.adapter === 'expo' && !managedSource(project) ? ['Expo Updates' as const] : [])];
   const set = <K extends keyof Project>(key: K, value: Project[K]) => setProject(previous => ({...previous, [key]: value}));
   return <form className="panel editor" data-adm-project-state={submitting ? 'processing' : problem ? 'error' : initial ? 'edit' : 'enrollment'}
@@ -63,10 +71,16 @@ export function ProjectEditor({initial, save, cancel, busy, dirty, settled}: {
     event.preventDefault();
     if (inFlight.current || busy) return;
     inFlight.current = true;
-    setProblem('');
+    setProblem(''); setInvalid('');
+    const editor = event.currentTarget;
     let saved = false;
     try {
       if (!project.name.trim() || !project.repo.trim()) throw new Error('Enter a project name and source location.');
+      for (const [name, label, text] of [['env', 'Public environment variables', env], ['inputs', 'Public inputs', inputs],
+        ['recipes', 'Approved terminal recipes', recipes]]) {
+        try {JSON.parse(text);}
+        catch {return flag(editor.querySelector<HTMLElement>(`[name="${name}"]`)!, label, 'enter valid JSON. Check quotes, commas and braces.');}
+      }
       const values = Object.fromEntries(commandNames.map(key => [key, commands[key].split('\n').map(x => x.trim()).filter(Boolean)]));
       const form = {...project, env: JSON.parse(env), public_inputs: JSON.parse(inputs),
         required_env: required.split('\n').map(x => x.trim()).filter(Boolean), artifacts: paths.split('\n').map(x => x.trim()).filter(Boolean),
@@ -81,12 +95,26 @@ export function ProjectEditor({initial, save, cancel, busy, dirty, settled}: {
       saved = true;
     } catch (error) {setProblem(error instanceof Error ? error.message : String(error));}
     finally {inFlight.current = false; setSubmitting(false); settled?.(saved);}
+  }} onInvalidCapture={event => {
+    // Replaces the native bubble, which cannot be read once the section scrolls.
+    event.preventDefault();
+    const field = event.target as HTMLInputElement;
+    if (field !== event.currentTarget.querySelector('.project-editor-fields :is(input, select, textarea):invalid')) return;
+    flag(field, field.labels?.[0]?.childNodes[0]?.textContent ?? 'Required field', field.validationMessage);
+    settled?.(false);
   }}>
     <nav className="tabs" aria-label="Project settings sections">
-      {tabs.map(item => <button key={item} type="button" onClick={event =>
-        event.currentTarget.form?.querySelector(`[data-section="${item}"]`)?.scrollIntoView({behavior: 'smooth', block: 'start'})}>{item}</button>)}
+      {tabs.map(item => <button key={item} type="button" className={section === item ? 'selected' : ''}
+        aria-current={section === item || undefined} onClick={event => event.currentTarget.form?.querySelector(`[data-section="${item}"]`)?.scrollIntoView({behavior: 'smooth', block: 'start'})}>{item}</button>)}
     </nav>
-    <fieldset className="project-editor-fields" disabled={submitting || busy}>
+    <fieldset className="project-editor-fields" disabled={submitting || busy}
+      onWheelCapture={event => {if (event.target === document.activeElement && event.target instanceof HTMLInputElement) event.target.blur();}}
+      onScroll={event => {
+        const box = event.currentTarget, sections = [...box.querySelectorAll<HTMLElement>('[data-section]')];
+        const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 2;
+        const current = atEnd ? sections.at(-1) : sections.filter(item => item.offsetTop - box.offsetTop <= box.scrollTop + 60).at(-1);
+        if (current) setSection(current.dataset.section as EditorTab);
+      }}>
     <section className="editor-section" data-section="General"><h3>General <ModuleInfo topic={editorGuides['General']} icon="Projects"/></h3><div className="fields">
       <Field label="Project name"><input data-adm-target="project-name" required maxLength={120} value={project.name} onChange={e => set('name', e.target.value)}/></Field>
       <Field label="Source type"><select data-adm-target="source-type" value={type} disabled={!!initial} onChange={e => {
@@ -125,13 +153,10 @@ export function ProjectEditor({initial, save, cancel, busy, dirty, settled}: {
           onChange={e => setWorkspacePaths(e.target.value)}/>
       </Field>
       <Field label="Poll interval (seconds)"><input type="number" min={15} max={86400} value={project.poll_seconds} onChange={e => set('poll_seconds', e.target.valueAsNumber)}/></Field>
-      {managedSource(project) ? <Field label="Source refresh"><select value={project.source_refresh ?? 'manual'}
-        onChange={e => set('source_refresh', e.target.value as Project['source_refresh'])}>
-        <option value="manual">Manual</option><option value="automatic">Automatic source refresh</option>
-      </select></Field> : <>
-        <Field label="Distribution"><select value={project.distribution} onChange={e => set('distribution', e.target.value)}>
-          <option value="local">Local artifacts</option><option value="github-release">Existing GitHub draft release</option>
-        </select></Field>
+      {managedSource(project) ? <label className="toggle wide"><input type="checkbox" checked={project.source_refresh === 'automatic'}
+        onChange={e => set('source_refresh', e.target.checked ? 'automatic' : 'manual')}/> Refresh this source automatically</label> : <>
+        <label className="toggle wide"><input type="checkbox" checked={project.distribution === 'github-release'}
+          onChange={e => set('distribution', e.target.checked ? 'github-release' : 'local')}/> Allow uploads to an existing GitHub draft release</label>
         <label className="toggle wide"><input type="checkbox" checked={project.auto} onChange={e => set('auto', e.target.checked)}/> Watch the tracked branch and queue new commits</label>
       </>}
     </div></section>
@@ -148,21 +173,25 @@ export function ProjectEditor({initial, save, cancel, busy, dirty, settled}: {
         onChange={e => set('min_free_gib', e.target.valueAsNumber)}/></Field>
       <Field label="Managed Node version"><input value={project.node_version ?? ''} placeholder="Use the system default"
         onChange={e => set('node_version', e.target.value)}/></Field>
-      <Field label="Local environment file path"><input spellCheck={false} value={project.build_env_file ?? ''}
+      <Field label="Approved terminal recipes (JSON)" wide>
+        <textarea name="recipes" aria-invalid={invalid === 'recipes' || undefined} rows={5} spellCheck={false} value={recipes} onChange={e => setRecipes(e.target.value)}
+          placeholder='{"typecheck":{"argv":["npm","run","typecheck"],"timeout":180}}'/>
+      </Field>
+      <label className="toggle wide"><input type="checkbox" checked={project.cache_prepare} onChange={e => set('cache_prepare', e.target.checked)}/> Reuse npm ci output when lockfiles and toolchain match</label>
+    </div></section>
+    <section className="editor-section" data-section="Environment"><h3>Environment <ModuleInfo topic={editorGuides['Environment']} icon="Environment"/></h3><div className="fields">
+      <Field label="Local environment file path" wide><input spellCheck={false} value={project.build_env_file ?? ''}
         onChange={e => set('build_env_file', e.target.value)}/></Field>
       <Field label="Required environment variable names (one per line)" wide>
         <textarea rows={4} spellCheck={false} value={required} onChange={e => setRequired(e.target.value)}/>
       </Field>
-      <Field label="Public environment variables (JSON)" wide><textarea rows={4} spellCheck={false} value={env} onChange={e => setEnv(e.target.value)}/></Field>
+      <Field label="Public environment variables (JSON)" wide><textarea name="env" aria-invalid={invalid === 'env' || undefined}
+        rows={4} spellCheck={false} value={env} onChange={e => setEnv(e.target.value)}/></Field>
       <Field label="Public inputs and approved options for MCP (JSON)" wide>
-        <textarea rows={4} spellCheck={false} value={inputs} onChange={e => setInputs(e.target.value)}
-          placeholder='{"BACKEND_URL":["https://staging.example.com"]}'/>
+        <textarea name="inputs" aria-invalid={invalid === 'inputs' || undefined} rows={4} spellCheck={false} value={inputs}
+          onChange={e => setInputs(e.target.value)} placeholder='{"BACKEND_URL":["https://staging.example.com"]}'/>
       </Field>
-      <Field label="Approved terminal recipes (JSON)" wide>
-        <textarea rows={5} spellCheck={false} value={recipes} onChange={e => setRecipes(e.target.value)}
-          placeholder='{"typecheck":{"argv":["npm","run","typecheck"],"timeout":180}}'/>
-      </Field>
-      <label className="toggle wide"><input type="checkbox" checked={project.cache_prepare} onChange={e => set('cache_prepare', e.target.checked)}/> Reuse npm ci output when lockfiles and toolchain match</label>
+      <p className="muted wide">Keep secret values in Key Manager, not here.</p>
     </div></section>
     {tabs.includes('Android') && <section className="editor-section" data-section="Android"><h3>Android <ModuleInfo topic={editorGuides['Android']} icon="Device Lab"/></h3><div className="fields">
       {Object.entries(androidNames).map(([key, name]) => <Field key={key} label={name}>
@@ -204,115 +233,11 @@ export function ProjectEditor({initial, save, cancel, busy, dirty, settled}: {
     {problem && <p className="error" role="alert" data-adm-private>{problem}</p>}
     {submitting && <p role="status">{initial ? 'Saving project…' : 'Verifying source and enrolling project…'}</p>}
     <div className="actions editor-footer">
+      {draft !== pristine.current && !submitting && <span className="status queued"><i/>Unsaved changes</span>}
       <button type="button" disabled={submitting || busy} onClick={cancel}>Cancel</button>
       <button className="primary" data-adm-hierarchy="project-submit" disabled={submitting || busy}>
         {submitting ? (initial ? 'Saving…' : 'Enrolling…') : initial ? 'Save project' : 'Enroll project'}
       </button>
     </div>
   </form>;
-}
-
-export function ProjectSource({project, refreshJob, busy, refresh, actions, saved}: {
-  project: Project; refreshJob?: Job; busy: boolean; refresh: () => void; saved: () => Promise<void>;
-  actions: (sha: string, approved: boolean) => ReactNode;
-}) {
-  const [status, setStatus] = useState<SourceStatus>();
-  const [choice, setChoice] = useState('');
-  const [older, setOlder] = useState('');
-  const [path, setPath] = useState('');
-  const [checksum, setChecksum] = useState('');
-  const [problem, setProblem] = useState('');
-  const [notice, setNotice] = useState('');
-  const [working, setWorking] = useState(false);
-  const inFlight = useRef(false);
-  const fetchInFlight = refreshJob?.state === 'queued' || refreshJob?.state === 'running';
-  const sourceBusy = busy || working || fetchInFlight;
-  const archived = project.source_type === 'git_bundle' || project.source_type === 'zip_archive';
-  const pending = status?.pending;
-  const selected = status?.revisions.find(item => item.sha === choice) ??
-    status?.revisions.find(item => item.sha === status.head);
-
-  useEffect(() => {
-    let active = true;
-    void adm<SourceStatus>('source_status', {project: project.id, sha: choice || undefined}).then(
-      result => {if (active) setStatus(result);},
-      error => {if (active) setProblem(String(error));},
-    );
-    return () => {active = false;};
-  }, [project.id, project.revision, project.remote_sha, refreshJob?.id, refreshJob?.state, choice]);
-
-  async function change(action: string, fields: Record<string, unknown>, review: string, success: string) {
-    if (inFlight.current || sourceBusy) return;
-    inFlight.current = true;
-    try {
-      if (!await confirmAction(review)) return;
-      setWorking(true); setProblem(''); setNotice('');
-      const result = await adm<SourceStatus>(action, {project: project.id, confirmed: true, ...fields});
-      setStatus(result); setNotice(success);
-      if (action === 'source_apply') {setChoice(''); setPath(''); setChecksum(''); await saved();}
-    } catch (error) {setProblem(String(error));}
-    finally {inFlight.current = false; setWorking(false);}
-  }
-
-  return <section className="project-source" aria-label="Source revisions" aria-busy={!!sourceBusy}>
-    <div className="project-meta"><span>Current revision</span><code data-adm-private>{status?.head ?? project.remote_sha ?? 'Loading…'}</code></div>
-    {status?.source_head && <div className="project-meta"><span>Local Git HEAD</span><code data-adm-private>{status.source_head}</code></div>}
-    {status?.previous && <div className="project-meta"><span>Previous revision</span><code data-adm-private>{status.previous}</code></div>}
-    {status?.changes && <p data-adm-private>{status.changes}</p>}
-    {status?.sha256 && <div className="project-meta"><span>Source SHA-256</span><code data-adm-private>{status.sha256}</code></div>}
-    {!!status?.branches?.length && <p className="muted" data-adm-private>Imported branches {status.branches.join(', ')}</p>}
-    {status?.detected_adapter && <p className="muted">Detected project type {status.detected_adapter}</p>}
-    <div className="actions">
-      <button disabled={sourceBusy} onClick={refresh}>{fetchInFlight ? 'Refreshing source…' : 'Refresh source'}</button>
-      {refreshJob && !fetchInFlight && <span role="status" data-adm-private>{refreshJob.detail}</span>}
-    </div>
-    {archived && <div className="fields">
-      <Field label="Replacement source file"><input placeholder="/absolute/path" value={path} onChange={e => setPath(e.target.value)}/></Field>
-      <Field label="Expected SHA-256 (optional)"><input value={checksum} onChange={e => setChecksum(e.target.value)}/></Field>
-      <div><button disabled={sourceBusy || !path.trim() || !status?.head} onClick={() => void change('source_stage',
-        {path: path.trim(), checksum: checksum.trim(), expected_sha: status?.head},
-        'Verify and import the candidate from ' + path.trim() + '?', 'Candidate verified and ready for review.')}>Verify candidate</button></div>
-    </div>}
-    {pending && <div className="project-source">
-      <div className="project-meta"><span>Incoming revision</span><code data-adm-private>{pending.sha}</code></div>
-      {pending.sha256 && <div className="project-meta"><span>Incoming SHA-256</span><code data-adm-private>{pending.sha256}</code></div>}
-      {pending.changes && <p data-adm-private>{pending.changes}</p>}
-      <div><button disabled={sourceBusy} onClick={() => void change('source_apply',
-        {sha: pending.sha, checksum: pending.sha256, expected_sha: pending.previous},
-        'Replace the current source ' + pending.previous + ' with the verified revision ' + pending.sha + '?',
-        'Source revision applied.')}>Apply verified revision</button></div>
-    </div>}
-    {selected && <>
-      <Field label="Revision to use">
-        <select value={selected.sha} disabled={sourceBusy} onChange={e => setChoice(e.target.value)}>
-          {status?.revisions.map(item => <option key={item.sha} value={item.sha}>
-            {item.sha}{item.sha === status.head ? ' · current' : ''}{item.approved ? ' · approved' : ''}
-          </option>)}
-        </select>
-      </Field>
-      <details>
-        <summary>Use an older revision by SHA</summary>
-        <div className="fields">
-          <Field label="Exact source revision"><input value={older} onChange={e => setOlder(e.target.value)}/></Field>
-          <div><button disabled={sourceBusy || !/^[a-f0-9]{40}$/.test(older.trim())} onClick={async () => {
-            if (inFlight.current) return;
-            inFlight.current = true;
-            setWorking(true); setProblem('');
-            try {
-              const result = await adm<SourceStatus>('source_status', {project: project.id, sha: older.trim()});
-              setStatus(result); setChoice(older.trim());
-            } catch (error) {setProblem(String(error));}
-            finally {inFlight.current = false; setWorking(false);}
-          }}>Select revision</button></div>
-        </div>
-      </details>
-      {!selected.approved && <div><button disabled={sourceBusy} onClick={() => void change('source_approve', {sha: selected.sha},
-        'Approve dependencies, tests and build commands for the exact source revision ' + selected.sha + '?',
-        'Execution approved for this revision.')}>Approve execution</button></div>}
-      {actions(selected.sha, selected.approved && !working)}
-    </>}
-    {working && <p role="status">Working with selected source…</p>}
-    {problem && <p className="error" role="alert" data-adm-private>{problem}</p>}
-    {notice && <p role="status">{notice}</p>}
-  </section>;
 }

@@ -6,11 +6,11 @@ export function actionFeedback(message: string) {
   if (!node) {
     node = document.createElement('div'); node.id = 'adm-action-feedback';
     node.setAttribute('role', 'status'); node.setAttribute('aria-live', 'polite');
-    Object.assign(node.style, {position:'fixed', bottom:'20px', right:'20px', maxWidth:'360px', zIndex:'20', padding:'12px 16px', background:'var(--surface, #fff)', color:'var(--ink, #252525)', border:'1px solid var(--border, #aaa)', borderRadius:'9px', boxShadow:'0 4px 18px #0002', pointerEvents:'none'});
+    Object.assign(node.style, {position:'fixed', bottom:'16px', left:'50%', transform:'translateX(-50%)', maxWidth:'min(360px, 90vw)', fontSize:'13px', zIndex:'20', padding:'8px 14px', background:'var(--surface, #fff)', color:'var(--ink, #252525)', border:'1px solid var(--border, #aaa)', borderRadius:'9px', boxShadow:'0 4px 18px #0002', pointerEvents:'none'});
     document.body.append(node);
   }
   node.textContent = message;
-  clearTimeout(feedbackTimer); feedbackTimer = setTimeout(() => node?.remove(), 5000);
+  clearTimeout(feedbackTimer); feedbackTimer = setTimeout(() => node?.remove(), 4000);
 }
 export function confirmAction(message: string): Promise<boolean> {
   return chooseAction(message, [{label: 'Confirm', value: 'confirm', primary: true}]).then(choice => choice === 'confirm');

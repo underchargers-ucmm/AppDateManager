@@ -18,6 +18,7 @@ export function AiSessionSetup({projects, values, profiles, onSaved}: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [share, setShare] = useState(false);
   const request = useRef(0);
   const load = async (name = profile) => {
     const generation = ++request.current;
@@ -37,15 +38,16 @@ export function AiSessionSetup({projects, values, profiles, onSaved}: {
     return '';
   };
   const valid = entries.length > 0 && entries.every(([id,v]) => exactChat.test(v.chat_url) && !reason(projects.find(p=>p.id===id)!));
-  const allRoutes = projects.map(p=>draft[p.id]?.chat_url ?? values[p.id]?.config.chat_url ?? '').filter(Boolean).map(url=>url.split('/').at(-1)?.toLowerCase());
-  const duplicate = new Set(allRoutes).size !== allRoutes.length;
+  const routeOf = (p: Project) => (draft[p.id]?.chat_url ?? values[p.id]?.config.chat_url ?? '').split('/').at(-1)?.toLowerCase();
+  const sharing = projects.filter(p => routeOf(p) && projects.some(other => other.id !== p.id && routeOf(other) === routeOf(p)));
+  const duplicate = !share && sharing.some(p => draft[p.id]);
   const save = async () => {
     if (!access || !valid || duplicate || busy) return;
     const reviewed = entries.map(([id,v])=>projects.find(p=>p.id===id)?.name + ': '+v.chat_url).join('\n');
-    if (!await confirmAction('Save these exact QA sessions and allow ADM to send prepared QA questions to their assigned conversations?\n\n'+reviewed+'\n\nMCP profile: '+profile+'\nAdd only '+grants.join(', ')+'. Existing project membership, other grants and shared settings are unchanged. Pending decisions with a changed configuration become stale. Confirm the chats are open in their selected Chrome profiles. No owner approval is delegated.')) return;
+    if (!await confirmAction('Save these exact QA sessions and allow ADM to send prepared QA questions to their assigned conversations?\n\n'+reviewed+(sharing.length ? '\n\nShared conversation: '+sharing.map(p=>p.name).join(', ')+'. Every prompt names its own project.' : '')+'\n\nMCP profile: '+profile+'\nAdd only '+grants.join(', ')+'. Existing project membership, other grants and shared settings are unchanged. Pending decisions with a changed configuration become stale. Confirm the chats are open in their selected Chrome profiles. No owner approval is delegated.')) return;
     setBusy(true);setError('');setNotice('');
     try {
-      await adm('ai_bridge_setup_sessions',{profile,permission_revision:access.revision,sessions:draft,confirmed:true});
+      await adm('ai_bridge_setup_sessions',{profile,permission_revision:access.revision,sessions:draft,confirmed:true,share_chats:share});
       setDraft({});setNotice('Sessions saved. Reconnect both AI clients to refresh the tools; then send one harmless test question per project.');
       await onSaved();await load();
     } catch(e){setError(String(e));}
@@ -56,7 +58,7 @@ export function AiSessionSetup({projects, values, profiles, onSaved}: {
       <button onClick={()=>setOpen(v=>!v)} disabled={busy}>{open?'Hide setup':'Set up sessions'}</button></div>
     {notice && <p role="status" className="banner notice">{notice}</p>}
     {open && <>
-      <p>Open one existing conversation per project in your signed-in Chrome profile. Paste its URL once and reuse it for the entire QA session. No new chat per question.</p>
+      <p>Open the existing conversation in your signed-in Chrome profile and paste its URL. Related projects, such as an app and its admin site, can share one.</p>
       <label className="ai-field">MCP connection profile<select value={profile} disabled={busy || entries.length>0} onChange={e=>{setError('');setProfile(e.target.value);}}><option value="homebrew-arm">Homebrew · Apple silicon</option><option value="homebrew-intel">Homebrew · Intel</option></select></label>
       {error && <p role="alert" className="banner error">{error}</p>}
       {!access && !error && <p role="status">Loading saved permissions…</p>}
@@ -72,7 +74,8 @@ export function AiSessionSetup({projects, values, profiles, onSaved}: {
               onChange={e=>setDraft(old=>({...old,[p.id]:{revision:old[p.id]?.revision ?? c!.revision,chat_url:e.target.value.trim()}}))}/></label>}
         </div>;
       })}</div>}
-      {duplicate && <p role="alert" className="banner error">Each project must use a different conversation.</p>}
+      {sharing.length > 0 && <label className="toggle ai-check"><input type="checkbox" checked={share} disabled={busy} onChange={e=>setShare(e.target.checked)}/>
+        Share one conversation between {sharing.map(p=>p.name).join(', ')}</label>}
       <small>Saving selected sessions permits only the four AI review operations on this existing MCP profile. It never grants new membership or changes approval boundaries. One eligible request at a time per project; no idle inference.</small>
       <div className="actions ai-save"><button disabled={busy} onClick={()=>{setDraft({});setError('');void load();}}>Discard & reload</button><button className="primary" disabled={!access || !valid || duplicate || busy} onClick={()=>void save()}>Save all sessions ({entries.length})</button></div>
     </>}

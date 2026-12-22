@@ -30,3 +30,11 @@ Test in an isolated database first, including separate MCP clients, same UUID in
 - TRIF: ADM development builds only unless owner separately approves EAS/Play/TestFlight. Protect real listings and named non-QA records. Label synthetic fixtures and respect SMS/browser/Apple sign-in and store-build deferrals. Do not test current-source fixes on old Play installs. No unapproved hosted migrations or function deployments.
 - TSKR: ADM Android development builds; no real money, store release, live Admin PWA deploy, project transfer or feature activation. Keep KYC, live checkout, Pabili and currently disabled features off. Synthetic delivery GPS and fixtures only within approved scope.
 - Both: batch source fixes, retest, distinguish device PASS from backend/source-only results. Preserve emulator assignments and sessions. Continue independent work when an owner decision is pending.
+
+## Testing and sharing a conversation
+
+**Test connection** checks the reviewer, conversation, Chrome profile, sending consent, open tab, MCP grants and the last MCP call. It sends nothing. It contacts Chrome only when sending is already allowed. It cannot prove that a signed-in model will answer, so finish with one harmless question from Claude.
+
+When a question is not routed, the inbox and `get_ai_supervisor` give the reason under `dispatch`. A closed or duplicate tab, a busy chat, a missing message box or an existing draft leaves the question unsent, so the same request can be sent again. Any other result is uncertain and is never sent again automatically.
+
+Related projects, such as TSKR Android and TSKR Admin, can use one conversation. Choose **Share one conversation** in session setup, or **Allow sharing this conversation** in a project. Each prompt carries its project name and ID, and an answer is accepted only for the exact request. Keep TRIF in its own conversation.

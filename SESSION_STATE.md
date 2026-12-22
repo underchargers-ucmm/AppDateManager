@@ -1,5 +1,14 @@
 # Repository Session State
 
+## 0.5.21 candidate — repository replacement, routing diagnostics, workspace UI · 2026-12-22
+
+- Branch fix/adm-0.5.21-replacement-and-ux from 6f3c4cf. The owner's brief for this task requires an isolated branch, an explicit exception to the main-only policy. Consolidate into main after acceptance and delete the branch.
+- TRIF root cause, checked read-only on the Mac: the recorded and live identities match on path, inode, branch and directory. Only st_dev differs (16777236 to 16777234) after the Mac restarted on Dec 20. The .git folder dates from Dec 12 and was not replaced. 9d8674c is an ancestor of 863a815 on main; batch-1 is unchanged. Move was enrolled after that restart and would have been blocked by the next one.
+- TRIF still needs one genuine local review after installation. Its 0.5.20 receipt does not match, and ADM does not migrate a mismatch automatically. Nothing in TRIF, its enrollment or ADM's database was changed.
+- Fixed a 0.5.21 test that passed only on a Mac whose real Chrome has Profile 3, and scripts/capture-settings-ui.py, which had failed on main since the shared-permission redesign.
+- Validation results and what remains untested are in the handoff at the end of this entry.
+<!-- validation -->
+
 ## Owner-question notification routing (candidate)
 
 - Owner reported that Claude kept Expo paid-build questions in its own chat. Previously the AI bridge deferred every owner-only question before chat dispatch. New behavior routes a sanitized notification only when exact-chat sending is locally authorized; owner_notified means send clicked, not approval. Existing per-project grants, rate limits, deduplication, policy revision, scoped URL and uncertain-send rules remain binding. No AI owner approvals or provider confirmation bypass. Focused AI bridge tests 21/21 passed; full Mac pytest 297 passed, 8 skipped, 75 subtests passed; TypeScript/Vite build passed. Candidate branch only; actual owner confirmation and live routing are not tested. No running ADM installation, project grants, credentials, or TSKR/TRIF emulator state changed.

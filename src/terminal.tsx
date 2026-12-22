@@ -1,6 +1,6 @@
 import {ModuleTitle} from './module-guide';
 import {useEffect, useState} from 'react';
-import {active, adm, type Log, type Project} from './adm';
+import {active, adm, sentence, type Log, type Project} from './adm';
 
 type Session = {id: number; state: string; detail: string; recipe: string; sha: string | null};
 type Inventory = {workspace_ready: boolean; recipes: string[]; sessions: Session[]};
@@ -84,11 +84,11 @@ export function Terminal({project, prepare, edit}: {project: Project; prepare: (
     </>}
     {!!inventory?.sessions.length && <div className="tabs" aria-label="Terminal sessions">
       {inventory.sessions.map(session => <button key={session.id} type="button" className={job === session.id ? 'selected' : ''}
-        onClick={() => setJob(session.id)}>{session.recipe} #{session.id}</button>)}
+        onClick={() => setJob(session.id)}>{session.recipe} #{session.id} · {active.has(session.state) ? 'Active' : sentence(session.state)}</button>)}
     </div>}
     {receipt && <>
       <div className="actions">
-        <span>{receipt.state}{receipt.exit_code !== null && ' · Exit ' + receipt.exit_code}</span>
+        <span className={'status ' + receipt.state}><i/>{active.has(receipt.state) ? 'Active' : sentence(receipt.state)}{receipt.exit_code !== null && ' · Exit ' + receipt.exit_code}</span>
         {active.has(receipt.state) && <button disabled={busy} className="danger" onClick={() => void stop()}>Stop</button>}
         {receipt.prompts.map(answer => <button key={answer} disabled={busy} onClick={() => void prompt(answer)}>{labels[answer]}</button>)}
         <input aria-label="Search terminal output" placeholder="Search output" value={search} onChange={event => setSearch(event.target.value)}/>

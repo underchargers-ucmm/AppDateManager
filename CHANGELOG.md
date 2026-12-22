@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.5.21 — owner-question notifications
+## 0.5.21 — repository replacement review, routing diagnostics and a tighter workspace
+
+- Local Git projects can recover from a changed repository identity in Projects. Review repository replacement compares the live repository with the accepted import. The owner approves that exact comparison locally, and ADM then runs the normal refresh. New commits, another swap or a configuration change after the review stop the approval. Unrelated history is refused.
+- Local Git identity uses the folder's creation time and inode instead of the volume number, which macOS changes on restart. Earlier receipts must still match exactly, or the owner reviews them once.
+- AI Workspace can test the route without sending a message, says why a question was not routed, and lets the owner share one conversation between projects by choice.
+- Projects shows revision, source and build state, one blocker with one action, and grouped actions. Paths, full revisions and history are under Source details. Dashboard lists what needs the owner.
+- The project editor has an Environment section, follows the visible section, hides unselected platforms and points to the invalid field.
+
 
 - Route owner-only questions, including paid-build overage, to the exact already-authorized project chat as bounded notifications. Record send-only receipts, preserve genuine owner/provider confirmation, refuse AI decisions on owner questions, and continue independent QA. No new grants or automatic approvals.
 

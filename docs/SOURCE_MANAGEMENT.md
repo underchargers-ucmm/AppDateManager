@@ -22,6 +22,19 @@ For Expo or React Native on Android, configure the local Node/package manager, J
 
 When MCP access is granted to the project in ADM, use list_projects, get_project, list_source_revisions, fetch_repository, detect_changes, prepare_project_workspace, run_preflight, run_tests, and start_build. Pass the full revision ID to pin a job. File reads use the workspace's approved relative paths. Path enrollment, candidate acceptance, and exact-revision execution approval are local desktop actions.
 
+## Replaced Local Git repositories
+
+ADM records which Git folder it last imported: its path, creation time, inode, branch and app directory. If the folder at the enrolled path no longer matches, refresh stops and the project card offers **Review repository replacement**.
+
+1. ADM imports the live repository's history into its own managed copy and stages the tracked branch tip. The accepted revision does not change.
+2. The card compares revisions, commits, file changes, path, folder ID, branch and app directory, and lists anything to check.
+3. **Approve replacement** asks for confirmation, then rechecks the folder, branch tip, project configuration and the exact comparison shown. ADM accepts the revision, records the approval under **Source details**, and queues an ordinary refresh to verify it.
+4. **Reject** discards the comparison. The project stays blocked and the accepted revision stays in use.
+
+Every imported branch, not only the tracked one, must contain its earlier tip. ADM refuses unrelated or rewound history and names the branch. To enroll a different path or branch, enroll a new project. MCP callers cannot stage, approve or reject a replacement, and see no paths or folder IDs.
+
+ADM 0.5.20 and earlier recorded the volume number instead of the creation time. macOS can change that number when it restarts, so a project could be blocked although nobody touched its repository. After the update, a project whose recorded number still matches is upgraded on its next refresh. A project that is already blocked needs one review, which reports the same folder on disk. Older revisions that ran only through Full Development may need their own execution approval after that.
+
 ## Bundle handoffs and split files
 
 Ask the developer for the full commit SHA, intended branch, a Git bundle, and a trusted SHA-256 manifest or digest. For an incremental bundle, import the full base first. The new bundle must include the chosen branch and descend from the currently enrolled history. A Git bundle transfers Git history and tracked contents. Review the contents for sensitive files before sharing it.

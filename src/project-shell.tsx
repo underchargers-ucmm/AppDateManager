@@ -5,7 +5,7 @@ import {Terminal as Xterm} from '@xterm/xterm';
 import {FitAddon} from '@xterm/addon-fit';
 import {SearchAddon} from '@xterm/addon-search';
 import '@xterm/xterm/css/xterm.css';
-import {adm, type Project} from './adm';
+import {adm, sentence, type Project} from './adm';
 import {type Access} from './development-access';
 
 type Session = {id: string; name: string; status: string; cwd: string; protected: boolean;
@@ -71,7 +71,7 @@ export function ProjectShell({project}: {project: Project}) {
         </div>
         <div className="actions shell-tabs" role="tablist" aria-label="Terminal sessions">
           {sessions.map(item => <button key={item.id} role="tab" aria-selected={item.id === selected} onClick={() => setSelected(item.id)}>
-            {item.name} · {item.status}{item.protected ? ' · local' : ''}
+            <span className={'status ' + item.status}><i/>{item.status === 'running' ? 'Active' : sentence(item.status)}</span> {item.name}{item.protected ? ' · local' : ''}
           </button>)}
         </div>
         {current && <ShellTab key={current.id} session={current} ask={ask}/>}

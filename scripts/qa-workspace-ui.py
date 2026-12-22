@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Drive the built desktop UI against the real worker CLI with synthetic projects in isolated state.
+
+Usage: scripts/qa-workspace-ui.py OUTPUT_DIR [--root CHECKOUT] [--chromium PATH] [--checks]
+--root captures another built checkout, for before/after comparison. --checks asserts the repository
+replacement review, project editor, AI Workspace, approvals and layout. Chrome, ChatGPT, launchd, Keychain
+and the signed desktop window are not exercised here.
+"""
+import argparse
+import contextlib
+from functools import partial
+import http.server
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+SIZES = [(820, 640), (1024, 768), (1280, 800), (1440, 900), (1920, 1080), (2560, 1440)]
+LONG = "Regional operations console with an unusually long project name for layout checks"
+CHAT = "https://chatgpt.com/c/33333333-3333-4333-8333-333333333333"
+SHIM = """window.__calls = []; window.__TAURI_INTERNALS__ = {invoke: async (command, payload) => {
+    if (command === 'adm_update_check') return {current: 'fixture', configured: false, update: null};
+    if (command !== 'adm') throw new Error(command);
+    window.__calls.push(payload.action);
+    const result = await (await fetch('/__adm', {method: 'POST', body: JSON.stringify(payload)})).json();
+    if ('error' in result) throw new Error(result.error);
+    return result.ok;}};"""
+
+
+class Fixture:
+    def __init__(self, directory, root):
+        self.dir, self.worker = Path(directory).resolve(), root / "worker" / "adm_worker.py"
+        self.env = {**os.environ, "ADM_DATA_DIR": str(self.dir / "adm"), "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(self.dir)}
+        self.repo = self.dir / "projects" / "mobile-app"
+
+    def adm(self, action, data=None):
+        result = subprocess.run([sys.executable, str(self.worker), "call"], input=json.dumps({"action": action, "data": data or {}}),
+                                env=self.env, cwd=self.worker.parent, capture_output=True, text=True, check=True, timeout=60)
+        return json.loads(result.stdout)
+
+    def ok(self, action, data=None):
+        reply = self.adm(action, data)
+        assert "ok" in reply, (action, reply)
+        return reply["ok"]
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
+                                       cwd=self.repo, text=True).strip()
+
+    def commit(self, text):
+        (self.repo / "apps/mobile/app.json").write_text(json.dumps({"expo": {"name": text}}))
+        self.git("add", "-A")
+        self.git("commit", "-qm", text)
+        return self.git("rev-parse", "HEAD")
+
+    def job(self, project, kind, **fields):
+        number = self.ok("queue", {"project": project, "kind": kind, **fields})
+        for _ in range(200):
+            state = self.ok("job_status", {"id": number})
+            if state["state"] not in ("queued", "running"):
+                return state
+            time.sleep(.2)
+        raise AssertionError("Fixture job did not finish")
+
+    def start(self):
+        # Owned here, so the queue never leaves a detached worker behind.
+        self.process = subprocess.Popen([sys.executable, str(self.worker), "worker"], env=self.env, cwd=self.worker.parent,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        while not self.ok("overview")["worker"]:
+            time.sleep(.2)
+
+    def build(self):
+        self.start()
+        (self.repo / "apps/mobile").mkdir(parents=True)
+        self.git("init", "-qb", "main")
+        first = self.commit("Accepted build")
+        python = [sys.executable, "-c"]
+        common = {"directory": ".", "auto": False, "artifacts": ["out.txt"], "retries": 0, "branch": "",
+                  "commands": {"unit": [*python, "print('ok')"], "build": [*python, "open('out.txt','w').write('x')"]}}
+        enroll = lambda **fields: self.ok("enroll_project", {"project": {**common, **fields}, "confirmed": True})["id"]
+        self.mobile = enroll(name="Mobile app", adapter="expo", source_type="local_git", repo=str(self.repo), directory="apps/mobile",
+                             platforms=["android", "ios"], branch="main")
+        folder = self.dir / "projects" / "web-console"
+        folder.mkdir()
+        (folder / "index.html").write_text("<h1>Fixture</h1>")
+        self.web = enroll(name="Web console", adapter="custom", source_type="local_folder", repo=str(folder), platforms=["web"])
+        self.long = enroll(name=LONG, adapter="custom", source_type="remote_git", branch="main",
+                           repo="https://github.com/example-organization/regional-operations-console-monorepo-with-a-long-name.git")
+        head = self.ok("source_status", {"project": self.web})["head"]
+        self.ok("source_approve", {"project": self.web, "sha": head, "confirmed": True})
+        assert self.job(self.web, "build", sha=head)["state"] == "success"
+        # The enrolled directory is swapped for an equivalent copy, then receives new commits.
+        self.repo.rename(self.dir / "projects" / "old")
+        shutil.copytree(self.dir / "projects" / "old", self.repo)
+        self.git("branch", "batch-1", first)
+        self.commit("Fix checkout keyboard overlap")
+        self.first, self.newest = first, self.commit("Add booking receipt")
+        assert self.job(self.mobile, "fetch")["state"] == "failed"
+        config = {"enabled": True, "browser_enabled": True, "daily_limit": 12, "rules": "ADM builds only.", "revision": 0,
+                  "confirmed": True, "chat_url": CHAT}
+        self.ok("ai_bridge_configure", {"project": self.mobile, **config})
+        for number, (kind, question, owner) in enumerate((
+                ("qa_plan", "Which booking screens should the next emulator pass cover?", False),
+                ("qa_build", "Approve one paid Expo build to test push notifications?", True)), 1):
+            self.ok("ai_bridge_submit", {"project": self.mobile, "request_id": f"0000000{number}-1111-4111-8111-111111111111",
+                    "kind": kind, "question": question, "evidence": "Synthetic fixture.", "requires_owner": owner})
+
+
+def serve(fixture, dist):
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            result = json.dumps(fixture.adm(body["action"], body["data"])).encode()
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(result)))
+                self.end_headers()
+                self.wfile.write(result)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(dist)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def nav(page, name):
+    page.get_by_role("button", name=name, exact=True).first.click()
+
+
+def shots(page, fixture, out):
+    page.set_viewport_size({"width": 1280, "height": 800})
+    nav(page, "Dashboard")
+    page.wait_for_timeout(1200)
+    page.screenshot(path=out / "dashboard.png")
+    nav(page, "Projects")
+    page.wait_for_timeout(1500)
+    page.screenshot(path=out / "projects.png")
+    page.get_by_role("button", name="Edit", exact=True).first.click()
+    page.wait_for_timeout(300)
+    page.screenshot(path=out / "editor.png")
+    page.get_by_role("button", name="Cancel", exact=True).click()
+    page.get_by_label("Project filter").select_option(fixture.mobile)
+    for name in ("AI Workspace", "Build Queue", "Live Logs", "Build History", "Artifacts", "Device Lab", "Terminal", "Settings"):
+        nav(page, name)
+        page.wait_for_timeout(1200)
+        page.screenshot(path=out / (name.lower().replace(" ", "-") + ".png"))
+    nav(page, "Projects")
+    page.get_by_label("Project filter").select_option("")
+
+
+def fits(page, label):
+    page.wait_for_timeout(120)
+    widths = page.evaluate("""() => {const m = document.querySelector('.workspace-main');
+        const over = [...m.querySelectorAll('button, input, select, textarea, code, h2, h3, p, dd')].filter(e => {
+            if (!e.getClientRects().length || e.closest('.table-scroll, .terminal, .xterm, pre')) return false;
+            const panel = e.closest('.panel'); if (!panel) return false;
+            return e.getBoundingClientRect().right > panel.getBoundingClientRect().right + 1;
+        }).map(e => e.outerHTML.slice(0, 120));
+        return {doc: document.documentElement.scrollWidth - innerWidth, main: m.scrollWidth - m.clientWidth, over};}""")
+    assert widths["doc"] <= 0 and widths["main"] <= 1 and not widths["over"], (label, widths)
+
+
+def confirm(page, choice="Confirm"):
+    page.locator("dialog[open]").get_by_role("button", name=choice, exact=True).click()
+    expect(page.locator("dialog[open]")).to_have_count(0)
+
+
+def count(page, action):
+    return page.evaluate("name => window.__calls.filter(x => x === name).length", action)
+
+
+def replacement(page, fixture, out):
+    config = lambda: {k: v for k, v in next(p for p in fixture.ok("overview")["projects"] if p["id"] == fixture.mobile).items()
+                      if k not in ("remote_sha", "poll_error")}
+    before = config()
+    nav(page, "Dashboard")
+    page.get_by_role("button", name="Review Source for Mobile app").click()  # The inbox leads straight to the blocked project.
+    card = page.get_by_role("article", name="Mobile app")
+    expect(card.get_by_role("alert")).to_contain_text("This Git repository needs your review")
+    expect(card.get_by_role("alert")).to_have_count(1)
+    expect(card.get_by_role("button", name="Build APK")).to_be_disabled()
+    expect(card.get_by_role("button", name="Build APK")).to_have_attribute("title", re.compile("needs your review"))
+    assert card.locator("button.primary:not(:disabled)").count() == 1
+    page.screenshot(path=out / "replacement-blocked.png")
+    review = page.get_by_role("region", name="Repository replacement review")
+
+    def stage():
+        card.get_by_role("button", name="Review repository replacement").focus()
+        page.keyboard.press("Enter")
+        expect(review).to_be_visible()
+
+    stage()
+    for text in (fixture.first[:8], fixture.newest[:8], "2 new commits", str(fixture.repo), "apps/mobile", "different Git folder"):
+        expect(review).to_contain_text(text)
+    page.set_viewport_size({"width": 1280, "height": 1050})
+    page.screenshot(path=out / "replacement-review.png")
+    for width, height in SIZES:
+        page.set_viewport_size({"width": width, "height": height})
+        fits(page, ("replacement review", width))
+    page.set_viewport_size({"width": 1280, "height": 800})
+    # Cancel, reject and a stale approval all leave the accepted revision alone.
+    review.get_by_role("button", name="Approve replacement").click()
+    page.keyboard.press("Escape")
+    assert count(page, "source_apply") == 0
+    review.get_by_role("button", name="Reject").click()
+    confirm(page)
+    expect(card.get_by_text("Rejected. The accepted revision is unchanged.")).to_be_visible()
+    expect(card.get_by_role("button", name="Review repository replacement")).to_be_visible()
+    stage()
+    fixture.newest = fixture.commit("Committed during the review")
+    review.get_by_role("button", name="Approve replacement").click()
+    confirm(page)
+    expect(card.get_by_text("changed after this review")).to_be_visible()
+    assert fixture.ok("source_status", {"project": fixture.mobile})["head"] == fixture.first
+    review.get_by_role("button", name="Compare again").click()
+    expect(review).to_contain_text("3 new commits")
+    review.get_by_role("button", name="Approve replacement").click()
+    page.locator("dialog[open]").wait_for()
+    page.screenshot(path=out / "replacement-confirm.png")
+    confirm(page)
+    expect(card.locator(".project-facts")).to_contain_text("Up to date", timeout=15000)
+    expect(card.get_by_role("alert")).to_have_count(0)
+    status = fixture.ok("source_status", {"project": fixture.mobile})
+    assert status["head"] == fixture.newest and not status["replaced"] and config() == before
+    fetch = next(job for job in fixture.ok("overview")["jobs"] if job["project"] == fixture.mobile)
+    assert (fetch["kind"], fetch["state"]) == ("fetch", "success"), fetch
+    expect(card.get_by_role("heading", name="Approve this revision to run it")).to_be_visible()
+    card.get_by_role("button", name="Approve execution").click()
+    confirm(page)
+    expect(card.get_by_role("button", name="Build APK")).to_be_enabled()
+    card.get_by_text("Source details").click()
+    expect(card.locator("details").first).to_contain_text("Approved replacements")
+    page.screenshot(path=out / "replacement-done.png")
+    card.get_by_text("Source details").click()
+
+
+def editor(page, fixture, out):
+    page.get_by_label("Project filter").select_option("")
+    page.get_by_role("article", name="Mobile app").get_by_role("button", name="Edit").click()
+    tabs = page.get_by_role("navigation", name="Project settings sections")
+    names = lambda: tabs.get_by_role("button").all_inner_texts()
+    assert names() == ["General", "Pipeline", "Environment", "Android", "iOS"], names()
+    page.get_by_label("Android", exact=True).uncheck()
+    assert names() == ["General", "Pipeline", "Environment", "iOS"], names()
+    expect(page.get_by_text("Unsaved changes")).to_be_visible()
+    page.get_by_label("Android", exact=True).check()
+    name = page.get_by_label("Project name")
+    name.fill("Mobile app draft")
+    for section in ("Android", "Pipeline", "iOS", "Environment"):
+        tabs.get_by_role("button", name=section).click()
+        expect(tabs.get_by_role("button", name=section)).to_have_attribute("aria-current", "true")
+        expect(page.get_by_role("button", name="Save project")).to_be_in_viewport()
+        expect(page.get_by_role("button", name="Cancel", exact=True)).to_be_in_viewport()
+    expect(name).to_have_value("Mobile app draft")
+    page.screenshot(path=out / "editor-environment.png")
+    env = page.get_by_label("Public environment variables (JSON)")
+    env.fill("{broken")
+    page.get_by_role("button", name="Save project").click()
+    expect(page.locator("form.editor [role=alert]")).to_contain_text("Public environment variables: enter valid JSON")
+    expect(env).to_be_focused()
+    page.screenshot(path=out / "editor-invalid.png")
+    env.fill("{}")
+    name.fill("")
+    page.get_by_role("button", name="Save project").click()
+    expect(page.locator("form.editor [role=alert]")).to_contain_text("Project name:")
+    expect(name).to_be_focused()
+    timeout = page.get_by_label("Job timeout (seconds)")  # Scrolling over a focused number must not change it.
+    timeout.focus()
+    value = timeout.input_value()
+    timeout.hover()
+    page.mouse.wheel(0, 240)
+    expect(timeout).to_have_value(value)
+    name.fill("Mobile app")
+    saves = count(page, "save")
+    page.get_by_role("button", name="Save project").dblclick()
+    expect(page.locator("form.editor")).to_have_count(0)
+    assert count(page, "save") == saves + 1
+    project = next(p for p in fixture.ok("overview")["projects"] if p["id"] == fixture.mobile)
+    assert project["android"]["version_floor"] == 0 and sorted(project["platforms"]) == ["android", "ios"], project["platforms"]
+
+
+def supervisor(page, fixture, out):
+    page.get_by_label("Project filter").select_option(fixture.mobile)
+    nav(page, "AI Workspace")
+    page.get_by_role("button", name="Test connection").click()
+    result = page.get_by_role("status", name="Connection test")
+    expect(result).to_contain_text("Routing is not ready")
+    expect(result).to_contain_text("No message was sent")
+    page.screenshot(path=out / "ai-connection-test.png")
+    expect(page.get_by_text("Needs your decision").first).to_be_visible()
+    page.get_by_label("Project filter").select_option(fixture.web)
+    url = page.get_by_label("ChatGPT conversation URL")
+    url.fill(CHAT)
+    page.get_by_role("button", name="Save permissions").click()
+    confirm(page)
+    expect(page.get_by_role("alert")).to_contain_text("Another project uses this conversation")
+    page.get_by_label("Allow sharing this conversation").check()
+    page.get_by_role("button", name="Save permissions").click()
+    expect(page.locator("dialog[open]")).to_contain_text("shared with another project")
+    confirm(page)
+    expect(page.get_by_text("Project permissions saved.")).to_be_visible()
+    page.get_by_label("Project filter").select_option("")
+    expect(page.get_by_text("Chat assigned · sending off · shared")).to_have_count(2)
+
+
+def layout(page, fixture, out):
+    pages = page.locator(".sidebar nav button").evaluate_all("nodes => nodes.map(n => n.getAttribute('aria-label'))")
+    for project in ("", fixture.mobile):
+        nav(page, "Dashboard")
+        page.get_by_label("Project filter").select_option(project)
+        for name in pages:
+            nav(page, name)
+            page.wait_for_timeout(400)
+            for width, height in SIZES:
+                page.set_viewport_size({"width": width, "height": height})
+                fits(page, (name, bool(project), width))
+                if not project and name in ("Projects", "Dashboard"):
+                    page.screenshot(path=out / f"{name.lower()}-{width}.png")
+    page.set_viewport_size({"width": 1280, "height": 800})
+    nav(page, "Projects")
+    page.get_by_label("Project filter").select_option("")
+    page.get_by_role("button", name="Collapse sidebar").click()
+    assert page.locator(".sidebar").bounding_box()["width"] < 80
+    fits(page, "collapsed")
+    page.screenshot(path=out / "sidebar-collapsed.png")
+    page.get_by_role("button", name="Expand sidebar").click()
+    # Every control reached by Tab shows a focus outline.
+    page.locator(".sidebar nav button").first.focus()
+    for _ in range(40):
+        page.keyboard.press("Tab")
+        shown = page.evaluate("() => {const e = document.activeElement, s = getComputedStyle(e); return e === document.body || s.outlineStyle !== 'none' || e.scrollHeight > e.clientHeight}")
+        assert shown, page.evaluate("document.activeElement.outerHTML.slice(0, 200)")
+    # Text and status chips meet WCAG AA against their own background.
+    low = page.evaluate("""() => {
+        const lum = c => {const v = c.map(x => (x /= 255) <= .03928 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4); return .2126*v[0]+.7152*v[1]+.0722*v[2];};
+        const rgb = s => (s.match(/[\\d.]+/g) ?? []).map(Number);
+        const back = e => {for (; e; e = e.parentElement) {const c = rgb(getComputedStyle(e).backgroundColor); if (c.length === 3 || c[3] === 1) return c;} return [248,247,244];};
+        return [...document.querySelectorAll('.workspace-main *, .sidebar *')].filter(e => e.getClientRects().length && !e.closest(':disabled')
+            && [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim())).flatMap(e => {
+            const a = lum(rgb(getComputedStyle(e).color)), b = lum(back(e)), ratio = (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+            return ratio < 4.5 ? [e.textContent.slice(0,40) + ' ' + ratio.toFixed(2)] : [];});}""")
+    assert not low, low
+    # A failing local service is explained once and does not blank the page.
+    page.evaluate("() => {const real = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, p) => {if (p?.action === 'attention') throw new Error('Synthetic outage'); return real(c, p);};}")
+    nav(page, "Dashboard")
+    expect(page.get_by_role("alert")).to_contain_text("The approval inbox could not load")
+    expect(page.get_by_role("heading", name="Recent activity")).to_be_visible()
+
+
+def checks(page, fixture, out):
+    for step in (replacement, editor, supervisor, layout):
+        step(page, fixture, out)
+        print("passed:", step.__name__)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--chromium")
+    parser.add_argument("--checks", action="store_true")
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    root = args.root.resolve()
+    with tempfile.TemporaryDirectory(prefix="adm-workspace-ui-", ignore_cleanup_errors=True) as directory:
+        fixture = Fixture(directory, root)
+        fixture.build()
+        server = serve(fixture, root / "dist")
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(**({"executable_path": args.chromium} if args.chromium else {}))
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.add_init_script(SHIM)
+                page.goto(f"http://127.0.0.1:{server.server_port}")
+                expect(page.locator(".sidebar")).to_be_visible()
+                shots(page, fixture, args.output)
+                if args.checks:
+                    checks(page, fixture, args.output)
+                browser.close()
+        finally:
+            server.shutdown()
+            fixture.process.terminate()
+            fixture.process.wait(timeout=15)
+
+
+if __name__ == "__main__":
+    main()

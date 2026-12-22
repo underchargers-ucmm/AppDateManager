@@ -8,10 +8,12 @@ export const sourceTypes = {
 export type SourceType = keyof typeof sourceTypes;
 export const managedSource = (project: Project) => !!project.source_type && project.source_type !== 'remote_git';
 export const sourceType = (project: Project): SourceType => project.source_type ?? (project.repo.startsWith('/') ? 'local_git' : 'remote_git');
+export type Replacement = {before: [string, number, number]; after: [string, number, number]; commits: number; log: string[]; warnings: string[]};
 export type SourceStatus = {
+  replaced?: boolean; replacements?: {approved: number; from_sha: string; to_sha: string}[];
   type: SourceType; head: string | null; previous: string | null; changes?: string; sha256?: string; source_head?: string;
   detected_adapter?: string; branches?: string[];
-  pending: {sha: string; previous: string; sha256: string | null; changes: string} | null;
+  pending: {sha: string; previous: string; sha256: string | null; changes: string; review: string; replacement?: Replacement} | null;
   revisions: {sha: string; approved: boolean}[];
 };
 export type Project = {
@@ -42,13 +44,15 @@ export type Snapshot = {
   credentials: {name: string; project: string}[];
   settings: {paused: boolean; prevent_sleep: boolean}; worker: boolean; launch_agent: boolean;
 };
+export const sentence = (text: string) => (text[0]?.toUpperCase() ?? '') + text.slice(1).replaceAll('_', ' ').replaceAll('-', ' ');
 export const active = new Set(['queued', 'running', 'publishing']);
 export const androidAdapters = new Set(['expo', 'react-native', 'android', 'flutter']);
 // Only explicitly selected mutation requests, never polling/status/log reads.
 // A response is not proof an asynchronous job completed; the owning module shows the receipt/state.
 const visibleRequests: Record<string, string> = {
   save: 'Save project', enroll_project: 'Enroll project', source_stage: 'Verify source update',
-  source_apply: 'Apply source update', source_approve: 'Approve revision', queue: 'Queue job', cancel: 'Cancel job',
+  source_apply: 'Apply source update', source_reject: 'Reject source update',
+  source_approve: 'Approve revision', queue: 'Queue job', cancel: 'Cancel job',
   retry: 'Retry job', restart: 'Restart worker', launch_agent: 'Update login service', import_example: 'Import templates',
   settings: 'Save settings', ui_control_enable: 'Update desktop bridge access', key_manager_change: 'Update Key Manager',
   workspace_write: 'Save project file', environment_configure: 'Update environment profile',
@@ -68,7 +72,7 @@ const visibleRequests: Record<string, string> = {
   cloud_capacity_limit: 'Save capacity threshold', cloud_billing_connect: 'Connect provider reader',
   cloud_billing_disconnect: 'Disconnect provider reader', cloud_billing_save_usage: 'Save reviewed usage',
   regression_pin_baseline: 'Pin baseline', regression_validate_head: 'Queue baseline validation',
-  ai_bridge_configure: 'Update AI workspace authorization', ai_bridge_owner_note: 'Record owner instruction', ai_bridge_browser: 'Open dedicated browser',
+  ai_bridge_configure: 'Update AI workspace authorization', ai_bridge_check: 'Test AI connection', ai_bridge_owner_note: 'Record owner instruction', ai_bridge_browser: 'Open dedicated browser',
   web_lab_configure: 'Update Web Lab authorization', environment_import: 'Import environment',
   environment_export: 'Export local environment',
 };
@@ -84,7 +88,7 @@ export const adm = async <T,>(action: string, data: Record<string, unknown> = {}
   }
   try {
     const result = await invoke<T>('adm', {action, data});
-    if (label) actionFeedback(label + (action === 'queue' && typeof result === 'number' ? ' · queued job #' + result : ' · response received. See current status.'));
+    if (label) actionFeedback(label + (action === 'queue' && typeof result === 'number' ? ' · queued job #' + result : ' · request accepted'));
     return result;
   } catch (error) {
     if (label) actionFeedback(label + ' · request failed. See the action error.');

@@ -1479,6 +1479,36 @@ def ui_screenshot_path(project, ticket):
     return ROOT / "ui-evidence" / ("all-projects" if project == UI_ALL else project) / (ticket + ".png")
 
 
+def attention():
+    """Everything waiting on the owner, from the existing queues. Deciding stays in each module's own review."""
+    import adm_ai_bridge as bridge
+    import adm_release_approval as releases
+    import adm_settings_review as reviews
+    items = []
+    with database() as db:
+        projects = [project_row(db, row["id"]) for row in db.execute("SELECT id FROM projects ORDER BY rowid")]
+        staged = {p["id"] for p in projects if setting(db, sources.key(p, "pending"), None)}
+        asked = {p["id"] for p in projects if setting(db, "ai_bridge:" + p["id"], None)}
+    for project in projects:
+        add = lambda kind, title, project=project: items.append({"project": project["id"], "kind": kind, "title": title})
+        if project["id"] in staged:
+            add("source", "An incoming source revision is ready for review.")
+        elif project["poll_error"]:
+            add("source", project["poll_error"])
+        for row in releases.status(project["id"]):
+            if row["state"] == "pending":
+                add("release", "Release request: " + row["kind"].replace("_", " "))
+        if project["id"] in asked:
+            for row in bridge.status(project["id"])["requests"]:
+                if row["owner_approval_required"] and row["policy_current"] and row["state"] in ("deferred", "owner_notified"):
+                    add("question", row["request"]["question"])
+    for row in reviews.listing():
+        if row["state"] == "pending":
+            items.append({"project": None if row["scope"] == "*" else row["scope"], "kind": "settings",
+                          "title": "Settings change: " + row["kind"].replace("_", " ")})
+    return items
+
+
 def call(action, data):
     def queue_requested(db, project, kind, request=None):
         request = dict(request or {})
@@ -1495,6 +1525,10 @@ def call(action, data):
 
     if action == "enroll_project":
         return sources.enroll(data)
+    if action == "attention":
+        if data.get("_actor"):
+            raise ValueError("The approval inbox is local to ADM.")
+        return attention()
     if action in ("source_status", "source_stage", "source_apply", "source_reject", "source_approve"):
         with database() as db:
             project = project_row(db, data["project"])

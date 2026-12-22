@@ -1,6 +1,6 @@
 import {confirmAction} from './action-feedback';
 import {useEffect, useState} from 'react';
-import {adm, type Project} from './adm';
+import {adm, type Project, sentence} from './adm';
 import {TestAccounts} from './test-accounts';
 import {PhysicalDevices} from './physical-devices';
 import {ModuleSections, ModuleTitle} from './module-guide';
@@ -101,7 +101,7 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
         <div className="actions"><button onClick={edit}>Project settings</button><button disabled={busy} onClick={() => void refresh()}>Refresh checks</button></div></div>
       {busy && <p role="status">Checking local Android tools…</p>}
       <div className="table-scroll"><table><thead><tr><th>Requirement</th><th>Status</th><th>Evidence / next action</th></tr></thead><tbody>
-        {inventory?.verification.map(row => <tr key={row.name}><td>{row.name}</td><td><span className={'status ' + (row.status === 'passed' ? 'success' : row.status === 'blocked' ? 'failed' : 'uncertain')}><i/>{row.status}</span></td><td>{row.detail}</td></tr>)}
+        {inventory?.verification.map(row => <tr key={row.name}><td>{row.name}</td><td><span className={'status ' + (row.status === 'passed' ? 'success' : row.status === 'blocked' ? 'failed' : 'uncertain')}><i/>{sentence(row.status)}</span></td><td>{row.detail}</td></tr>)}
       </tbody></table></div>
       <small>Passed artifact checks refer to recorded successful builds of the fetched SHA, not a new inspection of the APK file. Backend verification remains independent.</small>
       <div className="setting-row"><div><b>Production signing preflight</b><small>Compare the existing local keystore alias to the independently verified release certificate pins; passwords stay in Keychain.</small>{signing&&<small role="status">{signing.status}: {signing.detail}</small>}</div><button disabled={busy} onClick={()=>void checkSigning()}>Check local keystore</button></div>

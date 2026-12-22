@@ -92,6 +92,7 @@ def main():
                 page.get_by_role("button", name="Settings", exact=True).click()
                 page.get_by_role("tab", name="MCP access").click()
                 expect(page.get_by_text("Owner host access").first).to_be_visible()
+                page.get_by_label("MCP project scope").select_option(label="Mobile app")
                 page.locator("label.toggle", has_text="Mobile app").locator("input").check()
                 page.evaluate("document.querySelectorAll('details').forEach(d => d.open = true)")
                 # The workspace pane scrolls, not the page, so grow the viewport to its content height.
@@ -155,6 +156,7 @@ def responsive(browser, port, out, checks):
         page.get_by_role("button", name="Cancel", exact=True).click()
         page.get_by_role("button", name="Settings", exact=True).click()
         page.get_by_role("tab", name="MCP access").click()
+        page.get_by_label("MCP project scope").select_option(label="Mobile app")
         page.locator("label.toggle", has_text="Mobile app").locator("input").check()
         page.evaluate("document.querySelectorAll('details').forEach(d => d.open = true)")
         page.screenshot(path=str(out / f"mcp-{tag}.png"))

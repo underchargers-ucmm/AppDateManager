@@ -81,8 +81,8 @@ export function AllAiWorkspace({projects, choose}: {projects: Project[]; choose:
     {busy && <p role="status">Working…</p>}
     {values && <AiSessionSetup projects={projects} values={values} profiles={profiles} onSaved={()=>load(true)}/>}
     {!values ? <section className="panel"><p className="empty">Loading project settings…</p></section> : <div className="ai-layout">
-      <section className="panel ai-inbox"><div className="section-heading"><div><h2>Decision inbox</h2><small>{waiting.length} pending · {deferred.length} deferred or failed</small></div>
-        <select aria-label="Filter decisions" value={filter} onChange={e => setFilter(e.target.value)}><option value="all">All ({requests.length})</option><option value="pending">Pending ({waiting.length})</option><option value="owner">Deferred / failed ({deferred.length})</option><option value="resolved">Resolved ({resolved.length})</option></select>
+      <section className="panel ai-inbox"><div className="section-heading"><div><h2>Decision inbox</h2><small>{waiting.length} pending · {deferred.length} need you</small></div>
+        <select aria-label="Filter decisions" value={filter} onChange={e => setFilter(e.target.value)}><option value="all">All ({requests.length})</option><option value="pending">Pending ({waiting.length})</option><option value="owner">Needs you ({deferred.length})</option><option value="resolved">Resolved ({resolved.length})</option></select>
       </div>
       {!shown.length && <p className="empty">No questions in this view.</p>}
       {shown.map(item => {const [label,tone] = stateLabel(item); return <article className="ai-request" key={item.project+':'+item.request_id}>
@@ -113,8 +113,8 @@ export function AllAiWorkspace({projects, choose}: {projects: Project[]; choose:
         </div>
         <div className="actions ai-save"><button disabled={!dirty || busy} onClick={() => {setChanges({});setReviewedRevisions(undefined);setReviewedSharedRevision(undefined);}}>Discard changes</button>
           <button className="primary" disabled={!Object.keys(defaults).length || busy || !projects.length || (changes.daily_limit !== undefined && (changes.daily_limit < 1 || changes.daily_limit > 30 || !Number.isInteger(changes.daily_limit)))} onClick={() => void save()}>Save for all projects</button></div>
-        <div className="ai-settings-group"><h3>Conversation routing</h3><p>Choose a separate conversation for each project. Sending consent remains specific to that conversation.</p>
-          {projects.map(p => <div className="project-row" key={p.id}><div className="project-identity"><strong>{p.name}</strong><small>{values[p.id]?.shared?.overrides.length ? 'Custom override · ' : ''}{values[p.id]?.config.chat_url ? values[p.id].config.chat_send_enabled ? 'Chat assigned · sending allowed' : 'Chat assigned · sending off' : 'Chat not assigned'}</small></div><button disabled={busy} onClick={() => choose(p.id)}>Configure</button></div>)}
+        <div className="ai-settings-group"><h3>Conversation routing</h3><p>Assign one conversation per project, or share one between related projects.</p>
+          {projects.map(p => <div className="project-row" key={p.id}><div className="project-identity"><strong>{p.name}</strong><small>{values[p.id]?.shared?.overrides.length ? 'Custom override · ' : ''}{values[p.id]?.config.chat_url ? values[p.id].config.chat_send_enabled ? 'Chat assigned · sending allowed' : 'Chat assigned · sending off' : 'Chat not assigned'}{values[p.id]?.config.chat_url && projects.some(other => other.id !== p.id && values[other.id]?.config.chat_url === values[p.id].config.chat_url) ? ' · shared' : ''}</small></div><button disabled={busy} onClick={() => choose(p.id)}>Configure</button></div>)}
         </div>
       </section>
     </div>}

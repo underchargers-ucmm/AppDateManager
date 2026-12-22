@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 import zipfile
 
@@ -315,6 +316,21 @@ class SourceTests(unittest.TestCase):
         other = self.enroll("local_folder", folder, name="Folder")["id"]
         with self.assertRaisesRegex(ValueError, "Refresh the approved local path"):
             self.stage(other, self.status(other)["head"])
+
+    def test_attention_lists_owner_work_and_clears_when_handled(self):
+        import adm_ai_bridge as bridge
+        self.stack.enter_context(patch.object(bridge, "ROOT", self.state))
+        p, first, _ = self.blocked()
+        titles = lambda: [(item["project"], item["kind"]) for item in worker.call("attention", {})]
+        self.assertEqual(titles(), [(p, "source")])
+        bridge.configure(p, True, True, 12, "", 0, True)
+        for question, owner in (("Which screens next?", False), ("Approve one paid build?", True)):
+            bridge.submit(p, str(uuid.uuid4()), "qa_plan", question, "", owner)
+        self.assertEqual(titles(), [(p, "source"), (p, "question")])
+        self.apply(p, self.stage(p, first)["pending"])
+        self.assertEqual(titles(), [(p, "question")])
+        with self.assertRaisesRegex(ValueError, "local to ADM"):
+            worker.call("attention", {"_actor": {"source": "mcp"}})
 
     def test_restart_does_not_look_like_a_replacement(self):
         first = self.init_git()
