@@ -290,19 +290,30 @@ def check_tree(repo, sha, directory):
         raise ValueError("The application directory does not exist in this source revision.")
 
 
-def git_identity(project):
+def git_stat(repo):
+    info = repo.stat()
+    return getattr(info, "st_birthtime", None), info.st_dev, info.st_ino
+
+
+def git_identity(project, *, legacy=False):
     path = location(project["repo"], "local_git", existing=True)
     repo = path / ".git" if (path / ".git").exists() else path
     if repo.resolve() != repo:
         raise ValueError("The enrolled Git directory changed.")
-    info = repo.stat()
-    return [str(repo), info.st_dev, info.st_ino, project["branch"], project["directory"]]
+    born, device, inode = git_stat(repo)
+    # macOS renumbers st_dev on restart; creation time and inode still identify the directory.
+    return [str(repo), device if legacy or born is None else born, inode, project["branch"], project["directory"]]
+
+
+def same_repository(project, recorded):
+    # Receipts from 0.5.20 and earlier hold the device number and must still match it exactly.
+    return recorded in (git_identity(project), git_identity(project, legacy=True))
 
 
 def replaced(project, current):
     """The enrolled path now holds a different Git directory than the last accepted import."""
     recorded = current.get("git_identity")
-    return bool(recorded) and recorded != git_identity(project)
+    return bool(recorded) and not same_repository(project, recorded)
 
 
 def review_id(pending):
@@ -488,7 +499,7 @@ def refresh(project, details=None, check=lambda: None):
             if store.project_row(db, active["id"])["revision"] != active["revision"]:
                 raise ValueError("Project settings changed. Retry from the current configuration.")
             if details is None and kind(active) == "local_git":
-                if current.get("git_identity") and current["git_identity"] != candidate["git_identity"]:
+                if replaced(active, current) or candidate["git_identity"] != git_identity(active):
                     raise ValueError("The Git repository changed. Choose Review repository replacement in Projects.")
                 if not current.get("git_identity"):
                     # Upgrade an old receipt only from previously approved tracked history.
@@ -560,7 +571,7 @@ def execution_allowed(db, project, sha):
     branch = project["branch"]
     return (receipt.get("branches", {}).get(branch) == sha and receipt.get("branch") == branch
             and bool(receipt.get("git_identity")) and receipt["git_identity"] == head(db, project).get("git_identity")
-            and receipt["git_identity"] == git_identity(project))
+            and same_repository(project, receipt["git_identity"]))
 
 
 def pinned(db, project, sha, *, execute=False):
@@ -599,7 +610,7 @@ def replacement_review(db, project, repo, current, pending):
     span = pending["previous"] + ".." + pending["sha"]
     warnings = []
     if before[0] == after[0] and before[2] == after[2]:
-        warnings.append("Same folder on disk; only its volume number changed. macOS can renumber volumes after a restart.")
+        warnings.append("Same folder on disk; only the recorded volume number or creation time differs. macOS can renumber volumes after a restart.")
     else:
         warnings.append("This is a different Git folder from the one last accepted.")
     if pending["sha"] == pending["previous"]:

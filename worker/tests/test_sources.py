@@ -316,6 +316,55 @@ class SourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Refresh the approved local path"):
             self.stage(other, self.status(other)["head"])
 
+    def test_restart_does_not_look_like_a_replacement(self):
+        first = self.init_git()
+        real = sources.git_stat
+        device, born = 100, 1797000000.25
+        def fake(repo):
+            return born, device, real(repo)[2]
+        with patch.object(sources, "git_stat", fake):
+            p = self.enroll("local_git")["id"]
+            permissions.set_development(p, "full_development", 0, True)
+            device = 200  # The Mac restarted: same folder, new volume number.
+            self.run_job(p, "fetch")
+            self.assertEqual(self.run_job(p, "tests")["sha"], first)
+            born += 1  # Same inode, recreated directory.
+            with store.database() as db, self.assertRaisesRegex(ValueError, "repository changed"):
+                sources.refresh(store.project_row(db, p))
+            with self.assertRaisesRegex(ValueError, "Approve execution"):
+                self.call("queue", p, kind="tests")
+
+    def test_device_number_receipts_upgrade_only_on_an_exact_match(self):
+        first = self.init_git()
+        real = sources.git_stat
+        device = 100
+        def fake(repo):
+            return 1797000000.25, device, real(repo)[2]
+        with patch.object(sources, "git_stat", fake):
+            p = self.enroll("local_git")["id"]
+            permissions.set_development(p, "full_development", 0, True)
+            def record(number):
+                with store.database() as db:
+                    project = store.project_row(db, p)
+                    current = sources.head(db, project)
+                    current["git_identity"][1] = number
+                    sources.receipt(db, project, current, None)
+            record(100)
+            self.assertFalse(self.status(p)["replaced"])
+            self.assertEqual(self.run_job(p, "tests")["sha"], first)  # Accepted before the upgrade.
+            self.run_job(p, "fetch")
+            device = 200
+            self.run_job(p, "fetch")  # The refreshed receipt survives a restart.
+            record(100)  # A 0.5.20 receipt from before the restart, as on TRIF: the owner reviews it once.
+            with store.database() as db, self.assertRaisesRegex(ValueError, "repository changed"):
+                sources.refresh(store.project_row(db, p))
+            pending = self.stage(p, first)["pending"]
+            self.assertIn("Same folder on disk", pending["replacement"]["warnings"][0])
+            self.apply(p, pending)
+            worker.run_worker(once=True)
+            self.assertFalse(self.status(p)["replaced"])
+            self.assertEqual(self.run_job(p, "tests")["sha"], first)
+
     def test_replacement_details_stay_local(self):
         p, first, _ = self.blocked()
         self.stage(p, first)
