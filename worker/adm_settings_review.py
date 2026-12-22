@@ -17,6 +17,7 @@ KEY = "admin_settings_reviews"
 KINDS = ("permissions", "project_access", "ai_workspace", "worker", "host_preferences")
 TTL = 24 * 60 * 60
 MAX_REQUESTS = 100
+DELEGATED_OPERATION = "apply_reviewed_routine_settings"
 
 
 def digest(value):
@@ -263,8 +264,18 @@ def decide_chat(project, actor, ident, review_digest, approved):
     return decide(ident, review_digest, approved, _chat=(project, actor))
 
 
-def decide(ident, review_digest, approved, *, _chat=None):
-    """Local owner review, or restricted native MCP elicitation."""
+def decide_delegated(project, actor, ident, review_digest, decision):
+    """Explicitly delegated execution; this is not a verified human approval.
+    The local owner must grant the distinct operation for each affected project.
+    No fallback to local-owner authority or arbitrary setting writes.
+    """
+    if decision not in ("apply", "reject"):
+        raise ValueError("Choose apply or reject.")
+    return decide(ident, review_digest, decision == "apply", _chat=(project, actor), _delegated=True)
+
+
+def decide(ident, review_digest, approved, *, _chat=None, _delegated=False):
+    """Local owner review, restricted native elicitation, or explicit delegation."""
     if type(approved) is not bool:
         raise ValueError("Approve or reject the reviewed request locally.")
     with database() as db:
@@ -273,15 +284,27 @@ def decide(ident, review_digest, approved, *, _chat=None):
             raise ValueError("Wait until the ADM update finishes.")
         rows = setting(db, KEY, {})
         row = rows.get(ident)
-        if not row or row["review_digest"] != review_digest or row["state"] != "pending":
+        if not row or row["review_digest"] != review_digest:
             raise ValueError("Reload the exact pending request.")
-        if row["expires"] <= time.time():
-            raise ValueError("This request expired. Ask for a fresh review.")
         if _chat is not None:
             project, actor = _chat
             if row["project"] != project or row["actor"] != actor or not chat_eligible(row):
                 raise ValueError("This request requires local owner review.")
-            targets(db, project, row["scope"], actor)
+            ids, _ = targets(db, project, row["scope"], actor)
+            if _delegated:
+                for target in set(ids) | {project}:
+                    if not {"maintain_adm", DELEGATED_OPERATION} <= permissions.mcp_grants(db, target, actor):
+                        raise ValueError("Locally grant Apply reviewed routine settings for every affected project.")
+                # An exact retry can retrieve an existing result, but never reapply
+                # or report a reversal of a previous decision as successful.
+                if row["state"] in ("applied", "rejected"):
+                    if (row["state"] == "applied") != approved:
+                        raise ValueError("This request already has a different recorded decision.")
+                    return public(row)
+        if row["state"] != "pending":
+            raise ValueError("Reload the exact pending request.")
+        if row["expires"] <= time.time():
+            raise ValueError("This request expired. Ask for a fresh review.")
         if approved:
             ids, profile = targets(db, row["project"], row["scope"], row["actor"])
             before = snapshot(db, ids, profile, row["kind"])
@@ -291,6 +314,6 @@ def decide(ident, review_digest, approved, *, _chat=None):
             if snapshot(db, ids, profile, row["kind"]) != row["after"]:
                 raise ValueError("The reviewed result changed. Nothing was applied.")
         row.update(state="applied" if approved else "rejected", decided=time.time(),
-                   decision_channel="mcp_elicitation" if _chat is not None else "local_owner")
+                   decision_channel="delegated_mcp" if _delegated else "mcp_elicitation" if _chat is not None else "local_owner")
         put_setting(db, KEY, rows)
         return public(row)

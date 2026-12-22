@@ -9,6 +9,18 @@
 - Detect the previously configured Work LaunchAgent as well as Homebrew. Local **Reconnect tunnel** restarts only existing services and can interrupt active calls. Self-update retries a failed restart of a previously loaded Work agent, and records the local-install verdict separately from remote verification. Existing launchd KeepAlive handles ongoing network recovery. No DNS, credentials, browser sessions or tunnel configurations are changed.
 - If the Mac or upstream tunnel is offline, remote log reads cannot work until connectivity returns. The local files and durable receipts remain available; do not blindly retry mutations after a response is lost.
 
+## Chat client without native confirmation
+
+ADM 0.5.20 supports an explicitly delegated fallback. This is separate from native MCP elicitation, not a way to impersonate the local owner.
+
+1. The owner enables **Apply reviewed routine settings** once in Settings → MCP access → Separate authorization for the relevant saved MCP permission profile/projects (All projects is available). The new operation is off by default, excluded from Full Development and Routine. The same profile may be used by multiple MCP clients; use a separate profile if their authority must differ. Do not grant it remotely. Security, membership, release and credentials still use existing local approval.
+2. In ChatGPT Plugins, open AppDateManager's connection and Refresh its metadata, then start a new conversation if the old catalog is cached. Reconnect other MCP clients to discover new tools. `get_adm_capabilities` reports `settings_delegated_projects` and native form support.
+3. Read `get_adm_settings`, prepare the exact change with `request_adm_settings_change`, and present the actual before/after, affected projects and consequences to the user in chat. Wait for their explicit apply/reject decision. If no decision, keep pending; do not retry automatically or infer approval from an advisory AI response.
+4. For a compatible client prefer native `confirm_adm_settings_change`. Otherwise, after an explicit chat decision, call `apply_reviewed_routine_settings(project, request_id, review_digest, decision)` with apply or reject. The server independently verifies the exact scope, request digest, current state, expiry, actor, maintain permission and separate delegation on **every** affected project. It checks the actual reviewed result again inside the same write transaction. No privilege increases: only the same restricted routine settings already eligible for native review. A repeated identical decision returns the original receipt; a contradictory decision fails. The reply is labeled `delegated_mcp` because ADM cannot independently validate a chat user's identity or force a remote client to show a confirmation.
+5. Read the durable receipt using `get_adm_settings_requests`; the same receipt appears in the existing local inbox. Never equate an AI recommendation, text claim, missing response or pending request with owner consent. If setup is unavailable, keep the request pending.
+
+No new operation is assigned to existing projects on upgrade. The owner's existing grants, profile defaults and project overrides are unchanged.
+
 ## Settings workflow
 
 ADM prepares exact reviews so the owner need not edit settings manually. An already scoped connection with `maintain_adm` and Owner Host Access can:

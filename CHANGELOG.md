@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.20
+
+- Restricted fallback for chat clients without form elicitation: separate locally granted Apply reviewed routine settings operation, exact digest-bound execution and receipts labeled delegated MCP. Excluded from automatic Full Development/Routine grants, revocable and required on every affected project. No new grants/security changes, credentials, release approvals or independent human identity claims.
+
 ## 0.5.19
 
 - Native MCP form elicitation for bounded, already-authorized routine settings reviews. Exact diff, explicit decision, atomic shared/project application and durable receipt. Unsupported clients defer. Privilege increases, security/identity configuration and release approvals remain independently local; form replies are not cryptographic human identity proof.

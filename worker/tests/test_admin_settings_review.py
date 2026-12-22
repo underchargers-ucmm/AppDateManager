@@ -138,6 +138,44 @@ class AdminReviewTests(unittest.TestCase):
         with store.database() as db:
             self.assertFalse(store.setting(db,"paused",False))
 
+    def test_delegated_review_requires_separate_grant_on_every_target(self):
+        op = review.DELEGATED_OPERATION
+        row = self.propose("worker", {"paused":True})
+        self.assertNotIn(op, permissions.FULL)
+        self.assertNotIn(op, permissions.ROUTINE)
+        with self.assertRaisesRegex(ValueError, "Locally grant"):
+            review.decide_delegated(self.a,self.actor,row["id"],row["review_digest"],"apply")
+        permissions.save_scoped("homebrew-arm",1,self.a,{self.a:["maintain_adm","run_tests",op]}, {},[self.a,self.b],True)
+        with self.assertRaisesRegex(ValueError, "every affected project"):
+            review.decide_delegated(self.a,self.actor,row["id"],row["review_digest"],"apply")
+        single = self.propose("ai_workspace",{"daily_limit":19},self.a)
+        done = review.decide_delegated(self.a,self.actor,single["id"],single["review_digest"],"apply")
+        self.assertEqual(done["decision_channel"],"delegated_mcp")
+        self.assertEqual(ai._config(self.a)["daily_limit"],19)
+        self.assertEqual(review.decide_delegated(self.a,self.actor,single["id"],single["review_digest"],"apply"),done)
+        with self.assertRaisesRegex(ValueError,"different"):
+            review.decide_delegated(self.a,self.actor,single["id"],single["review_digest"],"reject")
+        permissions.save_scoped("homebrew-arm",2,"*",{}, {op:True},[self.a,self.b],True)
+        self.assertEqual(review.decide_delegated(self.a,self.actor,row["id"],row["review_digest"],"apply")["state"],"applied")
+        with store.database() as db:
+            self.assertTrue(store.setting(db,"paused"))
+        grant = self.propose("permissions",{"read_ai_supervisor":True},self.a)
+        profile = self.propose("project_access",{"profile":"full_development"},self.a)
+        for protected in (grant,profile):
+            with self.assertRaisesRegex(ValueError,"local owner"):
+                review.decide_delegated(self.a,self.actor,protected["id"],protected["review_digest"],"apply")
+            self.assertEqual(review.listing(ident=protected["id"])[0]["state"],"pending")
+        # Revocation and stale state are checked on commit, not just on preview.
+        reject = self.propose("worker", {"paused":False})
+        self.assertEqual(review.decide_delegated(self.a,self.actor,reject["id"],reject["review_digest"],"reject")["state"],"rejected")
+        row = self.propose("worker",{"paused":False})
+        permissions.save_scoped("homebrew-arm",3,self.b,{self.b:["maintain_adm","run_tests"]}, {},[self.a,self.b],True)
+        with self.assertRaisesRegex(ValueError,"every affected project"):
+            review.decide_delegated(self.a,self.actor,row["id"],row["review_digest"],"apply")
+        with store.database() as db:
+            self.assertTrue(store.setting(db,"paused"))
+
+
 
 try:
     from mcp import ClientSession, StdioServerParameters
@@ -257,3 +295,52 @@ class ReviewTransportTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await call("get_adm_settings_requests",request_id=row["id"]))["result"][0]["state"],"pending")
                 with store.database() as db:
                     self.assertFalse(store.setting(db,"paused",False))
+
+    async def test_delegated_execution_over_mcp_without_elicitation(self):
+        import json
+        import os
+        import sys
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "ROOT", pathlib.Path(folder)):
+            with store.database() as db:
+                project = store.save_project(db, {"name":"Synthetic ADM", "repo":folder})["id"]
+                store.put_setting(db, permissions.key("work"), {"revision":1,"projects":{project:["maintain_adm"]}})
+                store.put_setting(db, "owner_host_access", {"enabled":True,"revision":1})
+            config = StdioServerParameters(command=sys.executable,
+                args=[str(pathlib.Path(__file__).resolve().parents[1]/"mcp_server.py"),"--permission-profile","work"],
+                env={"ADM_DATA_DIR":folder,"HOME":folder,"PYTHONPATH":os.environ.get("PYTHONPATH","")})
+            async with stdio_client(config) as (receive,send), ClientSession(receive,send) as session:
+                await session.initialize()
+                async def call(name, **args):
+                    reply = await session.call_tool(name,{"project":project,**args})
+                    self.assertFalse(reply.isError, str(reply.content))
+                    return reply.structuredContent or json.loads(reply.content[0].text)
+                async def request(kind, patch):
+                    old = await call("get_adm_settings",kind=kind)
+                    return await call("request_adm_settings_change",kind=kind,patch=patch,revision=old["revision"])
+                def args(row, decision="apply"):
+                    return {"project":project,"request_id":row["id"],"review_digest":row["review_digest"],"decision":decision}
+                tool = next(t for t in (await session.list_tools()).tools if t.name==review.DELEGATED_OPERATION)
+                self.assertFalse(tool.annotations.readOnlyHint)
+                row = await request("worker",{"paused":True})
+                denied = await session.call_tool(review.DELEGATED_OPERATION,args(row))
+                self.assertTrue(denied.isError)
+                with store.database() as db:
+                    self.assertFalse(store.setting(db,"paused",False))
+                    # Simulate a separate local owner grant, never a remote self-grant.
+                    store.put_setting(db,permissions.key("work"),{"revision":2,"projects":{project:["maintain_adm",review.DELEGATED_OPERATION]}})
+                answer = await session.call_tool(review.DELEGATED_OPERATION,args(row))
+                self.assertFalse(answer.isError, str(answer.content))
+                receipt = answer.structuredContent or json.loads(answer.content[0].text)
+                self.assertEqual(receipt["decision_channel"],"delegated_mcp")
+                self.assertEqual(receipt["state"],"applied")
+                self.assertEqual((await call("get_adm_settings_requests",request_id=row["id"]))["result"][0]["state"],"applied")
+                self.assertFalse((await session.call_tool(review.DELEGATED_OPERATION,args(row))).isError)
+                self.assertTrue((await session.call_tool(review.DELEGATED_OPERATION,args(row,"reject"))).isError)
+                protected = await request("permissions",{"run_tests":True})
+                self.assertTrue((await session.call_tool(review.DELEGATED_OPERATION,args(protected))).isError)
+                row = await request("worker",{"paused":False})
+                with store.database() as db:
+                    store.put_setting(db,"prevent_sleep",True)
+                self.assertTrue((await session.call_tool(review.DELEGATED_OPERATION,args(row))).isError)
+                with store.database() as db:
+                    self.assertTrue(store.setting(db,"paused"))

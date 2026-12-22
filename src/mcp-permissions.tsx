@@ -17,6 +17,7 @@ type Access = {
 };
 type Mode = 'load' | 'save' | 'attach' | 'inherit';
 const MEMBER = '@member';
+const CHAT_EXECUTION = 'apply_reviewed_routine_settings';
 const operationCatalog = (access: Access) => [...new Set([...(access.available_operations ?? []), ...access.routine, ...access.approval])].sort();
 
 export function McpPermissions({projects}: {projects: Project[]}) {
@@ -45,10 +46,16 @@ export function McpPermissions({projects}: {projects: Project[]}) {
 
   const update = async (mode: Mode) => {
     if (busy || (!access && mode !== 'load')) return;
-    if ((mode === 'save' || mode === 'inherit') && !await confirmAction(mode === 'inherit'
+    const enablesChat = mode === 'save' && (scope
+      ? policy[scope]?.includes(CHAT_EXECUTION) && !saved[scope]?.includes(CHAT_EXECUTION)
+      : commonGrant(CHAT_EXECUTION) === true && access?.shared?.defaults[CHAT_EXECUTION] !== true);
+    const reviewMessage = mode === 'inherit'
       ? 'Remove this project’s permission overrides and use the saved shared settings?'
       : scope ? 'Save only this project’s reviewed permissions as its override? Existing approvals still apply.'
-      : 'Save the shared permission defaults for all configured projects? Explicit project overrides remain in effect. Existing action-level approvals and project access profiles still apply.')) return;
+      : 'Save the shared permission defaults for all configured projects? Explicit project overrides remain in effect. Existing action-level approvals and project access profiles still apply.';
+    if ((mode === 'save' || mode === 'inherit') && !await confirmAction(reviewMessage + (enablesChat
+      ? ' Chat execution delegates exact routine settings to this MCP profile without another local click. The client is responsible for asking the chat user; ADM cannot independently verify chat identity. New grants and security changes remain local.'
+      : ''))) return;
     setBusy(true); setError(''); setNotice('');
     try {
       if (mode === 'attach') {
@@ -144,6 +151,10 @@ export function McpPermissions({projects}: {projects: Project[]}) {
         {!!access.new_routine?.length && <p>Routine · {access.new_routine.map(label).join(', ')}</p>}
         {!!access.new_approval?.length && <p>Separate authorization · {access.new_approval.map(label).join(', ')}</p>}
       </div></div>}
+      {operations.includes(CHAT_EXECUTION) && <div className="setting-row"><div>
+        <strong>Chat execution</strong>
+        <p>Enable Apply reviewed routine settings once for the selected MCP profile and project scope. Chat clients can then execute exact reviewed routine changes without opening this inbox. ADM records delegated execution, not verified human identity. New access grants, credential and security changes, and releases remain local.</p>
+      </div></div>}
       <label className="ai-field">Project scope<select aria-label="MCP project scope" value={scope} disabled={busy || hasUnsaved} onChange={e => setScope(e.target.value)}>
         <option value="">All projects</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select></label>
@@ -219,5 +230,5 @@ export function McpPermissions({projects}: {projects: Project[]}) {
   </section>;
 }
 
-const label = (operation: string) => operation.replaceAll('_', ' ');
+const label = (operation: string) => operation === CHAT_EXECUTION ? 'Apply reviewed routine settings' : operation.replaceAll('_', ' ');
 const tunnelProfiles = {'homebrew-arm': 'Homebrew · Apple silicon', 'homebrew-intel': 'Homebrew · Intel'};

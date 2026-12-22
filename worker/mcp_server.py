@@ -16,6 +16,7 @@ if __name__ == "__main__":
 
 from mcp.server.fastmcp import FastMCP, Image, Context
 from pydantic import BaseModel, Field
+from mcp.types import ToolAnnotations
 
 from adm_store import ACTIVE, database, integer, project_row, setting
 from adm_worker import bundle_version, call as worker_call, project_environment, worker_active
@@ -302,9 +303,11 @@ def get_adm_capabilities(ctx: Context) -> dict:
                              "terminal_recipes", "interactive_pty", "key_manager", "artifact_recovery", "physical_devices", "ota_classification", "local_release_approval", "job_wait", "pinned_check_batches", "regression_guard", "cloud_metadata_client", "browser_lab", "remote_live_frames", "continuous_device_video", "retained_oauth_sessions",
                              "owner_host_access", "host_files", "host_terminal", "host_jobs", "self_maintenance",
                              "service_control", "project_registration", "native_terminal", "crash_safe_self_update",
-                             "mcp_health_probe", "diagnostic_log_catalog", "local_settings_review", "restricted_chat_settings_review", "ai_decision_bridge", "ai_browser_profiles", "ai_chat_decisions"],
+                             "mcp_health_probe", "diagnostic_log_catalog", "local_settings_review", "restricted_chat_settings_review", "delegated_routine_settings_review", "ai_decision_bridge", "ai_browser_profiles", "ai_chat_decisions"],
             "owner_host_access": host.status(),
-            "settings_chat_form_supported": chat_form_supported(ctx)}
+            "settings_chat_form_supported": chat_form_supported(ctx),
+            "settings_delegated_projects": sorted(p for p, ops in current_access.items()
+                if "apply_reviewed_routine_settings" in ops and "maintain_adm" in ops)}
 
 
 @mcp.tool()
@@ -1500,6 +1503,21 @@ async def confirm_adm_settings_change(project: str, request_id: str, review_dige
     # Recheck grants and installed version after waiting for the client.
     host_grant("maintain_adm", project)
     return review.decide_chat(project, actor, request_id, review_digest, approved)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False))
+def apply_reviewed_routine_settings(project: str, request_id: str, review_digest: str,
+                                    decision: Literal["apply", "reject"]) -> dict:
+    """Apply or reject an already-prepared exact routine settings request after the chat user's decision.
+    Requires a distinct, locally granted delegation on EVERY affected project. This receipt records
+    delegated MCP execution, not independently authenticated human approval. Never use for new grants,
+    project membership/profile, security policies, credentials, browser consent or release approvals.
+    Before calling, show the actual preview and ask the user; if there is no answer, leave pending.
+    """
+    host_grant("maintain_adm", project)
+    host_grant("apply_reviewed_routine_settings", project)
+    import adm_settings_review as review
+    return review.decide_delegated(project, caller(), request_id, review_digest, decision)
 
 
 @mcp.tool()
