@@ -37,7 +37,7 @@ import adm_toolchain as toolchain
 import adm_workflow as workflow
 from adm_preflight import Blocked as ConfigurationBlocked
 from adm_process import Cancelled, Failed, Runner
-from adm_store import (ACTIVE, APP_ID, ROOT, SHA, SCHEMA_VERSION, MigrationError, backup_database, check_integrity,
+from adm_store import (ACTIVE, APP_ID, ROOT, SHA, SCHEMA_VERSION, SEALED, MigrationError, seal, backup_database, check_integrity,
                        contained, database, digest_file, encode,
                        integer, project_row, put_setting, queue, save_project, setting)
 
@@ -887,6 +887,10 @@ def claim(once=False):
                                        "script": str(HERE / "adm_worker.py"), "schema": SCHEMA_VERSION})
         if setting(db, "self_update_pending", None):
             return None
+        if db.execute("PRAGMA user_version").fetchone()[0] != SEALED:
+            import adm_recover
+            if not adm_recover.needed(adm_recover.journal()):  # The install is finished, by commit or recovery.
+                seal(db)
         if setting(db, "restart_requested", False):
             put_setting(db, "restart_requested", False)
             return "restart"
@@ -1899,7 +1903,7 @@ def call(action, data):
         if action == "admin_settings_reviews":
             return review.listing()
         return review.decide(data["id"], data["review_digest"], data.get("approved"))
-    if action in ("policy_status", "policy_save", "policy_remove", "policy_decide"):
+    if action in ("policy_status", "policy_save", "policy_remove", "policy_decide", "policy_restore"):
         if data.get("_actor"):
             raise ValueError("Permission rules and decisions are local to ADM.")
         import adm_policy as policy
@@ -1909,6 +1913,8 @@ def call(action, data):
             return policy.save_rule(data.get("rule"), data.get("confirmed"))
         if action == "policy_remove":
             return policy.remove_rule(data["id"], data.get("confirmed"))
+        if action == "policy_restore":
+            return policy.restore_access(data.get("confirmed"))
         return policy.public(policy.decide(data["id"], data["review_digest"], data.get("choice"), "local_owner"))
     if action in ("scoped_terminal_status", "scoped_terminal_save"):
         if data.get("_actor"):

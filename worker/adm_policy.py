@@ -13,7 +13,7 @@ import unicodedata
 import uuid
 
 import adm_permissions as permissions
-from adm_store import database, project_row, put_setting, setting
+from adm_store import database, project_row, put_setting, seal, setting
 
 RULES, REQUESTS = "permission_rules", "permission_requests"
 MODES = ("deny", "local", "ask", "allow")  # Most restrictive first: earlier wins a tie.
@@ -167,6 +167,7 @@ def put_rule(db, rule):
     rule = {"id": uuid.uuid4().hex, **rule, "created": time.time(),
             "access_revision": None if rule["project"] == "*" else permissions.development(db, rule["project"])["revision"]}
     put_setting(db, RULES, [*kept, rule])
+    seal(db)
     return rule
 
 
@@ -454,8 +455,92 @@ def requests(ident=None, actor=None, project=None):
     return sorted((row if actor is None else public(row) for row in found), key=lambda r: r["created"], reverse=True)
 
 
+# ---- downgrade ----
+
+DOWNGRADE = "downgraded_access"
+
+
+def unattended(db, project, actor):
+    """Operations that run today without the owner, everywhere in the project. An older version can keep only these."""
+    active, agent, result = active_rules(db, project), agent_of(actor), set()
+    for operation in permissions.mcp_grants(db, project, actor) - TIMED - {"scoped_terminal"}:
+        touching = [rule for rule in active[1] if rule["agent"] in ("*", agent) and rule["operation"] in ("*", operation)]
+        rule = match(active, agent, project, operation, "*")
+        narrow = any(rule["mode"] != "allow" for rule in touching)
+        lasting = rule is None or rule["mode"] == "allow" and rule["expires"] is None and rule["session"] == rule["resource"] == "*"
+        if lasting and not narrow:
+            result.add(operation)
+    return result
+
+
+def restrict_for_downgrade(db):
+    """Write today's effective limits into the only settings an older version reads. Runs inside the installer's write.
+
+    Older versions cannot ask or time-limit, so whatever needs the owner now becomes unavailable, and host access is off.
+    """
+    before = {"profiles": {}, "development": {}, "host": setting(db, "owner_host_access", {}),
+              "shared": setting(db, "development_shared", {}), "at": time.time()}
+    projects = [row["id"] for row in db.execute("SELECT id FROM projects")]
+    limited = {}
+    for row in db.execute("SELECT key,value FROM settings WHERE key LIKE 'mcp_permissions:%'").fetchall():
+        name, saved = row["key"].split(":", 1)[1], json.loads(row["value"])
+        before["profiles"][name] = saved
+        grants = {project: sorted(unattended(db, project, {"profile": name})) for project in saved.get("projects", {}) if project in projects}
+        limited[name] = {"revision": saved.get("revision", 0) + 1, "projects": grants, "known_operations": sorted(permissions.OPERATIONS)}
+    for name in permissions.PREFIXES:  # Grants written into a tunnel's command line cannot be narrowed from here.
+        try:
+            source, _ = permissions.read_config(permissions.tunnel_file(name))
+            _, scopes, flags, attached = permissions.edit_config(source, name)
+        except (ValueError, OSError):
+            continue
+        if not attached and any(set(flags) - unattended(db, project, {"legacy": scopes, "allowed": flags}) for project in scopes if project in projects):
+            raise ValueError(f"The {name} tunnel grants operations on its command line that this rollback cannot restrict. "
+                             "Attach the saved permission profile or remove those flags, then roll back.")
+    for name, value in limited.items():
+        put_setting(db, permissions.key(name), value)
+    for project in projects:
+        record = permissions.development(db, project)
+        before["development"][project] = record
+        # A development profile would add its own operations back, so the explicit list above decides alone.
+        put_setting(db, "development_access:" + project, {"profile": None, "revision": record["revision"] + 1})
+    put_setting(db, "development_shared", {**before["shared"], "profile": None, "overrides": [], "revision": before["shared"].get("revision", 0) + 1})
+    put_setting(db, "owner_host_access", {**before["host"], "enabled": False, "revision": before["host"].get("revision", 0) + 1})
+    rows = setting(db, REQUESTS, {})
+    for row in rows.values():
+        if row["state"] in ("pending", "approved"):
+            row["state"] = "void"
+    put_setting(db, REQUESTS, rows)
+    put_setting(db, DOWNGRADE, {**before, "limited": limited})
+    return {name: {project: len(ops) for project, ops in value["projects"].items()} for name, value in limited.items()}
+
+
+def restore_access(confirmed):
+    """Local owner only, back on a version with rules: put the access from before the rollback in place again."""
+    if confirmed is not True:
+        raise ValueError("Confirm restoring the earlier access locally.")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        saved = setting(db, DOWNGRADE, None)
+        if not saved:
+            raise ValueError("There is no access from before a rollback to restore.")
+        if (any(setting(db, permissions.key(name), {}) != value for name, value in saved["limited"].items())
+                or any(permissions.development(db, project)["revision"] != record["revision"] + 1
+                       for project, record in saved["development"].items())):
+            raise ValueError("Access changed since the rollback. Set it again under MCP access instead.")
+        for name, value in saved["profiles"].items():
+            put_setting(db, permissions.key(name), {**value, "revision": value.get("revision", 0) + 2})
+        # The original revisions return with the original access, so rules made under it apply again.
+        for project, record in saved["development"].items():
+            put_setting(db, "development_access:" + project, record)
+        put_setting(db, "development_shared", saved["shared"])
+        put_setting(db, "owner_host_access", {**saved["host"], "revision": saved["host"].get("revision", 0) + 2})
+        put_setting(db, DOWNGRADE, None)
+    return True
+
+
 def status():
     with database() as db:
+        rollback = bool(setting(db, DOWNGRADE, None))
         profiles = [row["key"].split(":", 1)[1] for row in db.execute("SELECT key FROM settings WHERE key LIKE 'mcp_permissions:%' ORDER BY key")]
-    return {"rules": rules(), "requests": [{**public(row), "choices": choices(row, "local_owner")} for row in requests()[:60]],
+    return {"rolled_back": rollback, "rules": rules(), "requests": [{**public(row), "choices": choices(row, "local_owner")} for row in requests()[:60]],
             "agents": profiles, "operations": sorted(permissions.OPERATIONS), "environments": list(ENVIRONMENTS)}

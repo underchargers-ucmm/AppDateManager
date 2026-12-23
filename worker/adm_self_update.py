@@ -300,6 +300,18 @@ class Run:
                 raise ValueError("Queued or active jobs did not finish within 15 minutes")
             time.sleep(5)
 
+    def restrict(self, new_app):
+        """Rolling back to a version without permission rules must not bring back what the owner restricted."""
+        if "SEALED" in (new_app / "Contents/Resources/worker/adm_store.py").read_text():
+            return
+        import adm_policy
+        self.record("restricting")  # From here a failure restores the database backup made a moment ago.
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            kept = adm_policy.restrict_for_downgrade(db)
+            db.execute(f"PRAGMA user_version={store.SCHEMA_VERSION}")
+        self.current["access_after_rollback"] = kept
+
     def quit_app(self):
         if sys.platform != "darwin":
             return
@@ -479,6 +491,9 @@ class Run:
             self.record("services_stopped", db_backup=pending.get("backup"), login_agent=pending.get("login_agent"),
                         tunnel=pending.get("tunnel"))
             self.quit_app()
+            if options["mode"] == "rollback":
+                self.restrict(new_app)
+                before = self.snapshot()
             self.swap(new_app)
             if options.get("simulate_failure") == "worker_start":
                 raise ValueError("Simulated worker start failure")

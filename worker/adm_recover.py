@@ -19,7 +19,7 @@ ROOT = pathlib.Path(os.environ.get("ADM_DATA_DIR", pathlib.Path.home() / "Librar
 WATCHDOG = "com.underchargers.appdatemanager.recovery"
 DONE = ("committed", "recovered")
 # Phases after which the installed bundle may already be the new one.
-SWAPPED = ("swapping", "swapped", "started")
+SWAPPED = ("restricting", "swapping", "swapped", "started")
 
 
 def folder():

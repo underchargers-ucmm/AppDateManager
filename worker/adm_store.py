@@ -15,6 +15,8 @@ import tempfile
 import uuid
 
 SCHEMA_VERSION = 3
+# Same tables as SCHEMA_VERSION. Versions without permission rules refuse to open it, so they cannot ignore a Deny.
+SEALED = 4
 APP_ID = "com.underchargers.appdatemanager"
 # Canonicalize the trusted state root once (Darwin /var -> /private/var).
 # Keep strict symlink checks for repository-controlled artifact paths.
@@ -101,8 +103,8 @@ class MigrationError(ValueError):
 
 def schema_version(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if not 0 <= version <= SCHEMA_VERSION:
-        raise MigrationError(f"Database schema {version} is unsupported by this ADM (maximum {SCHEMA_VERSION}). "
+    if not 0 <= version <= SEALED:
+        raise MigrationError(f"Database schema {version} is unsupported by this ADM (maximum {SEALED}). "
                              "Install a compatible ADM version before opening this database.")
     return version
 
@@ -112,6 +114,12 @@ def check_integrity(db):
         raise MigrationError("SQLite integrity check failed. Preserve the database and its WAL for recovery.")
     if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise MigrationError("SQLite foreign-key check failed. Preserve the database and its WAL for recovery.")
+
+
+def seal(db):
+    """Close the database to older versions. Never during an install: the old version's supervisor still reads it."""
+    if schema_version(db) == SCHEMA_VERSION and not setting(db, "self_update_pending", None):
+        db.execute(f"PRAGMA user_version={SEALED}")
 
 
 def backup_database(path):
@@ -239,7 +247,7 @@ def migrate(db, path):
         with db:
             db.execute("BEGIN IMMEDIATE")
             version = schema_version(db)
-            if version == SCHEMA_VERSION:
+            if version in (SCHEMA_VERSION, SEALED):
                 return
             with migration_worker_lock():
                 verify_migration_agents()
@@ -290,7 +298,7 @@ def database():
     with contextlib.closing(sqlite3.connect(path, timeout=15)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if schema_version(db) != SCHEMA_VERSION:
+        if schema_version(db) not in (SCHEMA_VERSION, SEALED):
             migrate(db, path)
         with db:
             yield db
