@@ -1,0 +1,418 @@
+"""Owner permission rules and exact-call approvals on top of the saved MCP grants.
+
+A saved grant stays the ceiling. Rules add when a granted call may run: allow, ask the owner, decide on the
+Mac, or deny. Only an owner decision creates an allow rule for something that was not granted. An agent can
+create a request and read its state. It cannot decide one.
+"""
+import hashlib
+import json
+import os
+import re
+import time
+import uuid
+
+import adm_permissions as permissions
+from adm_store import database, project_row, put_setting, setting
+
+RULES, REQUESTS = "permission_rules", "permission_requests"
+MODES = ("deny", "local", "ask", "allow")  # Most restrictive first: earlier wins a tie.
+SCOPE = ("session", "resource", "project", "agent", "operation", "environment")  # Most specific first.
+ENVIRONMENTS = ("development", "qa", "staging", "production")
+# New access to these, and standing access to them, is decided at the Mac. A single exact call may be remote.
+PROTECTED = frozenset({
+    "maintain_adm", "host_files", "host_terminal", "interactive_terminal", "register_project", "manage_host_files",
+    "delete_project_files", "remove_test_media", "read_project_keys", "validate_project_keys", "update_project_environment",
+    "apply_reviewed_routine_settings", "send_ai_chat_prompt",
+})
+PATHS = ("path", "destination", "cwd")
+RESOURCES = (*PATHS, "command", "device", "serial", "role", "recipe", "resource")
+SECRET_NAME = re.compile(r"(?i)(token|secret|password|passphrase|api_?key|private_?key|credential|authorization)")
+TTL, USE_WITHIN, SESSION_TTL = 24 * 3600, 3600, 12 * 3600
+MAX_PENDING, MAX_KEPT, MAX_RULES, REMOTE_TEXT = 10, 200, 200, 1500
+SESSION = None  # Set once by the MCP server process; jobs carry it in their stored actor.
+
+CONSEQUENCE = {
+    "host_terminal": "Runs as your macOS user, with access to everything that user can reach.",
+    "interactive_terminal": "Runs in the project terminal with the project's assigned credentials.",
+    "maintain_adm": "Reads ADM's own state, or restarts, updates or reconfigures it.",
+    "host_files": "Reads or changes files your macOS user can reach.",
+    "manage_host_files": "Moves, writes or removes files in an approved Mac folder.",
+    "delete_project_files": "Moves the listed project files to quarantine.",
+    "start_build": "Uses CPU, memory and disk for a local build. It publishes nothing.",
+    "write_project_file": "Changes a file in the development workspace.",
+    "remove_test_media": "Removes test media from an assigned device.",
+}
+RECOVERY = {
+    "delete_project_files": "Restore the files from ADM's cleanup history.",
+    "manage_host_files": "Restore removed files from ADM's host cleanup history.",
+    "write_project_file": "Restore the previous version from the workspace's Git base.",
+    "start_build": "Cancel the job. Nothing outside ADM changes.", "run_tests": "Cancel the job. Nothing outside ADM changes.",
+}
+
+
+class ApprovalRequired(ValueError):
+    def __init__(self, request, message):
+        super().__init__(message)
+        self.request = request
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def agent_of(actor):
+    return actor.get("profile") or "legacy"
+
+
+def environment(db, project):
+    return setting(db, "environment_profile:" + project, "development")
+
+
+def named(operation):
+    return operation.replace("_", " ")
+
+
+# ---- rules ----
+
+def normal(value):
+    path = os.path.expanduser(value)
+    return os.path.realpath(path) if os.path.isabs(path) else os.path.normpath(path)
+
+
+def touched(arguments):
+    found = []
+    for name in RESOURCES:
+        value = arguments.get(name)
+        found += [(name, item) for item in (value if isinstance(value, list) else [value]) if isinstance(item, str) and item]
+    return found
+
+
+def resource_matches(pattern, resources, every):
+    """Exact value, or a folder written as /folder/**. Commands only ever match exactly."""
+    def one(name, value):
+        if name not in PATHS:
+            return value == pattern
+        if not pattern.endswith("/**"):
+            return normal(value) == normal(pattern)
+        base, path = normal(pattern[:-3]), normal(value)
+        return path == base or path.startswith(base.rstrip("/") + "/")
+    hits = [one(*item) for item in resources]
+    return bool(hits) and (all(hits) if every else any(hits))
+
+
+def live(db, rule):
+    if rule["expires"] is not None and rule["expires"] <= time.time():
+        return False
+    # Changing a project's access profile withdraws what was allowed under the old one.
+    return rule["mode"] != "allow" or rule["access_revision"] == permissions.development(db, rule["project"])["revision"]
+
+
+def match(db, agent, project, operation, session, resources=None):
+    """The deciding rule. resources=None asks about the operation as a whole, without one call's details."""
+    current, best = environment(db, project), None
+    for rule in setting(db, RULES, []):
+        wanted = {"project": project, "agent": agent, "operation": operation, "environment": current, "session": session}
+        if any(rule[name] not in ("*", value) for name, value in wanted.items()) or not live(db, rule):
+            continue
+        if rule["resource"] != "*":
+            if resources is None:
+                if rule["mode"] != "allow":
+                    continue
+            elif not resource_matches(rule["resource"], resources, rule["mode"] == "allow"):
+                continue
+        rank = (rule["mode"] == "deny", *(rule[name] != "*" for name in SCOPE), -MODES.index(rule["mode"]))
+        if best is None or rank > best[0]:
+            best = (rank, rule)
+    return best and best[1]
+
+
+def adjust(db, project, actor, granted):
+    """Saved grants, plus what the owner allowed by a decision, minus what the owner denied."""
+    if not setting(db, RULES, []):
+        return set(granted)
+    agent, session = agent_of(actor), actor.get("session") or SESSION
+    result = set(granted)
+    for operation in permissions.OPERATIONS - permissions.CONSEQUENTIAL | result:
+        rule = match(db, agent, project, operation, session)
+        if rule and rule["mode"] == "deny":
+            result.discard(operation)
+        elif rule and rule["mode"] == "allow":
+            result.add(operation)
+    return result
+
+
+def rules():
+    with database() as db:
+        return [{**rule, "active": live(db, rule)} for rule in setting(db, RULES, [])]
+
+
+def put_rule(db, rule):
+    kept = [old for old in setting(db, RULES, []) if any(old[name] != rule[name] for name in SCOPE)
+            and (old["expires"] is None or old["expires"] > time.time())]
+    if len(kept) >= MAX_RULES:
+        raise ValueError("Remove unused permission rules first.")
+    rule = {"id": uuid.uuid4().hex, **rule, "created": time.time(),
+            "access_revision": None if rule["project"] == "*" else permissions.development(db, rule["project"])["revision"]}
+    put_setting(db, RULES, [*kept, rule])
+    return rule
+
+
+def save_rule(fields, confirmed):
+    """Local owner only."""
+    allowed = {"mode", *SCOPE, "expires"}
+    if confirmed is not True or not isinstance(fields, dict) or not set(fields) <= allowed:
+        raise ValueError("Review and confirm the permission rule locally.")
+    rule = {**dict.fromkeys(SCOPE, "*"), "expires": None, **fields}
+    if rule.get("mode") not in MODES or any(not isinstance(rule[name], str) or not 1 <= len(rule[name]) <= 1000 for name in SCOPE):
+        raise ValueError("Choose a permission mode and scope.")
+    if rule["operation"] != "*" and rule["operation"] not in permissions.OPERATIONS:
+        raise ValueError("Choose a supported operation.")
+    if rule["environment"] not in ("*", *ENVIRONMENTS):
+        raise ValueError("Choose a supported environment.")
+    if rule["resource"] != "*" and "*" in rule["resource"].removesuffix("/**"):
+        raise ValueError("Use an exact value, or a folder ending in /**.")
+    if rule["expires"] is not None and (type(rule["expires"]) not in (int, float) or rule["expires"] <= time.time()):
+        raise ValueError("Choose an expiry in the future.")
+    if rule["mode"] == "allow" and "*" in (rule["project"], rule["operation"]):
+        raise ValueError("An allow rule needs one project and one operation.")
+    if rule["mode"] != "deny" and rule["operation"] in permissions.CONSEQUENTIAL:
+        raise ValueError("Releases always use their own exact approval.")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if rule["project"] != "*":
+            project_row(db, rule["project"])
+        return put_rule(db, {**rule, "source": "local_owner"})
+
+
+def remove_rule(ident, confirmed):
+    if confirmed is not True:
+        raise ValueError("Confirm the removal locally.")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        saved = setting(db, RULES, [])
+        kept = [rule for rule in saved if rule["id"] != ident]
+        if len(kept) == len(saved):
+            raise ValueError("This permission rule no longer exists. Reload the list.")
+        put_setting(db, RULES, kept)
+    return True
+
+
+def withdraw(db, agent, before, after):
+    """Unchecking a grant also removes the allow rules that would keep it alive."""
+    saved = setting(db, RULES, [])
+    kept = [rule for rule in saved if not (rule["mode"] == "allow" and rule["agent"] in ("*", agent)
+            and (rule["project"] not in after or rule["operation"] in
+                 set(before.get(rule["project"], ())) - set(after[rule["project"]])))]
+    if len(kept) != len(saved):
+        put_setting(db, RULES, kept)
+
+
+# ---- requests ----
+
+def shown(value, name=""):
+    """What the owner reads. Known secret shapes are hidden; the digest still binds the real values."""
+    import adm_host
+    if isinstance(value, dict):
+        return {str(k): shown(v, str(k)) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [shown(item, name) for item in value]
+    if not isinstance(value, str):
+        return value
+    if SECRET_NAME.search(name):
+        return "[REDACTED]"
+    text = adm_host.redact(value)
+    return text if len(text) <= 20000 else f"{text[:20000]}… ({len(text)} characters, SHA-256 {hashlib.sha256(value.encode()).hexdigest()})"
+
+
+def expire(rows):
+    now = time.time()
+    for row in rows.values():
+        if (row["state"] == "pending" and row["expires"] <= now) or (row["state"] == "approved" and row["use_by"] <= now):
+            row["state"] = "expired"
+
+
+def add(db, rows, row):
+    same = [old for old in rows.values() if old["agent"] == row["agent"] and old["state"] == "pending"]
+    if len(same) >= MAX_PENDING:
+        raise ValueError(f"{len(same)} requests from this agent are already waiting for the owner. Continue other work.")
+    for old in sorted((r for r in rows.values() if r["state"] not in ("pending", "approved")),
+                      key=lambda r: r["created"])[:max(0, len(rows) - MAX_KEPT + 1)]:
+        del rows[old["id"]]
+    now = time.time()
+    risk = ("high" if row["operation"] in PROTECTED else "low" if row["operation"] in permissions.ROUTINE | permissions.READ else "medium")
+    row = {"id": uuid.uuid4().hex, **row, "created": now, "expires": now + TTL, "risk": risk,
+           "consequence": CONSEQUENCE.get(row["operation"], f"Uses {named(row['operation'])} in this project only."),
+           "recovery": RECOVERY.get(row["operation"], "No automatic rollback. Check the result before allowing more."),
+           "access_revision": permissions.development(db, row["project"])["revision"]}
+    row["review_digest"] = digest(row)
+    rows[row["id"]] = {**row, "state": "pending", "receipt": None}
+    put_setting(db, REQUESTS, rows)
+    return rows[row["id"]]
+
+
+def gate(actor, project, operation, tool, arguments, session, client):
+    """Return None to run, or a ticket to close with finish(). Otherwise raise with the next step."""
+    agent, resources = agent_of(actor), touched(arguments)
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        granted = operation in permissions.mcp_grants(db, project, actor, adjusted=False)
+        rule = match(db, agent, project, operation, session, resources)
+        mode = rule["mode"] if rule else "allow" if granted else None
+        if mode == "deny":
+            raise ValueError(f"The owner denied {named(operation)} here. Continue other work.")
+        if mode == "allow":
+            return None
+        if not granted:  # Asking about each call narrows a grant. It never replaces one.
+            raise ValueError(f"Grant this operation ({operation}) to the exact project in local ADM permissions, or call request_permission "
+                             "so the owner can decide.")
+        key = digest({"agent": agent, "project": project, "operation": operation, "tool": tool, "arguments": arguments})
+        rows = setting(db, REQUESTS, {})
+        expire(rows)
+        revision = permissions.development(db, project)["revision"]
+        for row in rows.values():
+            if row["key"] != key:
+                continue
+            if row["state"] in ("pending", "approved") and row["access_revision"] != revision:
+                row["state"] = "void"
+            elif row["state"] == "approved" and (mode != "local" or row["channel"] == "local_owner"):
+                row.update(state="executing", receipt={"started": time.time(), "result": "unknown"})
+                put_setting(db, REQUESTS, rows)
+                return row["id"]
+            elif row["state"] == "rejected" and row["decided"] + TTL > time.time():
+                raise ValueError("The owner rejected this exact call. Do not repeat it. Continue other work.")
+            elif row["state"] == "pending":
+                pending = row["id"]
+                break
+        else:
+            text = shown(arguments)
+            pending = add(db, rows, {
+                "kind": "call", "key": key, "mode": mode, "agent": agent, "client": client or "Unnamed client", "session": session,
+                "project": project, "project_name": project_row(db, project)["name"], "operation": operation, "tool": tool,
+                "arguments": text, "resource": [value for _, value in shown_resources(resources)] or [project],
+                "remote_text": len(json.dumps(text, ensure_ascii=False)) <= REMOTE_TEXT,
+                "reason": "", "current": f"{named(operation).capitalize()} is allowed, with your review of each call.",
+                "proposed": f"Run {tool} once with exactly these values.", "recommendation": "once"})["id"]
+    raise ApprovalRequired(pending, f"Waiting for the owner. Request {pending}. Continue other work, read it with "
+                           "get_permission_requests, then repeat this call with identical arguments once it is approved.")
+
+
+def shown_resources(resources):
+    return [(name, shown(value, name)) for name, value in resources]
+
+
+def request_grant(actor, project, operation, reason, session, client):
+    """An agent asks for an operation it lacks. Nothing changes until the owner decides."""
+    if operation not in permissions.OPERATIONS or operation in permissions.CONSEQUENTIAL:
+        raise ValueError("Choose a supported operation. Use request_project_release for releases.")
+    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+        raise ValueError("Give the owner a reason of up to 500 characters.")
+    agent = agent_of(actor)
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if operation in permissions.mcp_grants(db, project, {**actor, "session": session}):
+            raise ValueError("This operation is already granted to the project.")
+        rule = match(db, agent, project, operation, session)
+        if rule and rule["mode"] == "deny":
+            raise ValueError(f"The owner denied {named(operation)} here. Continue other work.")
+        rows = setting(db, REQUESTS, {})
+        expire(rows)
+        key = digest({"agent": agent, "project": project, "operation": operation, "grant": True})
+        for row in rows.values():
+            if row["key"] == key and (row["state"] == "pending" or row["state"] == "rejected" and row["decided"] + TTL > time.time()):
+                return public(row)
+        name = project_row(db, project)["name"]
+        return public(add(db, rows, {
+            "kind": "grant", "key": key, "mode": "ask", "agent": agent, "client": client or "Unnamed client", "session": session,
+            "project": project, "project_name": name, "operation": operation, "tool": "request_permission", "arguments": {},
+            "resource": [project], "remote_text": True, "reason": shown(reason.strip()),
+            "current": f"{name} does not allow {named(operation)} for this agent.",
+            "proposed": f"Allow {named(operation)} in {name} for this agent.",
+            "recommendation": "session"}))
+
+
+def choices(row, channel):
+    if row["state"] != "pending":
+        return []
+    options = ["session", "project", "reject"] if row["kind"] == "grant" else ["once", "session", "project", "reject"]
+    if channel == "local_owner":
+        return options
+    if channel != "telegram" or row["mode"] == "local" or not row["remote_text"]:
+        return []
+    if row["operation"] in PROTECTED:
+        return ["once", "reject"] if row["kind"] == "call" else []
+    return options
+
+
+def decide(ident, review_digest, choice, channel):
+    """Called by the local desktop action, or by the paired owner channel after it verified the sender."""
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if setting(db, "self_update_pending", None):
+            raise ValueError("Wait until the ADM update finishes.")
+        rows = setting(db, REQUESTS, {})
+        row = rows.get(ident)
+        if not row or row["review_digest"] != review_digest:
+            raise ValueError("This request changed. Reload it.")
+        expire(rows)
+        if row["state"] == "expired":
+            raise ValueError("This request expired. The agent can ask again.")
+        if row["state"] != "pending":
+            raise ValueError("This request was already decided.")
+        if row["access_revision"] != permissions.development(db, row["project"])["revision"]:
+            raise ValueError("Project access changed after this request. The agent can ask again.")
+        allowed = choices(row, channel)
+        if not allowed:
+            raise ValueError("Decide this request on the Mac.")
+        if choice not in allowed:
+            raise ValueError("Choose one of the offered decisions.")
+        now = time.time()
+        row.update(state="rejected" if choice == "reject" else "approved", choice=choice, channel=channel, decided=now,
+                   use_by=now + USE_WITHIN)
+        if choice in ("session", "project"):
+            put_rule(db, {"mode": "allow", "agent": row["agent"], "project": row["project"], "operation": row["operation"],
+                          "resource": "*", "environment": environment(db, row["project"]), "source": channel, "request": ident,
+                          "session": row["session"] if choice == "session" else "*",
+                          "expires": now + SESSION_TTL if choice == "session" else None})
+            row.update(state="allowed")
+        put_setting(db, REQUESTS, rows)
+        result = public(row)
+    record("permission_decision", row)
+    return result
+
+
+def finish(ident, succeeded):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = setting(db, REQUESTS, {})
+        row = rows.get(ident)
+        if not row or row["state"] != "executing":
+            return
+        row.update(state="completed", receipt={**row["receipt"], "finished": time.time(), "result": "succeeded" if succeeded else "failed"})
+        put_setting(db, REQUESTS, rows)
+    record("permission_execution", row)
+
+
+def record(operation, row):
+    import adm_host
+    adm_host.audit(row["project"], operation, request=row["id"], agent=row["agent"], permission=row["operation"], tool=row["tool"],
+                   choice=row.get("choice"), channel=row.get("channel"), result=(row["receipt"] or {}).get("result"))
+
+
+def public(row):
+    return {name: value for name, value in row.items() if name not in ("key", "access_revision", "use_by")}
+
+
+def requests(ident=None, actor=None, project=None):
+    with database() as db:
+        rows = setting(db, REQUESTS, {})
+    expire(rows)
+    found = [row for row in rows.values() if (ident is None or row["id"] == ident)
+             and (actor is None or (row["agent"] == agent_of(actor) and row["project"] == project))]
+    return sorted((row if actor is None else public(row) for row in found), key=lambda r: r["created"], reverse=True)
+
+
+def status():
+    with database() as db:
+        profiles = [row["key"].split(":", 1)[1] for row in db.execute("SELECT key FROM settings WHERE key LIKE 'mcp_permissions:%' ORDER BY key")]
+    return {"rules": rules(), "requests": [{**public(row), "choices": choices(row, "local_owner")} for row in requests()[:60]],
+            "agents": profiles, "operations": sorted(permissions.OPERATIONS), "environments": list(ENVIRONMENTS)}

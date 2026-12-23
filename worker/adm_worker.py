@@ -997,6 +997,8 @@ def run_worker(once=False, wait_lock=False):
             cloud_thread = threading.Thread(target=adm_cloud.automation_loop, args=(cloud_stop,), daemon=True,
                                             name="adm-cloud")
             cloud_thread.start()
+            import adm_owner_channel
+            threading.Thread(target=adm_owner_channel.loop, args=(cloud_stop,), daemon=True, name="adm-owner-channel").start()
         while not STOP:
             job = claim(once)
             if job == "restart":
@@ -1502,6 +1504,11 @@ def attention():
             for row in bridge.status(project["id"])["requests"]:
                 if row["owner_approval_required"] and row["policy_current"] and row["state"] in ("deferred", "owner_notified"):
                     add("question", row["request"]["question"])
+    import adm_policy as policy
+    for row in policy.requests():
+        if row["state"] == "pending":
+            items.append({"project": row["project"], "kind": "permission",
+                          "title": f"{row['agent']} wants to use {policy.named(row['operation'])}"})
     for row in reviews.listing():
         if row["state"] == "pending":
             items.append({"project": None if row["scope"] == "*" else row["scope"], "kind": "settings",
@@ -1883,6 +1890,26 @@ def call(action, data):
         if action == "admin_settings_reviews":
             return review.listing()
         return review.decide(data["id"], data["review_digest"], data.get("approved"))
+    if action in ("policy_status", "policy_save", "policy_remove", "policy_decide"):
+        if data.get("_actor"):
+            raise ValueError("Permission rules and decisions are local to ADM.")
+        import adm_policy as policy
+        if action == "policy_status":
+            return policy.status()
+        if action == "policy_save":
+            return policy.save_rule(data.get("rule"), data.get("confirmed"))
+        if action == "policy_remove":
+            return policy.remove_rule(data["id"], data.get("confirmed"))
+        return policy.public(policy.decide(data["id"], data["review_digest"], data.get("choice"), "local_owner"))
+    if action in ("owner_channel_status", "owner_channel_link", "owner_channel_unlink"):
+        if data.get("_actor"):
+            raise ValueError("The owner channel is local to ADM.")
+        import adm_owner_channel as channel
+        if action == "owner_channel_status":
+            return channel.status()
+        if action == "owner_channel_unlink":
+            return channel.unlink(data.get("confirmed"))
+        return channel.link(data.get("token"), data.get("confirmed"))
     if action in ("mcp_permissions_status", "mcp_permissions_save", "mcp_permissions_attach"):
         import adm_permissions as permissions
         name = data["profile"]

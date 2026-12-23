@@ -166,19 +166,36 @@ def last_hash(path):
     return None
 
 
-def verify_audit():
-    """True when every entry still matches its hash and links to the previous one."""
-    previous = None
-    with contextlib.suppress(FileNotFoundError):
-        for line in (ROOT / "host-audit.jsonl").read_text().splitlines():
-            entry = json.loads(line)
-            claimed = entry.pop("hash", None)
+def audit_report():
+    """Check every hash and link in the current audit file, and name the one harmless cause of a gap.
+
+    Before f26bfbe (0.5.12) the tail reader saw only 8 KiB, so a longer record made the next one start with
+    prev=None. Only that exact pattern counts as a legacy gap. Every other mismatch is a failure.
+    """
+    counts = {"records": 0, "legacy_gaps": 0, "altered": 0, "broken_links": 0, "unreadable": 0}
+    previous, previous_bytes = None, 0
+    with contextlib.suppress(FileNotFoundError), (ROOT / "host-audit.jsonl").open("rb") as stream:
+        for line in stream:
+            counts["records"] += 1
+            try:
+                entry = json.loads(line)
+                claimed = entry.pop("hash", None)
+            except (ValueError, AttributeError):
+                counts["unreadable"] += 1
+                previous, previous_bytes = None, 0
+                continue
             if previous is not None and entry.get("prev") != previous:
-                return False
+                counts["legacy_gaps" if entry.get("prev") is None and previous_bytes > 8192 else "broken_links"] += 1
             if hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).hexdigest() != claimed:
-                return False
-            previous = claimed
-    return True
+                counts["altered"] += 1
+            previous, previous_bytes = claimed, len(line)
+    failed = counts["altered"] or counts["broken_links"] or counts["unreadable"]
+    return {"status": "failed" if failed else "legacy_gaps" if counts["legacy_gaps"] else "intact", **counts}
+
+
+def verify_audit():
+    """True only for an unbroken chain. audit_report() explains why it is not."""
+    return audit_report()["status"] == "intact"
 
 
 def history(limit=100):
@@ -641,6 +658,20 @@ def launchd(label):
     return match.group(1).decode() if match else "loaded"
 
 
+def login_service():
+    """Separate "the owner left it off" from "enabled, but launchd is not running it"."""
+    import adm_worker as worker
+    configured, state = worker.launch_agent_path().is_file(), launchd(worker.LABEL)
+    if state is None:
+        return {"configured": configured, "status": "unsupported"}
+    if state in ("not_loaded", "unavailable"):
+        status_value = "unavailable" if state == "unavailable" else "needs_reload" if configured else "off"
+        step = {"needs_reload": "Restart the ADM worker to load it again.",
+                "off": "Turn on Start worker at login in Settings if the queue should run without the app."}.get(status_value)
+        return {"configured": configured, "status": status_value, "next_step": step}
+    return {"configured": configured, "status": state}
+
+
 def installed_version(app=None):
     import plistlib
     info = (app or APP) / "Contents/Info.plist"
@@ -686,17 +717,18 @@ def health(probe=True):
         paused = setting(db, "paused", False)
     connection, tunnel = connection_status(probe=probe)
     import adm_recover
+    report = audit_report()
     return {
         "running_bundle_version": worker.START_WORKER_VERSION, "installed_app_version": installed_version(),
         "protocol": permissions.PROTOCOL, "platform": sys.platform,
         "worker": {"active": worker.worker_active(), "pid": heartbeat.get("pid"),
                    "bundle_version": heartbeat.get("bundle_version"), "schema": heartbeat.get("schema"),
-                   "heartbeat": heartbeat.get("updated"), "login_agent": launchd(worker.LABEL)},
+                   "heartbeat": heartbeat.get("updated"), "login_agent": launchd(worker.LABEL), "login_service": login_service()},
         "tunnel": tunnel, "connection": connection,
         "queue": {"paused": paused, "active_jobs": active},
         "self_update_pending": pending, "last_signed_update": update_health,
         "self_maintenance": updater.state(), "install_journal": adm_recover.journal(),
-        "owner_host_access": status(), "audit_intact": verify_audit(),
+        "owner_host_access": status(), "audit_intact": report["status"] == "intact", "audit": report,
     }
 
 
@@ -741,6 +773,19 @@ def restart_service(project, name):
             if result.returncode:
                 raise ValueError("launchd could not restart the ADM worker")
             return {"service": name, "restarted": True}
+        if sys.platform == "darwin" and worker.launch_agent_path().is_file():
+            # The owner enabled this service. Hand the queue back to launchd instead of leaving a detached worker.
+            with database() as db:
+                if db.execute("SELECT 1 FROM jobs WHERE state IN ('running','publishing')").fetchone():
+                    raise ValueError("Wait for the active job or cancel it before restarting the worker")
+                heartbeat = setting(db, "worker", {})
+            worker.shutdown_worker(heartbeat)  # First: launchd's copy would otherwise take the lock this waits on.
+            try:
+                worker.launch_agent(True)
+            except (ValueError, OSError, subprocess.TimeoutExpired):
+                worker.ensure_worker()
+                raise ValueError("launchd could not load the login service. The queue is running without it.") from None
+            return {"service": name, "restarted": True, "login_service_reloaded": True}
         return {"service": name, "restarted": worker.call("restart", {})}
     if name in ("tunnel", "app"):
         # Restarting the tunnel ends this MCP call; schedule it in a separate session and reconnect.

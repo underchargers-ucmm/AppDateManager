@@ -95,6 +95,7 @@ def save(name, policy, expected, routine=False, selected=None):
                 if previous.get("projects", {}).get(project) != current["projects"].get(project):
                     mark_grant_overrides(current["shared"], project, previous.get("projects", {}).get(project), current["projects"].get(project))
         put_setting(db, key(name), current)
+        withdraw_rules(db, name, previous, current)
         return current
 
 
@@ -198,6 +199,7 @@ def save_scoped(name, expected, scope, projects, changes, project_ids, confirmed
         current = {"revision": expected + 1, "projects": policy, "known_operations": sorted(OPERATIONS),
                    "shared": {"defaults": defaults, "overrides": {p: v for p, v in overrides.items() if p in configured and v}}}
         put_setting(db, key(name), current)
+        withdraw_rules(db, name, previous, current)
         return current
 
 
@@ -487,16 +489,26 @@ def terminal_identity(db, project, source, profile=None, legacy=()):
     return record["revision"]
 
 
-def mcp_grants(db, project, actor):
+def mcp_grants(db, project, actor, adjusted=True):
     project_row(db, project)
     profile = actor.get("profile")
     if profile:
         scopes = setting(db, key(profile), {}).get("projects", {})
-        if project in scopes:
-            return effective(db, project, scopes[project])
-    elif project in legacy_projects(db, actor.get("legacy", ())):
-        return effective(db, project, actor.get("allowed", ()))
-    raise ValueError("This connection no longer has access to the project")
+        allowed = scopes.get(project)
+    else:
+        allowed = actor.get("allowed", ()) if project in legacy_projects(db, actor.get("legacy", ())) else None
+    if allowed is None:
+        raise ValueError("This connection no longer has access to the project")
+    granted = effective(db, project, allowed)
+    if not adjusted:
+        return granted
+    import adm_policy
+    return adm_policy.adjust(db, project, actor, granted)
+
+
+def withdraw_rules(db, name, before, after):
+    import adm_policy
+    adm_policy.withdraw(db, name, before.get("projects", {}), after.get("projects", {}))
 
 
 def legacy_projects(db, legacy):

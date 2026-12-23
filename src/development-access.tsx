@@ -109,7 +109,8 @@ type Session = {id: string; name?: string; project: string; alive: boolean; busy
   closed?: boolean; revoked?: boolean; last_exit_code?: number | null};
 type Maintenance = {state: {state: string; mode?: string; phase?: string; error?: string; previous?: string; target?: string; [key: string]: unknown};
   log: {output: string}; health?: {connection?: Record<string, unknown>; running_bundle_version?: string;
-    installed_app_version?: string; audit_intact?: boolean; install_journal?: unknown}};
+    installed_app_version?: string; audit_intact?: boolean; audit?: {status: string; records: number; legacy_gaps: number};
+    worker?: {login_service?: {status: string; next_step?: string}}; install_journal?: unknown}};
 
 /** Owner Host Access: local-only switch, native Terminal preference and sessions, ADM self-maintenance and emergency controls. */
 export function OwnerHostAccess() {
@@ -224,7 +225,10 @@ export function OwnerHostAccess() {
       {connection && <div className="diagnostics">
         {Object.entries(connection).map(([key, value]) => <div key={key}><span>{key.replaceAll('_', ' ')}</span>
           <span>{typeof value === 'number' && key !== 'mcp_initialized' ? stamp(value) : String(value ?? (key === 'mcp_initialized' ? 'Not probed' : '—'))}</span></div>)}
-        {maintenance?.health?.audit_intact !== undefined && <div><span>audit log</span><span>{maintenance.health.audit_intact ? 'intact' : 'check failed'}</span></div>}
+        {maintenance?.health?.audit_intact !== undefined && <div><span>audit log</span><span>{maintenance.health.audit_intact ? 'Intact' : maintenance.health.audit?.status === 'legacy_gaps'
+          ? `${maintenance.health.audit.legacy_gaps} known gaps from ADM 0.5.11 or earlier. No records altered.` : 'Check failed. Review the host audit log.'}</span></div>}
+        {maintenance?.health?.worker?.login_service && <div><span>login service</span><span>{maintenance.health.worker.login_service.status.replaceAll('_', ' ')}
+          {maintenance.health.worker.login_service.next_step && `. ${maintenance.health.worker.login_service.next_step}`}</span></div>}
       </div>}
       {!!maintenance?.log.output && <details open={running}><summary>Maintenance log</summary><pre className="terminal">{maintenance.log.output}</pre></details>}
     </div></div>

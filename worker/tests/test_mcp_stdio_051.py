@@ -78,6 +78,46 @@ class McpStdioTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((await session.call_tool("run_device_diagnostic",{
                     "project":project,"role":"client","action":"gsm_signal","asu":99,"seconds":3})).isError)
 
+    async def test_owner_rule_binds_one_approval_to_one_real_call(self):
+        import adm_host
+        import adm_policy as policy
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as folder, \
+                patch.object(store, "ROOT", Path(folder).resolve()), patch.object(adm_host, "ROOT", Path(folder).resolve()):
+            with store.database() as db:
+                project = store.save_project(db, {"name": "Rules", "repo": folder})["id"]
+                store.put_setting(db, "owner_host_access", {"enabled": True, "revision": 1})
+            permissions.save("homebrew-arm", {project: ["host_terminal", "host_files"]}, 0)
+            policy.save_rule({"mode": "ask", "project": project, "operation": "host_terminal"}, True)
+            server = Path(__file__).resolve().parents[1] / "mcp_server.py"
+            config = StdioServerParameters(command=sys.executable, args=[str(server), "--permission-profile", "homebrew-arm"],
+                env={"ADM_DATA_DIR": folder, "PYTHONPATH": os.environ.get("PYTHONPATH", ""), "HOME": home,
+                     "PATH": os.environ["PATH"]})
+            marker = Path(home) / "ran"
+            call = {"project": project, "command": f"echo once >> {marker}", "shell": "bash", "mode": "background"}
+            async with stdio_client(config) as (receive, send), ClientSession(receive, send) as session:
+                await session.initialize()
+                tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+                self.assertNotIn("policy_decide", tools)
+                self.assertTrue(tools["get_permission_requests"].annotations.readOnlyHint)
+                self.assertEqual(set(self.unpack(await session.call_tool("get_adm_capabilities"))["tool_catalog"]["tools"]), set(tools))
+                blocked = await session.call_tool("host_run", call)
+                self.assertIn("Waiting for the owner", blocked.content[0].text)
+                self.assertFalse(marker.exists())
+                row = policy.requests()[0]
+                self.assertEqual((row["tool"], row["arguments"]["command"]), ("host_run", call["command"]))
+                policy.decide(row["id"], row["review_digest"], "once", "local_owner")
+                changed = await session.call_tool("host_run", {**call, "command": call["command"] + "; true"})
+                self.assertIn("Waiting for the owner", changed.content[0].text)
+                ran = await session.call_tool("host_run", call)
+                self.assertFalse(ran.isError, ran.content)
+                self.assertTrue((await session.call_tool("host_run", call)).isError)
+                self.assertEqual(marker.read_text(), "once\n")
+                mine = self.unpack(await session.call_tool("get_permission_requests", {"project": project, "request_id": row["id"]}))
+                self.assertEqual(mine["result"][0]["receipt"]["result"], "succeeded")
+                asked = self.unpack(await session.call_tool("request_permission", {"project": project, "operation": "run_tests", "reason": "QA"}))
+                self.assertEqual(asked["state"], "pending")
+                self.assertTrue((await session.call_tool("run_tests", {"project": project})).isError)
+
     async def test_ai_bridge_explicit_scope_and_deferred_owner(self):
         import uuid
         import adm_ai_bridge as bridge

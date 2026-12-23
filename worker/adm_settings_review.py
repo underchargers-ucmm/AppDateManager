@@ -274,8 +274,8 @@ def decide_delegated(project, actor, ident, review_digest, decision):
     return decide(ident, review_digest, decision == "apply", _chat=(project, actor), _delegated=True)
 
 
-def decide(ident, review_digest, approved, *, _chat=None, _delegated=False):
-    """Local owner review, restricted native elicitation, or explicit delegation."""
+def decide(ident, review_digest, approved, *, _chat=None, _delegated=False, channel="local_owner"):
+    """Local owner review, the paired owner channel, restricted native elicitation, or explicit delegation."""
     if type(approved) is not bool:
         raise ValueError("Approve or reject the reviewed request locally.")
     with database() as db:
@@ -286,6 +286,8 @@ def decide(ident, review_digest, approved, *, _chat=None, _delegated=False):
         row = rows.get(ident)
         if not row or row["review_digest"] != review_digest:
             raise ValueError("Reload the exact pending request.")
+        if channel != "local_owner" and not chat_eligible(row):
+            raise ValueError("This request requires local owner review.")
         if _chat is not None:
             project, actor = _chat
             if row["project"] != project or row["actor"] != actor or not chat_eligible(row):
@@ -314,6 +316,6 @@ def decide(ident, review_digest, approved, *, _chat=None, _delegated=False):
             if snapshot(db, ids, profile, row["kind"]) != row["after"]:
                 raise ValueError("The reviewed result changed. Nothing was applied.")
         row.update(state="applied" if approved else "rejected", decided=time.time(),
-                   decision_channel="delegated_mcp" if _delegated else "mcp_elicitation" if _chat is not None else "local_owner")
+                   decision_channel="delegated_mcp" if _delegated else "mcp_elicitation" if _chat is not None else channel)
         put_setting(db, KEY, rows)
         return public(row)
