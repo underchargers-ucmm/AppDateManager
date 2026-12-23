@@ -209,6 +209,23 @@ def history(limit=100):
 
 # ---- paths ----
 
+def within(path, place):
+    """Is path inside place? macOS ignores case, so ~/library is ~/Library. Compare names loosely and folders by identity."""
+    path, place = pathlib.Path(path), pathlib.Path(place)
+    if pathlib.PurePath(str(path).casefold()).is_relative_to(str(place).casefold()):
+        return True
+    try:
+        target = place.stat()
+    except OSError:
+        return False
+    for ancestor in (path, *path.parents):
+        with contextlib.suppress(OSError):
+            found = ancestor.stat()
+            if (found.st_dev, found.st_ino) == (target.st_dev, target.st_ino):
+                return True
+    return False
+
+
 def resolve(value, *, must_exist=False):
     if not isinstance(value, str) or not value or "\0" in value or len(value) > 4096:
         raise ValueError("Provide an absolute host path or one starting with ~")
@@ -221,13 +238,11 @@ def resolve(value, *, must_exist=False):
         raise ValueError("The path is outside the owner's development locations")
     real = path.resolve()
     for candidate in {path, real}:
-        if candidate == ROOT or candidate.is_relative_to(ROOT):
+        if within(candidate, ROOT):
             raise ValueError("ADM's private state is managed by ADM itself")
-        if candidate.is_relative_to(HOME):
-            relative = candidate.relative_to(HOME).as_posix()
-            if any(relative == item or relative.startswith(item + "/") for item in PRIVATE_DIRS):
-                raise ValueError("Credential stores are not available to host file tools")
-        if PRIVATE_NAMES.search(candidate.as_posix()) or PRIVATE_FILE.search(candidate.name):
+        if any(within(candidate, HOME / item) for item in PRIVATE_DIRS):
+            raise ValueError("Credential stores are not available to host file tools")
+        if PRIVATE_NAMES.search(candidate.as_posix().casefold()) or PRIVATE_NAMES.search(candidate.as_posix()) or PRIVATE_FILE.search(candidate.name):
             raise ValueError("Credential and signing files are not available to host file tools")
     if must_exist and not path.exists() and not path.is_symlink():
         raise ValueError("The host path does not exist")
@@ -327,7 +342,7 @@ def refuse_persistence(path):
     """Startup files, login items and tool settings run later with the owner's full access."""
     from adm_sandbox import TOOLS, TRUSTED_HOME
     for place in (*(HOME / name for name in TRUSTED_HOME), *map(pathlib.Path, TOOLS)):
-        if path == place or path.is_relative_to(place) or place.is_relative_to(path):
+        if within(path, place) or within(place, path):
             raise ValueError("Change login items, shell startup files, Git settings and installed tools yourself on the Mac")
 
 

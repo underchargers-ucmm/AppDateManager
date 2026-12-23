@@ -41,12 +41,19 @@ Source audit of commit `c4fece6` (ADM 0.5.21), 2026-12-23. It was done from sour
 
 ## Phase 1 status
 
-| Item | Source | Not done |
+| Item | Source and Linux tests | Needs the Mac or the owner |
 | --- | --- | --- |
-| Audit, health, discovery | Done | Confirmation on the Mac |
-| Smart Permission Manager | Done | Rules editing in place |
-| Owner approval from a phone | Done, off by default | A real Telegram round trip |
-| Resource Manager foundations | Done | Reserving space for commands outside the queue; reviewed cleanup of shared caches; retention policy |
-| AI Coordinator reliability | Partly done: discovery, request routing, deduplication, receipts | Local handoff record, resume after disconnect, same-project conflict warnings, live acceptance |
+| Audit, health, discovery | Done | Read the new health report on the Mac |
+| Permission rules and exact approvals | Done | |
+| Agent terminal and timed host terminal | Done | Isolation self-test on macOS |
+| Isolation of project scripts | Done, except iOS builds | Android build inside the boundary |
+| Fail-closed rollback | Done, tested against the real 0.5.21 source in both directions | Rehearsal with the real app bundle |
+| Approval from another device | Done | Hosted migration, second factor, page hosting |
+| Coordinator: handoff, resume, session awareness, deduplication | Done | Live ChatGPT and Claude session |
+| Resource scheduling and reservations | Done | |
+| Private repository readiness | Reviewed, updater prepared | Access check on the Mac |
+| Reviewed cleanup of shared caches, retention policy | Not started | |
 
-Next in Phase 1: the coordinator items above, then native macOS acceptance. Phase 2 starts with a check of how `WKWebView` child windows isolate remote pages from Tauri commands.
+Run `python3 scripts/native-acceptance.py REPORT.json` from a separate checkout on the Mac. It installs nothing.
+
+Phase 2 covers the embedded browser workspace and the [unified Device Lab](DEVICE_LAB_UNIFIED.md).

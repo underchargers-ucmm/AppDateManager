@@ -34,9 +34,9 @@ def folder(value):
     home = pathlib.Path.home().resolve()
     volume = path.is_relative_to("/Volumes") and len(path.parts) > 3
     private = (home / "Library", ROOT, *(home / name for name in (*host.PRIVATE_DIRS, *sandbox.TRUSTED_HOME, ".Trash")))
-    if not (path.is_relative_to(home) and path != home or volume):
+    if not (path.is_relative_to(home) and not host.within(home, path) or volume):
         raise ValueError("Choose a project folder inside your home folder or an external volume.")
-    if any(path.is_relative_to(place) or place.is_relative_to(path) for place in private):
+    if any(host.within(path, place) or host.within(place, path) for place in private):
         raise ValueError("This folder contains private settings, credentials or ADM data.")
     return str(path)
 
@@ -64,7 +64,7 @@ def configure(project, fields, revision, confirmed):
         for row in db.execute("SELECT id FROM projects WHERE id<>?", (project,)).fetchall():
             other = config(db, row["id"])
             for mine in map(pathlib.Path, value["folders"]):
-                if any(mine.is_relative_to(theirs) or pathlib.Path(theirs).is_relative_to(mine) for theirs in other["folders"]):
+                if any(host.within(mine, theirs) or host.within(theirs, mine) for theirs in other["folders"]):
                     raise ValueError(f"{project_row(db, row['id'])['name']} already uses this folder. Projects cannot share one.")
         put_setting(db, KEY + project, {**value, "revision": revision + 1, "changed": time.time()})
     return status(project)

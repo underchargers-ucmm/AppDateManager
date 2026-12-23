@@ -1,13 +1,14 @@
 # Repository Session State
 
-## Control Center Phase 1 — candidate source · 2026-12-23
+## 0.5.22 candidate — Control Center Phase 1 · 2026-12-23
 
 - Branch feat/control-center-phase1 from c4fece6. The owner's brief requires an isolated branch, an explicit exception to the main-only policy. Consolidation: merge fix/adm-0.5.21-replacement-and-ux into main first, then this branch, then delete both.
-- Done in source: health causes, tool catalog, read-only hints, permission rules with exact one-use approvals, optional Telegram owner channel, disk-aware queue, Settings → Approvals and Resources. See docs/CONTROL_CENTER_AUDIT.md and docs/SMART_PERMISSIONS.md.
-- Validated on Linux: full worker suite, TypeScript/Vite build, rendered UI checks against the real worker, and a grant comparison from c4fece6 state through upgrade and rollback.
-- Not validated: macOS build, launchd reload, Keychain storage of the bot token, a real Telegram chat, ChatGPT after Refresh. The Mac was not reachable from this session.
-- Not installed. No version bump. No Mac, project, emulator, grant or credential was touched.
-- Next: coordinator items listed in docs/CONTROL_CENTER_AUDIT.md, then version bump, native build and a separate installation approval.
+- Status by item: docs/CONTROL_CENTER_AUDIT.md. Behavior and limits: docs/SMART_PERMISSIONS.md. Repository visibility: docs/PRIVATE_REPOSITORY.md. Phase 2 devices: docs/DEVICE_LAB_UNIFIED.md.
+- Owner decisions, Dec 23: Telegram stays optional and off. Remote approval goes through ADM first. Scoped terminal needs no approval; host terminal is timed. Rollback must fail closed. Prepare private visibility but do not switch it.
+- Validated on Linux: worker suite, TypeScript/Vite, rendered desktop checks, approval page, approval SQL on a disposable PostgreSQL 16, an upgrade by the real 0.5.21 updater, and a rollback to the real 0.5.21 worker.
+- **Not validated:** anything on macOS. That includes the isolation self-test, builds inside the boundary, the native bundle and launchd. The Mac was not connected to this session.
+- Not installed. No hosted migration applied. No Mac, project, emulator, grant or credential was touched.
+- Next: scripts/native-acceptance.py on the Mac, fix what it finds, then one installation approval request.
 
 ## 0.5.21 candidate — repository replacement, routing diagnostics, workspace UI · 2026-12-22
 

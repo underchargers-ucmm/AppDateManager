@@ -107,7 +107,7 @@ export function PermissionRules({projects}: {projects: Project[]}) {
           <div><dt>Expires</dt><dd>{stamp(row.expires)}</dd></div>
         </dl>
         <div className="actions">{row.choices.map(choice => <button key={choice} disabled={!!busy}
-          className={choice === row.recommendation ? 'primary' : ''} onClick={() => void decide(row, choice)}>{choiceNames[choice]}</button>)}</div>
+          className={choice === row.recommendation ? 'primary' : ''} onClick={event => {if (event.isTrusted) void decide(row, choice);}}>{choiceNames[choice]}</button>)}</div>
       </article>)}
       {!!past.length && <details><summary>Past requests ({past.length})</summary>
         <ul className="attention">{past.map(row => <li key={row.id}><div><strong>{row.project_name}</strong><small>{sentence(row.operation)}</small>

@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased — Control Center Phase 1
+## 0.5.22 — Control Center Phase 1 (candidate)
+
+- **Changed on purpose:** a grant for the host terminal, host files or registering projects now lets an agent ask. The owner allows one call or one hour. Installing or rolling back ADM always asks.
+- Agent terminal: routine development commands run without approval inside folders, commands and network the owner sets per project, enforced by macOS.
+- Commands and project scripts started by agents cannot reach ADM's records, the Keychain, login items or installed tools. ADM proves this with escape tests before use. iOS builds are not covered yet.
+- Rolling back to a version without these rules keeps the restrictions, and older versions refuse the newer database.
+- Owner approval on another device through ADM Cloud with a second factor. Off by default; the server part is not installed.
+- Project handoff, resume and awareness of other active sessions.
+- Large commands can reserve disk space, so queued builds wait.
+- Protected folders are recognized by identity. Before, a different spelling such as `~/library` passed the check on macOS.
+- Source updates fail at once when Git has no access.
 
 - Permission rules: allow, ask, ask on this Mac, or deny, by project, agent, operation, environment, resource and expiry. Existing grants are unchanged and no rule is added on upgrade.
 - An approval covers one exact call and is used once. Agents can request a missing operation; only the owner decides.

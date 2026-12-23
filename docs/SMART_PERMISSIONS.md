@@ -1,10 +1,10 @@
 # Smart permissions
 
-Grants under **Settings → MCP access** remain the base. Rules under **Settings → Approvals** decide when a granted call may run. Upgrading adds no rules, so existing grants behave as before.
+Grants under **Settings → MCP access** remain the base. Rules under **Settings → Approvals** decide when a granted call may run. Upgrading adds no rules. One thing changes on purpose: a saved grant for the host terminal, host files or registering projects now lets an agent ask, where before it ran directly.
 
 | Mode | Effect |
 | --- | --- |
-| Allow | Runs without asking. Needs one project and one operation. |
+| Allow | Runs without asking. Needs one project and one operation. Host access also needs an end time within 24 hours. |
 | Ask me | Holds the call until the owner decides on the Mac or the paired phone. |
 | Ask me on this Mac | Holds the call. The phone gets a notice without details. |
 | Deny | Refuses the call. Deny always wins. |
@@ -21,17 +21,44 @@ A rule can be limited by project, agent connection, operation, environment, reso
 - Releases, OTA and rollout keep their own exact approval. No rule can allow them.
 - The receipt says whether the call returned. For a queued job, check the job for its result.
 
+## Two terminals
+
+| | Agent terminal (`dev_run`, `dev_job_start`) | Host terminal (`host_run`, `host_shell`, `native_terminal`) |
+| --- | --- | --- |
+| Approval | None. You set the boundaries once per project. | One call, or one hour. No permanent permission can be saved. |
+| Reach | The folders, commands and network you chose. | Anything your macOS user can reach, except the protected places below. |
+| Enforced by | macOS Seatbelt, denied by default. | macOS Seatbelt, protected places denied. |
+| Record | Host audit log and the durable job. | Host audit log, the request and its receipt. |
+
+A window belongs to one agent connection. Shells and jobs started inside it end with it. Host file changes and registering a project follow the same rule. Installing, repairing or rolling back ADM always asks for that exact action.
+
+**Protected places.** Agent-started commands cannot reach ADM's database, approvals, audit log and backups, the ADM app, the login Keychain, login items, shell startup files, Git and npm settings in your home folder, Homebrew and SDK programs, or Git hooks and config in ADM's checkouts. They cannot use `launchctl`, `open`, `osascript`, `security`, `sudo` or `crontab`. Project scripts run by ADM's own tests and builds have the same limits, because an agent can write those scripts.
+
+**ADM tests this on your Mac.** Before first use, and after each macOS or ADM update, it runs real escape attempts in throwaway folders. If one works, agent commands are refused and Settings → Approvals names it.
+
 ## Approve from your phone
 
-1. Create a bot with @BotFather and paste the token under **Settings → Approvals**. It is stored in macOS Keychain.
-2. Send the pairing code to the bot from your own Telegram account within 10 minutes.
+Off by default. Requests go to your ADM Cloud account and you decide on your own approval page (`remote/approvals`). The server accepts a decision only from a session that passed a second factor. The Mac's session never has, so an agent with the Mac's cloud token cannot decide, change or replace a request.
 
-The worker calls Telegram. Nothing listens for incoming connections. ADM accepts a decision only from the paired account, in the private chat, on the message it sent for that request. New access to Terminal, host files, ADM maintenance and credentials stays on the Mac. Telegram bot chats are not end-to-end encrypted.
+It needs three steps that are not done yet: apply `20261223040000_adm_owner_approvals.sql` to the ADM project, add an authenticator app to the ADM Cloud account, and host the approval page. When it is on, agents get the page address with every waiting request, so ChatGPT or Claude can tell you in the chat.
+
+## Approve in Telegram
+
+Optional and off by default. Create a bot with @BotFather, paste its token under **Settings → Approvals**, and send the pairing code within 10 minutes. ADM accepts a decision only from the paired account, in the private chat, on the message it sent for that request. Telegram bot chats are not end-to-end encrypted.
+
+## Rolling back
+
+Versions before 0.5.22 cannot follow these rules, so they must not get the chance to ignore them:
+
+- After an install finishes, 0.5.22 marks its database. Older versions refuse to open it. Replacing the app by hand stops there.
+- ADM's own rollback first writes the current limits into the only settings the older version reads. Whatever needs your decision becomes unavailable, development profiles become exact lists, and host access is off. If a tunnel grants operations on its command line that ADM cannot narrow, the rollback stops before changing anything.
+- If the rollback fails, the database from just before it is restored with the original access.
+- Back on 0.5.22 or later, Settings → Approvals offers **Restore earlier access**.
 
 ## Limits
 
-- **An agent with `host_terminal` runs as your macOS user.** It could call ADM's local interface or edit its database, and so approve its own requests. Set `host_terminal` to Ask me if you rely on these rules. A separate macOS account or Touch ID would be needed to close this.
-- The agent is identified by its saved MCP profile. The client name is what the client claims. ChatGPT and Claude need separate profiles to have separate rules.
-- A resource rule covers the tool it names. A shell command can still reach the same folder.
+- **iOS builds are not isolated yet.** `pod install` and `xcodebuild` need the Keychain to sign, and Xcode starts its own sandbox. Simulators can also start programs outside the boundary. An agent that can change an iOS project and start its build could reach your macOS user. Do not grant `start_build` on an iOS project to an agent you would not give the host terminal.
+- Isolation relies on Apple's `sandbox-exec`, which Apple marks as deprecated. A separate macOS user for agents would be stronger, but it needs an administrator and a second toolchain setup.
+- Some project tools write Git settings during install. Husky, for example, cannot register its hooks inside these boundaries.
+- The agent is identified by its saved MCP profile. The client name is only what the client claims. ChatGPT and Claude need separate profiles to have separate rules.
 - ADM cannot turn off confirmations that ChatGPT, Claude, macOS or a provider shows.
-- **ADM 0.5.21 ignores these rules.** After a rollback, Ask and Deny stop applying and the saved grants decide alone. Uncheck any grant that must stay blocked before rolling back.

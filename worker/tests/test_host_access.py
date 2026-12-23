@@ -336,14 +336,16 @@ class SelfUpdateTests(HostAccessCase):
         self.fail(f"worker {version} is not running")
 
     def stop_worker(self):
-        with contextlib.suppress(Exception):
-            with store.database() as db:
-                pid = store.setting(db, "worker", {}).get("pid")
-            if pid:
-                os.kill(pid, signal.SIGTERM)
-            deadline = time.monotonic() + 10
-            while worker.worker_active() and time.monotonic() < deadline:
-                time.sleep(.1)
+        """A second wake can start a worker just after the first one stops, so wait until none is left."""
+        quiet, deadline = 0, time.monotonic() + 15
+        while quiet < 5 and time.monotonic() < deadline:
+            quiet = quiet + 1 if not worker.worker_active() else 0
+            with contextlib.suppress(Exception):
+                with store.database() as db:
+                    pid = store.setting(db, "worker", {}).get("pid")
+                if not quiet and pid:
+                    os.kill(pid, signal.SIGTERM)
+            time.sleep(.1)
 
     def options(self, **extra):
         return {"mode": "update", "ref": "main", "skip_tests": True, "project": self.project,

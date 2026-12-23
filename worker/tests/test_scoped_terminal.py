@@ -231,7 +231,8 @@ class HostWindowTests(Case):
         self.assertEqual(policy.choices(policy.requests()[0], "local_owner"), ["once", "reject"])
 
     def test_host_file_tools_cannot_plant_startup_code(self):
-        for path in ("~/.zshrc", "~/Library/LaunchAgents/x.plist", "~/.gitconfig", "~/.ssh/config"):
+        for path in ("~/.zshrc", "~/Library/LaunchAgents/x.plist", "~/.gitconfig", "~/.ssh/config",
+                     "~/library/launchagents/x.plist", "~/.ZSHRC", "~/.SSH/config", "~/Library/keychains/login.keychain-db"):
             with self.assertRaises(ValueError, msg=path):
                 host.write(self.a, path, "x")
         archive = self.home / "a.zip"
@@ -239,6 +240,21 @@ class HostWindowTests(Case):
         with self.assertRaisesRegex(ValueError, "yourself on the Mac"):
             host.operate(self.a, "extract", str(archive), str(self.home))
         host.write(self.a, "~/work/tskr/ok.txt", "fine")
+
+
+class PathIdentityTests(Case):
+    def test_another_spelling_of_a_protected_folder_is_still_protected(self):
+        private = self.home / "Private/State"
+        private.mkdir(parents=True)
+        (private / "jobs.sqlite").write_text("secret")
+        with patch.object(host, "ROOT", private):
+            for spelling in ("~/private/state/jobs.sqlite", "~/Private/STATE/jobs.sqlite"):
+                with self.assertRaisesRegex(ValueError, "private state"):
+                    host.write(self.a, spelling, "x")
+        alias = self.home / "alias"  # The same folder under an unrelated name, as a bind mount or firmlink shows it.
+        with patch.object(pathlib.Path, "stat", lambda path, **_: os.stat(str(path).replace(str(alias), str(private)))):
+            self.assertTrue(host.within(alias / "jobs.sqlite", private))
+        self.assertFalse(host.within(self.home / "Private/Statement", private))
 
 
 class GuardProfileTests(Case):
