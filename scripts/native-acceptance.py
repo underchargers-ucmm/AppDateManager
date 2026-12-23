@@ -169,9 +169,11 @@ def main():
             control = attempt(GIT, 60)
 
             def git_inside():
-                worked, seconds, text = attempt(sandbox.guarded(GIT), 60)
-                if worked:
-                    return f"{seconds}s inside, {control[1]}s outside"
+                # GitHub sometimes stops sending for a minute, with or without isolation. A rule that blocks Git does so every time.
+                for tries in range(1, 4):
+                    worked, seconds, _ = attempt(sandbox.guarded(GIT), 60)
+                    if worked:
+                        return f"{seconds}s inside on try {tries}, {control[1]}s outside"
                 if not control[0]:
                     raise ValueError("Git fails the same way without isolation, so this is the network or Git's own settings: " + control[2][-300:])
                 diagnostics["git"] = git_diagnosis(sandbox, f"works in {control[1]}s")

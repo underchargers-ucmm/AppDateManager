@@ -110,6 +110,18 @@ class SelfTestTests(Case):
         for kind in ("scoped", "guarded"):
             self.assertEqual(sandbox.self_test(kind), [], kind)
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires the macOS sandbox")
+    def test_public_certificate_lists_are_readable_and_private_keys_are_not(self):
+        """Without the public list, Git, curl and pip cannot verify any HTTPS server."""
+        work = self.home / "work/tskr"
+        bundle, key, outside = work / "venv/certifi/cacert.pem", work / "cakey.pem", self.home / "work/trif/certifi/cacert.pem"
+        for path in (bundle, key, outside):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x")
+        profile = sandbox.policy(work, self.home / "own", (), network="internet")
+        read = lambda path: subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, "/bin/cat", str(path)], capture_output=True).returncode == 0
+        self.assertEqual([read(path) for path in ("/private/etc/ssl/cert.pem", bundle, key, outside)], [True, True, False, False])
+
 
     def test_both_profiles_refuse_the_launcher_programs_after_every_allow(self):
         scoped_profile = sandbox.policy("/w", "/h", (), network="internet_and_local")

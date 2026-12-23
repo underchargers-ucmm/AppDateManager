@@ -112,8 +112,12 @@ def git_credentials(runner, project):
                       "GIT_CONFIG_VALUE_0": f"Authorization: Basic {header}"}
     return result
 
+GIT_SILENCE = 120  # Seconds without one byte. A server that is still working sends progress or keepalives.
+
+
 def git(runner, cwd, args, label, env=None):
-    return runner.text(cwd, ["git", "-c", "core.hooksPath=/dev/null", *args], label, env=env, quiet=True)
+    return runner.text(cwd, ["git", "-c", "core.hooksPath=/dev/null", "-c", "http.lowSpeedLimit=1", "-c", f"http.lowSpeedTime={GIT_SILENCE}",
+                             *args], label, env=env, quiet=True)
 
 def workspace(runner, project, job):
     checkout = sources.checkout(ROOT, project)
@@ -178,12 +182,13 @@ def workspace(runner, project, job):
         credentials if local else None)
     if not job["sha"]:
         with database() as db:
+            # First: a poll that finds nothing new still ends an earlier poll error.
+            db.execute("UPDATE projects SET remote_sha=?,poll_error=NULL WHERE id=? AND json_extract(config,'$.repo')=? AND json_extract(config,'$.branch')=?",
+                       (sha, project["id"], project["repo"], project["branch"]))
             try:
                 db.execute("UPDATE jobs SET sha=? WHERE id=?", (sha, job["id"]))
             except sqlite3.IntegrityError:
                 return checkout, None
-            db.execute("UPDATE projects SET remote_sha=?,poll_error=NULL WHERE id=? AND json_extract(config,'$.repo')=? AND json_extract(config,'$.branch')=?",
-                       (sha, project["id"], project["repo"], project["branch"]))
     if job["kind"] != "fetch":
         checkout_env = credentials if local else None
         prior = None

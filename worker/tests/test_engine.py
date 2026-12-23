@@ -98,6 +98,20 @@ class EngineTests(unittest.TestCase):
             time.sleep(.12)
         self.fail("Worker did not reach the expected state")
 
+    def test_git_gives_up_on_a_server_that_stops_sending(self):
+        """GitHub sometimes accepts a connection and then sends nothing. One such poll once waited 32 minutes."""
+        import socket
+        import adm_worker as worker
+        runner = mock.Mock(text=lambda cwd, argv, label, **_: subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=20))
+        with socket.socket() as silent, mock.patch.object(worker, "GIT_SILENCE", 1):
+            silent.bind(("127.0.0.1", 0))
+            silent.listen(1)
+            result = worker.git(runner, self.repo, ["ls-remote", f"http://127.0.0.1:{silent.getsockname()[1]}/x.git"], "Fetch")
+        self.assertIn("too slow", result.stderr)
+        error = adm_process.Failed("Fetch failed")
+        error.diagnostics = result.stderr
+        self.assertTrue(worker.preflight.failure(error)["retryable"])
+
     def test_device_lab_uses_durable_worker_and_fails_wrong_avd(self):
         sdk=pathlib.Path(self.local.name)/"sdk"
         (sdk/"platform-tools").mkdir(parents=True)
@@ -220,10 +234,11 @@ else: sys.exit(2)
         self.once()
         self.once()
         with sqlite3.connect(self.data / "jobs.sqlite") as db:
-            db.execute("UPDATE projects SET next_poll=0 WHERE id=?", (project["id"],))
+            db.execute("UPDATE projects SET next_poll=0,poll_error='Git failed' WHERE id=?", (project["id"],))
         self.once()
         results = self.call("overview")
         self.assertEqual([job["state"] for job in results["jobs"]], ["skipped", "success"], [job["detail"] for job in results["jobs"]])
+        self.assertIsNone(self.call("overview")["projects"][0]["poll_error"])  # A later good poll ends an earlier failure.
         self.assertEqual(len(results["artifacts"]), 1)
 
     def test_worker_lock_and_running_cancellation(self):

@@ -154,7 +154,7 @@ def failure(error):
             ("insufficient_storage", r"no space left on device|disk quota exceeded|enospc"),
             ("authentication", r"authentication failed|could not read username|permission denied \(publickey\)|unauthorized|invalid credentials"),
             ("toolchain_version", r"unsupported class file major|requires java \d|unsupported engine|ebadengine"),
-            ("temporary_network", r"connection (?:timed out|reset)|temporary failure in name resolution|econnreset|etimedout|eai_again|502 bad gateway|503 service unavailable"),
+            ("temporary_network", r"connection (?:timed out|reset)|operation too slow|temporary failure in name resolution|econnreset|etimedout|eai_again|502 bad gateway|503 service unavailable"),
             ("dependency_lock", r"another (?:gradle|npm) (?:process|instance)|timeout waiting to lock"),
         ):
             if re.search(pattern, output):

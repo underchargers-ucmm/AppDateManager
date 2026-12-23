@@ -28,6 +28,8 @@ PORTABLE_READ = ("/System", "/usr/bin", "/bin", "/usr/lib", "/usr/libexec", "/us
                  "/Library/Java/JavaVirtualMachines", "/Library/Developer/CommandLineTools",
                  "/Applications/Xcode.app/Contents/Developer", "/private/etc")
 PRIVATE_NAME = r"/(\.env[^/]*|\.npmrc|\.netrc|\.git-credentials|id_(rsa|ed25519)|[^/]+\.(p12|pem|jks|keystore))$"
+# Public lists of certificate authorities share a private key's suffix. Git, curl and pip need them for HTTPS.
+PUBLIC_CA = r"(^/private/etc/ssl/cert\.pem|^/opt/homebrew/etc/(ca-certificates|openssl@[0-9.]+)/cert\.pem|cacert\.pem)$"
 # A repository's hooks and config run later, outside this sandbox, when the owner uses Git there.
 GIT_CONTROL = r"/\.git/(modules/.*/)?(hooks(/|$)|config$|config\.lock$)"
 NETWORKS = ("off", "internet", "internet_and_local")
@@ -87,7 +89,7 @@ def policy(root, home, tool_paths, write_project=True, *, folders=(), read_only=
 (allow file-read-data {readable} {devices})
 (allow file-map-executable {readable})
 (allow file-write* {writable} (literal "/dev/null") (literal "/dev/tty"))
-(deny file-read-data file-map-executable file-write* (regex #"{PRIVATE_NAME}"))
+(deny file-read-data file-map-executable file-write* (require-all (regex #"{PRIVATE_NAME}") (require-not (regex #"{PUBLIC_CA}"))))
 (deny file-write* (regex #"{GIT_CONTROL}"))
 (allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.system.notification_center"))
 (allow process-info* (target self))
