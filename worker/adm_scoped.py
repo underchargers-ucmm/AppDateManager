@@ -123,6 +123,9 @@ def prepare(project, command, cwd):
         missing = [name for name, path in zip(saved["commands"], found[1:]) if not path]
         if missing:
             raise ValueError("Install or remove these delegated commands: " + ", ".join(missing))
+        if "git" in saved["commands"]:  # Git starts these itself to fetch over HTTPS.
+            core = pathlib.Path(os.path.realpath(shutil.which("git", path=env["PATH"]))).parents[1] / "libexec/git-core"
+            found += [str(core / name) for name in ("git", "git-remote-http", "git-remote-https")]
         executables = sorted({SHELL, "/bin/sh", *(p for path in found for p in (path, os.path.realpath(path)))})
     profile = sandbox.policy(folders[0], home, tools, folders=folders[1:], read_only=saved["read_only"],
                              executables=executables, network=saved["network"])

@@ -246,6 +246,22 @@ class BoundaryTests(Case):
         self.assertIn('(deny network-outbound (remote ip "localhost:*"))', self.profile())
         self.assertNotIn("network-inbound", self.profile())
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires the macOS sandbox")
+    def test_git_works_inside_the_real_boundaries(self):
+        """Apple's /usr/bin/git only looks up the real one, through Xcode files that stay closed here."""
+        self.proven()
+        self.replace(sandbox, "SANDBOX", "/usr/bin/sandbox-exec")
+        repo = self.home / "work/tskr"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        commit = "echo x > a && git add a && git -c user.name=a -c user.email=a@example.invalid commit -qm x && git log --oneline | wc -l"
+        with patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
+            for commands in ([], ["cat", "git", "wc"]):
+                self.delegate(commands=commands, network="internet_and_local")
+                job = scoped.run(self.a, commit if not commands else commit.replace("echo x", "echo y"))
+                self.assertEqual((job["exit_code"], job["output"].strip()), (0, "2" if commands else "1"), job["output"])
+                # A closed port answers at once. The message shows that Git could start its own HTTPS helper.
+                self.assertIn("connect", scoped.run(self.a, "git ls-remote https://127.0.0.1:1/x.git")["output"])
+
     def test_no_credentials_or_owner_home_reach_the_command(self):
         self.proven()
         self.delegate()

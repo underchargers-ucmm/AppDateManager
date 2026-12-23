@@ -14,6 +14,7 @@
 - Folder access survives a Mac restart, and files removed through ADM can still be restored after one. macOS renumbers disks on restart, and ADM took that for a different folder. Folders enrolled in 0.5.21 or earlier need one last re-enrollment.
 - Health names the audit records behind a warning, without their content.
 - Git, curl and pip work over HTTPS in the agent terminal. Its private-file rule also hid the public list of certificate authorities.
+- Git, make and clang from Apple run in the agent terminal, also when only listed commands may run.
 - Git gives up after two minutes without a byte and retries, and a good poll clears an earlier source error.
 - ADM recognizes the Homebrew tunnel again after Homebrew renamed its services, so updates restart it with the new version.
 

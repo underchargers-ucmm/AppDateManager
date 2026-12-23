@@ -80,6 +80,9 @@ def selectors_writable(fd):
         return bool(watch.select(0.25))
 
 
+APPLE_TOOLS = ("/Library/Developer/CommandLineTools/usr/bin", "/Applications/Xcode.app/Contents/Developer/usr/bin")
+
+
 def isolated_environment(project, base, home):
     """Tools and public inputs only. No host network, Keychain IPC or ADB server socket comes with them."""
     tool_paths = set()
@@ -91,12 +94,15 @@ def isolated_environment(project, base, home):
     tool_paths.add(ROOT / "toolchains" / "node")
     path = [part for part in base["PATH"].split(os.pathsep) if pathlib.Path(part).is_absolute()
             and any(pathlib.Path(part).resolve().is_relative_to(allowed) for allowed in map(pathlib.Path, (*PORTABLE_READ, *tool_paths)))]
+    # Apple's git, make and clang in /usr/bin only look up the real ones, through Xcode files that stay closed here.
+    path = [place for part in [*path, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+            for place in ((*APPLE_TOOLS, part) if part == "/usr/bin" else (part,))]
     env = {name: value for name, value in base.items()
            if name in {"LANG", "LC_ALL", "USER", "LOGNAME"} or
            (name in {"ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME"} and pathlib.Path(value).resolve() in tool_paths)}
     env.update({name: value for name, value in project["env"].items() if name in project.get("public_inputs", {})})
     env.update(HOME=str(home), ZDOTDIR=str(home), TMPDIR=str(home), TERM="xterm-256color",
-               PATH=os.pathsep.join(dict.fromkeys(path + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])),
+               PATH=os.pathsep.join(dict.fromkeys(path)),
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", PYTHONUNBUFFERED="1",
                GRADLE_USER_HOME=str(home / ".gradle"), HISTFILE=os.devnull)
     if env.get("ANDROID_HOME"):
