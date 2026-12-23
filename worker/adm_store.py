@@ -214,13 +214,25 @@ def migrate_keychain(db):
                    (ident, project, "migrated", time.time()))
 
 
+def take_lock(lock, patience=.5):
+    """Status checks hold a lock for an instant. Only a lock that stays taken belongs to a running process."""
+    deadline = time.monotonic() + patience
+    while True:
+        try:
+            return fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.01)
+
+
 @contextlib.contextmanager
 def migration_worker_lock():
     # Older supported schedulers also take this lock and pass it to their child
     # supervisor. Hold it across the snapshot and the committed migration.
     with (ROOT / "worker.lock").open("a+") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            take_lock(lock)
         except BlockingIOError:
             raise MigrationError("An ADM worker or supervised command is active. Stop the worker and unload "
                                  "its launch agent before restarting this upgrade.") from None

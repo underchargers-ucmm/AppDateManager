@@ -16,6 +16,7 @@
 - Git, curl and pip work over HTTPS in the agent terminal. Its private-file rule also hid the public list of certificate authorities.
 - Git, make and clang from Apple run in the agent terminal, also when only listed commands may run.
 - Git gives up after two minutes without a byte and retries, and a good poll clears an earlier source error.
+- A status check can no longer stop a worker or upgrade that starts at the same moment.
 - ADM recognizes the Homebrew tunnel again after Homebrew renamed its services, so updates restart it with the new version.
 
 - Permission rules: allow, ask, ask on this Mac, or deny, by project, agent, operation, environment, resource and expiry. Existing grants are unchanged and no rule is added on upgrade.

@@ -570,7 +570,7 @@ def main():
         raise SystemExit("usage: adm_self_update.py run OPTIONS_JSON")
     with (folder() / "run.lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            store.take_lock(lock)
         except BlockingIOError:
             raise SystemExit("already running") from None
         Run(json.loads(sys.argv[2])).execute()

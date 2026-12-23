@@ -39,7 +39,7 @@ from adm_preflight import Blocked as ConfigurationBlocked
 from adm_process import Cancelled, Failed, Runner
 from adm_store import (ACTIVE, APP_ID, ROOT, SHA, SCHEMA_VERSION, SEALED, MigrationError, seal, backup_database, check_integrity,
                        contained, database, digest_file, encode,
-                       integer, project_row, put_setting, queue, save_project, setting)
+                       integer, project_row, put_setting, queue, save_project, setting, take_lock)
 
 HERE = pathlib.Path(__file__).resolve().parent
 LABEL = APP_ID + ".worker"
@@ -1002,7 +1002,7 @@ def run_worker(once=False, wait_lock=False):
     try:
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                take_lock(fd)
                 break
             except BlockingIOError:
                 if not wait_lock or STOP:
@@ -1044,11 +1044,8 @@ def ensure_worker(*, allow_update=False):
             if setting(db, "self_update_pending", None):
                 return
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (ROOT / "worker.lock").open("a+") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return
+    if worker_active():
+        return
     path = ROOT / "worker-output.log"
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "ab") as output:
         subprocess.Popen([sys.executable, str(HERE / "adm_worker.py"), "worker"], stdin=subprocess.DEVNULL,
@@ -1057,7 +1054,7 @@ def ensure_worker(*, allow_update=False):
 def lock_held(path):
     try:
         with path.open("r") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
         return True
     except FileNotFoundError:

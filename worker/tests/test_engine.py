@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -17,6 +18,7 @@ sys.path.insert(0, str(WORKER.parent))
 import adm_android
 import adm_expo
 import adm_process
+import adm_store
 
 class EngineTests(unittest.TestCase):
     def setUp(self):
@@ -240,6 +242,21 @@ else: sys.exit(2)
         self.assertEqual([job["state"] for job in results["jobs"]], ["skipped", "success"], [job["detail"] for job in results["jobs"]])
         self.assertIsNone(self.call("overview")["projects"][0]["poll_error"])  # A later good poll ends an earlier failure.
         self.assertEqual(len(results["artifacts"]), 1)
+
+    def test_a_status_check_does_not_stop_a_starting_worker(self):
+        """Checks held the worker lock for an instant. A worker that started then found it taken and gave up without a word."""
+        import fcntl
+        import adm_worker as worker
+        path = pathlib.Path(self.local.name) / "worker.lock"
+        path.touch()
+        with path.open() as check, path.open() as start:
+            fcntl.flock(check, fcntl.LOCK_SH)
+            self.assertFalse(worker.lock_held(path))  # Two checks at once do not mistake each other for a worker.
+            threading.Timer(.1, fcntl.flock, (check, fcntl.LOCK_UN)).start()
+            adm_store.take_lock(start)
+            self.assertTrue(worker.lock_held(path))
+            with path.open() as second, self.assertRaises(BlockingIOError):
+                adm_store.take_lock(second)
 
     def test_worker_lock_and_running_cancellation(self):
         project = self.save(commands={"unit": [sys.executable, "-u", "-c", "import time; print('started'); time.sleep(90)"]})
