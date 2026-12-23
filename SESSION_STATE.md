@@ -1,5 +1,14 @@
 # Repository Session State
 
+## Control Center Phase 1 — candidate source · 2026-12-23
+
+- Branch feat/control-center-phase1 from c4fece6. The owner's brief requires an isolated branch, an explicit exception to the main-only policy. Consolidation: merge fix/adm-0.5.21-replacement-and-ux into main first, then this branch, then delete both.
+- Done in source: health causes, tool catalog, read-only hints, permission rules with exact one-use approvals, optional Telegram owner channel, disk-aware queue, Settings → Approvals and Resources. See docs/CONTROL_CENTER_AUDIT.md and docs/SMART_PERMISSIONS.md.
+- Validated on Linux: full worker suite, TypeScript/Vite build, rendered UI checks against the real worker, and a grant comparison from c4fece6 state through upgrade and rollback.
+- Not validated: macOS build, launchd reload, Keychain storage of the bot token, a real Telegram chat, ChatGPT after Refresh. The Mac was not reachable from this session.
+- Not installed. No version bump. No Mac, project, emulator, grant or credential was touched.
+- Next: coordinator items listed in docs/CONTROL_CENTER_AUDIT.md, then version bump, native build and a separate installation approval.
+
 ## 0.5.21 candidate — repository replacement, routing diagnostics, workspace UI · 2026-12-22
 
 - Branch fix/adm-0.5.21-replacement-and-ux from 6f3c4cf. The owner's brief for this task requires an isolated branch, an explicit exception to the main-only policy. Consolidate into main after acceptance and delete the branch.

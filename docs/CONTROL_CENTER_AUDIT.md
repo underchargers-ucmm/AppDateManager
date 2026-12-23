@@ -1,0 +1,52 @@
+# Control Center audit and plan
+
+Source audit of commit `c4fece6` (ADM 0.5.21), 2026-12-23. It was done from source and Linux tests. The Mac was offline, so nothing here describes live state on the Mac.
+
+## Reported findings
+
+| Finding | Cause in source | Change |
+| --- | --- | --- |
+| `audit_intact: false` | Before `f26bfbe` (0.5.12) the tail reader read 8 KiB. A longer record made the next record start with `prev: null`. The session notes record 12 such gaps with every record hash correct. The gaps stay until the file rotates at 5 MiB. | `get_adm_health.audit` counts legacy gaps, altered records, broken links and unreadable lines. `audit_intact` stays false while gaps exist. A damaged line no longer crashes the health check. |
+| `login_agent: not_loaded` | One value covered two cases: the owner never enabled Start worker at login, or it is enabled and launchd did not load it. | `worker.login_service` reports `off` or `needs_reload`. Restart worker now reloads an enabled service. **Which case applies on the Mac is unconfirmed.** |
+| `settings_chat_form_supported: false` | Accurate. The connected client does not advertise MCP form elicitation. ADM cannot turn it on from the server. | Approval no longer depends on it. See [SMART_PERMISSIONS.md](SMART_PERMISSIONS.md). |
+| AI Supervisor tools missing in ChatGPT | The server always lists them. ChatGPT works from the tool list saved at the last Refresh. ADM gave the client nothing to compare with. | `get_adm_capabilities.tool_catalog` lists every tool, a revision, and the refresh steps. |
+| Repeated prompts (found during the audit) | One tool had annotations. OpenAI documents that a tool without `readOnlyHint` is treated as a write and asks for confirmation. | Tools that only read are now annotated. Takes effect after Refresh. |
+
+## Capability inventory
+
+| Area | State | Evidence and gap |
+| --- | --- | --- |
+| Desktop UI | Implemented | Tauri 2, React, shared components. No dark theme. Main bundle over 500 kB. |
+| MCP server | Implemented | Real stdio tests. Discovery gap fixed above. |
+| Worker and queue | Implemented | One serial queue, crash recovery, durable logs. Commands started with `host_job_start` run outside it. |
+| Permission profiles and grants | Implemented | Lacked ask, deny, expiry and scope. Added in Phase 1. |
+| AI Workspace and Supervisor | Incomplete | Advisory routing works in tests. One open question per project. No live signed-in round trip is recorded. |
+| Browser Lab, Web Lab | Implemented | Test runners with isolated profiles. Not a general browser. |
+| Device Lab | Implemented | Emulators, physical Android, diagnostics, evidence. |
+| Android builds | Implemented | Signing pins, artifact checks, APK recovery. |
+| iOS builds | Incomplete | Development signing, exact-device install, runtime monitor. No simulator management or TestFlight. |
+| File Manager, terminal | Implemented | Rooted file plans with undo, host shell, native Terminal. |
+| Key Manager | Implemented | Values stay in macOS Keychain. |
+| Source management | Implemented | Five source types, reviewed replacement. |
+| Cloud sync and leases | Implemented | Leases need a signed-in cloud account. |
+| Regression Guard | Implemented | Protected features, pinned baseline. |
+| Releases and self-update | Implemented | Exact approvals, rollback. No unified view. |
+| Embedded browser workspace | Missing | Phase 2. |
+| Integration Manager, Backend Control Center | Missing | Supabase plan reader only. |
+| QA Studio | Incomplete | Scenarios and evidence exist. No defects, coverage or readiness report. |
+| Scheduler | Missing | Source polling only. |
+| Recovery and handoff | Incomplete | Cloud session notes only. No local handoff record. |
+| Remote build agents | Missing | Phase 4. |
+| Cost monitor | Incomplete | Supabase only. |
+
+## Phase 1 status
+
+| Item | Source | Not done |
+| --- | --- | --- |
+| Audit, health, discovery | Done | Confirmation on the Mac |
+| Smart Permission Manager | Done | Rules editing in place |
+| Owner approval from a phone | Done, off by default | A real Telegram round trip |
+| Resource Manager foundations | Done | Reserving space for commands outside the queue; reviewed cleanup of shared caches; retention policy |
+| AI Coordinator reliability | Partly done: discovery, request routing, deduplication, receipts | Local handoff record, resume after disconnect, same-project conflict warnings, live acceptance |
+
+Next in Phase 1: the coordinator items above, then native macOS acceptance. Phase 2 starts with a check of how `WKWebView` child windows isolate remote pages from Tauri commands.

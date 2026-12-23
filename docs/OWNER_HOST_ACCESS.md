@@ -81,7 +81,7 @@ Settings → MCP access → Owner host access:
 - **Remotely registered projects → Revoke access**: removes a project registered over MCP from the profile scope it inherited, including legacy `--project` tunnels.
 - **ADM maintenance**: Update from main, Repair, Roll back, Recover install, Check health, with the live supervisor log.
 
-The audit log is hash-chained (`prev`/`hash`), rotated at 5 MiB (4 generations) and redacted; `get_adm_health.audit_intact` reports tampering.
+The audit log is hash-chained (`prev`/`hash`), rotated at 5 MiB (4 generations) and redacted; `get_adm_health.audit` separates known gaps written before 0.5.12 from altered records, broken links and unreadable lines. `audit_intact` is true only for an unbroken chain. The chain is not signed, so it does not prove who wrote a record.
 
 ## One-time bootstrap from 0.5.6
 

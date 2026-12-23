@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — Control Center Phase 1
+
+- Permission rules: allow, ask, ask on this Mac, or deny, by project, agent, operation, environment, resource and expiry. Existing grants are unchanged and no rule is added on upgrade.
+- An approval covers one exact call and is used once. Agents can request a missing operation; only the owner decides.
+- Optional approval from a paired private Telegram chat. Off by default.
+- Tools that only read are marked read-only, so clients that honor the hint stop asking for each status call. Refresh the ChatGPT connection to pick this up.
+- Health explains audit gaps and the login service. Restart worker reloads an enabled login service.
+- Builds wait for the project's minimum free storage and start by themselves. Settings → Resources shows disk, memory, waiting work and storage by type.
+
 ## 0.5.21 — repository replacement review, routing diagnostics and a tighter workspace
 
 - Local Git projects can recover from a changed repository identity in Projects. Review repository replacement compares the live repository with the accepted import. The owner approves that exact comparison locally, and ADM then runs the normal refresh. New commits, another swap or a configuration change after the review stop the approval. Unrelated history is refused.
