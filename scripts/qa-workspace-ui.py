@@ -315,6 +315,68 @@ def supervisor(page, fixture, out):
     expect(page.get_by_text("Chat assigned · sending off · shared")).to_have_count(2)
 
 
+def approvals(page, fixture, out):
+    """An agent call held by a rule, decided and closed through the real worker."""
+    fixture.ok("mcp_permissions_save", {"profile": "homebrew-arm", "revision": 0, "projects": {}, "scope": "*", "confirmed": True, "inherit": False,
+               "project_ids": [p["id"] for p in fixture.ok("overview")["projects"]], "changes": {"@member": True, "run_tests": True}})
+    code = """import json, sys, adm_policy as p
+try: print(json.dumps({"ran": p.gate({"source": "mcp", "profile": "homebrew-arm"}, sys.argv[1], "run_tests", "run_tests", {"sha": "a" * 40, "note": "x" * 300}, "s1", "Claude") or True}))
+except p.ApprovalRequired as e: print(json.dumps({"asked": e.request}))
+except ValueError as e: print(json.dumps({"refused": str(e)}))"""
+    agent = lambda: json.loads(subprocess.run([sys.executable, "-c", code, fixture.mobile], env=fixture.env, cwd=fixture.worker.parent,
+                                              capture_output=True, text=True, check=True).stdout)
+    assert agent() == {"ran": True}
+    nav(page, "Settings")
+    page.get_by_role("tab", name="Approvals").click()
+    rules = page.get_by_role("region", name="Permission rules")
+    expect(rules).to_contain_text("Every granted operation runs without asking")
+    rules.get_by_label("Then").select_option("allow")
+    expect(rules.get_by_role("button", name="Save rule")).to_be_disabled()
+    rules.get_by_label("Then").select_option("ask")
+    rules.get_by_label("When an agent wants to").select_option("run_tests")
+    rules.get_by_role("button", name="Save rule").click()
+    page.keyboard.press("Escape")
+    assert count(page, "policy_save") == 0
+    rules.get_by_role("button", name="Save rule").click()
+    confirm(page)
+    expect(rules.get_by_role("button", name="Remove rule: Ask me Run tests in all projects")).to_be_visible()
+    assert "asked" in agent()
+    nav(page, "Dashboard")
+    page.get_by_role("button", name="Review Permission for Mobile app").click()
+    request = page.get_by_role("article", name="Mobile app: Run tests")
+    expect(request).to_contain_text("a" * 40)
+    page.screenshot(path=out / "approval-request.png")
+    for width, height in SIZES:
+        page.set_viewport_size({"width": width, "height": height})
+        fits(page, ("approvals", width))
+        if width in (680, 1440):
+            page.screenshot(path=out / f"approvals-{width}.png", full_page=True)
+    page.set_viewport_size({"width": 1280, "height": 800})
+    request.get_by_role("button", name="Allow once").dblclick()
+    expect(request).to_have_count(0)
+    assert count(page, "policy_decide") == 1
+    assert len(agent()["ran"]) == 32 and "asked" in agent()
+    expect(request).to_be_visible(timeout=8000)
+    request.get_by_role("button", name="Reject").click()
+    expect(request).to_have_count(0)
+    assert "rejected" in agent()["refused"]
+    rules.get_by_role("button", name=re.compile("^Remove rule")).click()
+    confirm(page)
+    expect(rules).to_contain_text("No rules")
+    phone = page.get_by_role("region", name="Approve from your phone")
+    expect(phone.get_by_role("button", name="Connect Telegram")).to_be_disabled()
+    page.get_by_role("tab", name="Resources").click()
+    resources = page.get_by_role("region", name="Mac resources")
+    expect(resources).to_contain_text("Free disk")
+    resources.get_by_role("button", name="Measure storage").click()
+    expect(resources).to_contain_text("Release and build artifacts", timeout=20000)
+    page.screenshot(path=out / "resources.png")
+    for width, height in SIZES:
+        page.set_viewport_size({"width": width, "height": height})
+        fits(page, ("resources", width))
+    page.set_viewport_size({"width": 1280, "height": 800})
+
+
 def layout(page, fixture, out):
     pages = page.locator(".sidebar nav button").evaluate_all("nodes => nodes.map(n => n.getAttribute('aria-label'))")
     for project in ("", fixture.mobile):
@@ -360,7 +422,7 @@ def layout(page, fixture, out):
 
 
 def checks(page, fixture, out):
-    for step in (replacement, editor, supervisor, layout):
+    for step in (replacement, editor, supervisor, approvals, layout):
         step(page, fixture, out)
         print("passed:", step.__name__)
 

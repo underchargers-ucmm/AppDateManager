@@ -12,6 +12,8 @@ import {NavIcon, type IconName} from './nav-icon';
 import {ModuleInfo, ModuleSections, ModuleTitle} from './module-guide';
 import {inspectUi, interact, modalOpen, redactProjectsEvidence, remotePages, targetName, visualPages, type UiCommand} from './remote-ui';
 import {McpPermissions} from './mcp-permissions';
+import {PermissionRules} from './permission-rules';
+import {ResourceStatus} from './resources';
 import {AndroidSdk, NodeToolchain, ProjectEnvironment} from './toolchain';
 import {WorkspaceFiles} from './workspace-files';
 import {RegressionGuard} from './regression-guard';
@@ -230,7 +232,7 @@ function AppUpdates({blocked}: {blocked: boolean}) {
 
 function App() {
   const [page, setPage] = useState<Page>('Dashboard');
-  const [settingsStart, setSettingsStart] = useState<'Worker' | 'Templates' | 'MCP access'>('Worker');
+  const [settingsStart, setSettingsStart] = useState<'Worker' | 'Templates' | 'MCP access' | 'Approvals'>('Worker');
   const main = useRef<HTMLElement>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [projectId, setProjectId] = useState('');
@@ -524,9 +526,9 @@ function App() {
             <button className="quiet" onClick={() => go('Build History')}>View history <NavIcon label="Arrow" size={15}/></button></div>
             {showJobs(last)}
           </section>
-          <ApprovalInbox projects={projects} open={(target, project) => {
+          <ApprovalInbox projects={projects} open={(target, project, section) => {
             chooseProject(project ?? ''); setProjectTab('Overview');
-            if (target === 'Settings') setSettingsStart('MCP access');
+            if (target === 'Settings') setSettingsStart(section ?? 'MCP access');
             setPage(target);
           }}/>
         </div>
@@ -770,7 +772,9 @@ function App() {
           <div className="actions editor-footer"><button disabled={busy} onClick={() => void perform(() => adm('restart'), 'Worker restart requested.')}>Restart worker</button></div>
         </section>},
         {label: 'Updates', icon: 'OTA Updates', content: <AppUpdates blocked={allJobs.some(job => active.has(job.state))}/>},
-        {label: 'MCP access', icon: 'Shield', content: <McpPermissions projects={projects}/>},
+        {label: 'Approvals', icon: 'Shield', content: <PermissionRules projects={projects}/>},
+        {label: 'Resources', icon: 'Monitor', content: <ResourceStatus projects={projects}/>},
+        {label: 'MCP access', icon: 'Key Manager', content: <McpPermissions projects={projects}/>},
         {label: 'Cloud', icon: 'Cloud', content: <CloudSync projects={projects}/>},
         {label: 'Templates', icon: 'Projects', content:
           <section className="panel"><div className="section-heading"><ModuleTitle topic="Project templates" icon="Projects"/></div>

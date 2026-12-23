@@ -472,3 +472,10 @@ dialog.panel { max-height: 85vh; overflow-y: auto; }
 .ai-session-row { min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
 .ai-session-row .ai-field { margin-top: 8px; }
 .ai-session-row small { display: block; overflow-wrap: anywhere; }
+.permission-request { padding: 14px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.permission-values, .permission-facts { display: grid; gap: 6px; margin: 10px 0; }
+.permission-values { padding: 10px 12px; border-radius: 8px; background: var(--subtle); max-height: 260px; overflow: auto; }
+.permission-values > div, .permission-facts > div { display: grid; grid-template-columns: minmax(70px, 110px) minmax(0, 1fr); gap: 10px; }
+.permission-values dt, .permission-facts dt { color: var(--muted); font-size: 13px; }
+.permission-values dd, .permission-facts dd { margin: 0; }
+.permission-values code { white-space: pre-wrap; }
