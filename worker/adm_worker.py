@@ -823,7 +823,9 @@ def process(job, lock_fd):
         if prevent_sleep and sys.platform == "darwin":
             sleeper = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())], stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL)
-        detail = execute(job, runner, project, request)
+        import adm_resources
+        with adm_resources.measured(project["id"], job["kind"]):
+            detail = execute(job, runner, project, request)
         state = "skipped" if detail == "Commit already processed" else "success"
     except Exception as error:
         diagnostic = preflight.failure(error)
@@ -909,14 +911,21 @@ def claim(once=False):
             except sqlite3.IntegrityError:
                 continue
         workflow.skip_blocked(db, now)
-        job = db.execute("""SELECT * FROM jobs AS candidate WHERE state='queued' AND cancel=0 AND available<=?
+        import adm_resources
+        # A build without enough disk waits; work that needs little space goes ahead of it.
+        for job in db.execute("""SELECT * FROM jobs AS candidate WHERE state='queued' AND cancel=0 AND available<=?
                             AND (json_extract(candidate.request,'$.after_job') IS NULL OR EXISTS (
                               SELECT 1 FROM jobs AS parent WHERE parent.id=json_extract(candidate.request,'$.after_job')
                               AND parent.state='success'))
-                            ORDER BY (kind='auto'),id LIMIT 1""", (time.time(),)).fetchone()
-        if job:
-            db.execute("UPDATE jobs SET state='running',attempt=attempt+1,started=? WHERE id=?", (now, job["id"]))
-            return {**dict(job), "attempt": job["attempt"] + 1}
+                            ORDER BY (kind='auto'),id""", (time.time(),)).fetchall():
+            shortage = adm_resources.shortage(job)
+            if shortage:
+                if job["detail"] != shortage:
+                    db.execute("UPDATE jobs SET detail=? WHERE id=?", (shortage, job["id"]))
+                continue
+            detail = "" if job["detail"].startswith(adm_resources.WAITING) else job["detail"]
+            db.execute("UPDATE jobs SET state='running',attempt=attempt+1,started=?,detail=? WHERE id=?", (now, detail, job["id"]))
+            return {**dict(job), "attempt": job["attempt"] + 1, "detail": detail}
 
 def recover():
     private_inputs = ROOT / "private-process-inputs"
@@ -1933,6 +1942,9 @@ def call(action, data):
             if row is None:
                 raise ValueError("Job not found")
             return dict(row)
+    if action == "resources":
+        import adm_resources
+        return adm_resources.storage() if data.get("storage") else adm_resources.snapshot()
     if action == "job_diagnostic":
         return preflight.job_diagnostic(data["id"])
     if action == "self_update_prepare":

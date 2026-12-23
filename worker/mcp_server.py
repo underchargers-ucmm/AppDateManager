@@ -346,7 +346,7 @@ def get_adm_capabilities(ctx: Context) -> dict:
                              "owner_host_access", "host_files", "host_terminal", "host_jobs", "self_maintenance",
                              "service_control", "project_registration", "native_terminal", "crash_safe_self_update",
                              "mcp_health_probe", "diagnostic_log_catalog", "local_settings_review", "restricted_chat_settings_review", "delegated_routine_settings_review", "ai_decision_bridge", "ai_browser_profiles", "ai_chat_decisions",
-                             "permission_rules", "exact_call_approvals", "tool_catalog"],
+                             "permission_rules", "exact_call_approvals", "tool_catalog", "resource_status"],
             "owner_host_access": host.status(), "tool_catalog": tool_catalog(),
             "settings_chat_form_supported": chat_form_supported(ctx),
             "settings_delegated_projects": sorted(p for p, ops in current_access.items()
@@ -838,6 +838,16 @@ def get_system_diagnostics(project: str) -> dict:
             "tools": {name: bool(adm_android.tool(env, name, required=False)) for name in names},
             "qa_tools": adm_android.qa_tool_inventory(env),
             "bundle_version": START_VERSION}
+
+
+@read_tool
+def get_adm_resources(project: str, storage: bool = False) -> dict:
+    """Check disk, memory, CPU and active work before starting a build. storage adds folder sizes by class and is slower.
+    Builds queued through ADM wait for disk space and start by themselves. Only regenerable folders are safe to rebuild."""
+    scoped(project)
+    import adm_resources
+    result = adm_resources.snapshot(set(access()))
+    return {**result, "storage": adm_resources.storage()} if storage else result
 
 
 @mcp.tool()
