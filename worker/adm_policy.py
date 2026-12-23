@@ -51,6 +51,7 @@ CONSEQUENCE = {
     "write_project_file": "Changes a file in the development workspace.",
     "remove_test_media": "Removes test media from an assigned device.",
 }
+UNISOLATED = "Runs this project's Xcode and CocoaPods scripts without isolation, with everything your macOS user can reach."
 RECOVERY = {
     "delete_project_files": "Restore the files from ADM's cleanup history.",
     "manage_host_files": "Restore removed files from ADM's host cleanup history.",
@@ -269,9 +270,9 @@ def add(db, rows, row):
                       key=lambda r: r["created"])[:max(0, len(rows) - MAX_KEPT + 1)]:
         del rows[old["id"]]
     now = time.time()
-    risk = ("high" if row["operation"] in PROTECTED or row["hidden"] else "low" if row["operation"] in permissions.ROUTINE | permissions.READ else "medium")
+    risk = ("high" if row["operation"] in PROTECTED or row["hidden"] or row["unisolated"] else "low" if row["operation"] in permissions.ROUTINE | permissions.READ else "medium")
     row = {"id": uuid.uuid4().hex, **row, "created": now, "expires": now + TTL, "risk": risk,
-           "consequence": CONSEQUENCE.get(row["operation"], "Runs this tool with the values shown."),
+           "consequence": UNISOLATED if row["unisolated"] else CONSEQUENCE.get(row["operation"], "Runs this tool with the values shown."),
            "recovery": RECOVERY.get(row["operation"], "No automatic rollback. Check the result before allowing more."),
            "access_revision": permissions.development(db, row["project"])["revision"]}
     row["review_digest"] = digest(row)
@@ -287,8 +288,10 @@ def window_left(actor, project, operation, session):
     return max(1, int(rule["expires"] - time.time())) if rule and rule["mode"] == "allow" and rule["expires"] else None
 
 
-def gate(actor, project, operation, tool, arguments, session, client, reads=False):
-    """Return None to run, or a ticket to close with finish(). Otherwise raise with the next step."""
+def gate(actor, project, operation, tool, arguments, session, client, reads=False, unisolated=False):
+    """Return None to run, or a ticket to close with finish(). Otherwise raise with the next step.
+    unisolated marks a call that runs project code outside ADM's boundary: only an exact approval starts it."""
+    exact = unisolated or tool in ALWAYS_ASK
     agent, resources = agent_of(actor), touched(arguments)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -296,7 +299,7 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
         rule = match(active_rules(db, project), agent, project, operation, session, resources)
         mode = rule["mode"] if rule else "allow" if granted else None
         harmless = reads or tool == "host_job_cancel" or arguments.get("operation") in SAFE
-        if granted and mode == "allow" and (tool in ALWAYS_ASK or rule is None and operation in TIMED and not harmless):
+        if granted and mode == "allow" and (exact or rule is None and operation in TIMED and not harmless):
             mode = "ask"
         if mode == "deny":
             raise ValueError(f"The owner denied {named(operation)} here. Continue other work.")
@@ -331,7 +334,7 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
                 "arguments": text, "resource": [value for _, value in shown_resources(resources)] or [project],
                 "remote_text": len(json.dumps(text, ensure_ascii=False)) <= REMOTE_TEXT,
                 "reason": "", "current": f"{named(operation).capitalize()} is allowed, with your review of each call.",
-                "proposed": f"Run {tool} once with exactly these values.", "hidden": (hidden := conceals(arguments)),
+                "proposed": f"Run {tool} once with exactly these values.", "hidden": (hidden := conceals(arguments)), "exact": exact, "unisolated": unisolated,
                 "recommendation": "reject" if hidden else "once"})["id"]
     import adm_remote_approvals
     page = adm_remote_approvals.page()
@@ -370,7 +373,7 @@ def request_grant(actor, project, operation, reason, session, client):
             "project": project, "project_name": name, "operation": operation, "tool": "request_permission", "arguments": {},
             "resource": [project], "remote_text": True, "reason": shown(reason.strip()),
             "current": f"{name} does not allow {named(operation)} for this agent.",
-            "proposed": f"Allow {named(operation)} in {name} for this agent.", "hidden": False,
+            "proposed": f"Allow {named(operation)} in {name} for this agent.", "hidden": False, "exact": False, "unisolated": False,
             "recommendation": "session"}))
 
 
@@ -380,7 +383,7 @@ def choices(row, channel):
     options = ["session", "project", "reject"] if row["kind"] == "grant" else ["once", "session", "project", "reject"]
     if row["operation"] in TIMED:
         options = ["once", "window", "reject"] if row["kind"] == "call" else ["window", "reject"]
-    if row["hidden"] or row["tool"] in ALWAYS_ASK:
+    if row["hidden"] or row["exact"]:
         options = ["once", "reject"]
     if channel == "local_owner":
         return options
@@ -474,6 +477,9 @@ def unattended(db, project, actor):
         lasting = rule is None or rule["mode"] == "allow" and rule["expires"] is None and rule["session"] == rule["resource"] == "*"
         if lasting and not narrow:
             result.add(operation)
+    import adm_ios
+    if adm_ios.configured(project_row(db, project)):  # An older version starts iOS builds under the same grant.
+        result -= {"start_build", "retry_build"}
     return result
 
 

@@ -238,7 +238,7 @@ def open_session(project, name="ADM", cwd=None, tab=False, actor="mcp"):
         (path / rc).write_text(content)
     if isinstance(BACKEND, AppleTerminal):
         require("guarded")
-    (path / "profile.sb").write_text(guard_profile(ROOT, pathlib.Path.home().resolve(), session=path, tools=trusted()))
+    (path / "profile.sb").write_text(guard_profile(ROOT, pathlib.Path.home().resolve(), session=path, tools=trusted(), simulators=True))
     title = f"ADM · {str(name)[:40]}"
     command = BACKEND.launch_command(path, session, cwd)
     existing = [state(r) for r in records(project) if r.get("window") and not r.get("closed")]

@@ -4,14 +4,18 @@
 Usage: python3 scripts/native-acceptance.py REPORT.json [--quick]
 Run it from a clean, separate checkout. All ADM state lives in a temporary folder. The installed app, its database,
 grants, Keychain items, emulators, simulators and projects are not opened or changed. --quick skips tests and the build.
-Exit code 0 means every required step passed. The report never contains command output beyond short error text.
+The isolation test briefly asks launchd and Apple Events to do something harmless. If macOS shows a permission prompt for
+it, deny it: that prompt itself means the request got further than it should.
+Exit code 0 means every required step passed. The report holds only short error text and Git's own redacted trace.
 """
 import argparse
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,6 +25,78 @@ ROOT = Path(__file__).resolve().parents[1]
 LIVE = Path.home() / "Library/Application Support/com.underchargers.appdatemanager"
 
 
+GIT = ["git", "ls-remote", "https://github.com/expo/expo.git", "HEAD"]
+# One suspect at a time. If Git works without a rule, that rule caused the hang.
+SUSPECTS = {
+    "keychain services": lambda line: "SecurityServer" in line,
+    "keychain files": lambda line: "Library/Keychains" in line and "file-read-data" in line,
+    "unix sockets": lambda line: "unix-socket" in line,
+    "ssh to this Mac": lambda line: "localhost:22" in line,
+    "launcher programs": lambda line: "/bin/launchctl" in line,
+    "startup files and tools": lambda line: "LaunchAgents" in line,
+    "private state": lambda line: line.startswith("(deny file-read-data file-write*"),
+    "parent folder renames": lambda line: "file-write-unlink" in line,
+    "apple events, open and launchd": lambda line: any(name in line for name in ("appleevent-send", "lsopen", "job-creation")),
+    "simulators": lambda line: "CoreSimulator" in line,
+    "every rule together": lambda line: line.startswith(("(deny", "(allow")) and line != "(allow default)",
+}
+
+
+def attempt(argv, timeout, env=None, cwd=ROOT):
+    """(worked, seconds, last error text). A timeout is an answer here, not an exception."""
+    started = time.time()
+    env = {"GIT_TERMINAL_PROMPT": "0", **(env or os.environ)}
+    done = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, start_new_session=True)
+    try:
+        text = done.communicate(timeout=timeout)[1]
+        worked = done.returncode == 0
+    except subprocess.TimeoutExpired:
+        os.killpg(done.pid, signal.SIGKILL)  # Git's helper process hangs on its own otherwise.
+        worked, text = False, done.communicate()[1] + "\n[timed out]"
+    return worked, round(time.time() - started, 1), text
+
+
+def git_diagnosis(sandbox, control):
+    """Why does Git fail inside the boundary when it works outside it?"""
+    wrapped = sandbox.guarded(GIT)
+    profile, rest = wrapped[2], wrapped[3:]
+    traced = {**os.environ, "GIT_TRACE": "1", "GIT_TRACE_CURL": "1", "GIT_TRACE_CURL_NO_DATA": "1", "GIT_TERMINAL_PROMPT": "0"}
+    _, _, trace = attempt(wrapped, 25, traced)
+    found = {"without isolation": control, "causes": []}
+    for name, matches in SUSPECTS.items():
+        lines = [line for line in profile.splitlines() if not matches(line)]
+        worked, seconds, _ = attempt([sandbox.SANDBOX, "-p", "\n".join(lines), *rest], 25)
+        if worked:
+            found["causes"].append({"works without": name, "seconds": seconds})
+    for name, extra in (("your Git settings", {"GIT_CONFIG_GLOBAL": os.devnull}), ("system Git settings", {"GIT_CONFIG_NOSYSTEM": "1"})):
+        worked, seconds, _ = attempt(wrapped, 25, {**os.environ, **extra})
+        if worked:
+            found["causes"].append({"works without": name, "seconds": seconds})
+    private = re.compile(r"authorization|cookie|token|password", re.I)
+    found["trace"] = [line[-200:] for line in trace.splitlines() if not private.search(line)][-15:]
+    log = subprocess.run(["/usr/bin/log", "show", "--last", "6m", "--style", "compact", "--predicate", 'eventMessage CONTAINS "deny("'],
+                         capture_output=True, text=True, timeout=120).stdout
+    found["denied"] = sorted({re.sub(r"^.*?Sandbox: ", "", line)[:160] for line in log.splitlines() if re.search(r"Sandbox: (git|curl|ssh)", line)})[:25]
+    return found
+
+
+def invalid_rules(sandbox, profile):
+    """sandbox-exec rejects a whole profile for one bad line. Name the line."""
+    bad, rule = [], ""
+    for line in profile.splitlines()[1:]:
+        if line.startswith(";") or not line.strip():
+            continue
+        rule = (rule + " " + line).strip()
+        if re.sub(r'#?"[^"]*"', "", rule).count("(") != re.sub(r'#?"[^"]*"', "", rule).count(")"):
+            continue  # A rule that spans lines.
+        worked, _, text = attempt([sandbox.SANDBOX, "-p", "(version 1)(allow default)" + rule, "/usr/bin/true"], 10)
+        if not worked and "execvp" not in text and not rule.startswith(("(deny default", "(deny process-exec")):
+            bad.append(rule[:160] + " :: " + text.strip()[-120:])
+        rule = ""
+    return bad
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("report", type=Path)
@@ -28,7 +104,7 @@ def main():
     args = parser.parse_args()
     if sys.platform != "darwin":
         raise SystemExit("Run this on the Mac.")
-    results = []
+    results, diagnostics = [], {}
     with tempfile.TemporaryDirectory(prefix="adm-acceptance-") as folder:
         state = Path(folder).resolve() / "state"
         os.environ.update(ADM_DATA_DIR=str(state), ADM_NATIVE_TERMINAL="off", PYTHONPATH=str(ROOT / "worker"), PYTHONDONTWRITEBYTECODE="1")
@@ -48,18 +124,31 @@ def main():
             return passed
 
         def command(*argv, timeout=1800, **options):
-            done = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=timeout, **options)
+            options.setdefault("stdin", None if "input" in options else subprocess.DEVNULL)
+            done = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=timeout, **{k: v for k, v in options.items() if v is not None})
             if done.returncode:
                 raise ValueError(f"exit {done.returncode}: " + (done.stdout + done.stderr)[-1200:])
             return (done.stdout.strip().splitlines() or [""])[-1][:300]
 
         def isolation(kind):
-            escapes = sandbox.self_test(kind)
+            raw = []
+            escapes = sandbox.self_test(kind, raw)
             if escapes:
+                diagnostics[kind + " isolation"] = raw
                 raise ValueError("escapes that worked: " + ", ".join(escapes))
             return "no escape worked"
 
         step("clean source", lambda: command("git", "diff", "--quiet", "HEAD") or command("git", "rev-parse", "HEAD"))
+        rules = {"scoped": sandbox.policy(ROOT, Path(folder), (), network="internet_and_local"),
+                 "guarded": sandbox.guard_profile(state, Path.home().resolve(), tools=sandbox.trusted())}
+
+        def valid(kind):
+            bad = invalid_rules(sandbox, rules[kind])
+            if bad:
+                raise ValueError("macOS does not accept: " + " | ".join(bad))
+            return "every rule accepted"
+        for kind in rules:
+            step(f"profile rules: {kind}", lambda kind=kind: valid(kind))
         scoped = step("isolation: scoped terminal", lambda: isolation("scoped"))
         guarded = step("isolation: guarded commands", lambda: isolation("guarded"))
         # Ordinary tools must still work inside the boundaries, or builds would break after installing.
@@ -67,7 +156,18 @@ def main():
             work = Path(folder) / "work"
             work.mkdir()
             inside = lambda *argv, **options: command(*sandbox.guarded(argv), **options)
-            step("guarded: git over https", lambda: inside("git", "ls-remote", "https://github.com/expo/expo.git", "HEAD", timeout=60))
+            control = attempt(GIT, 60)
+
+            def git_inside():
+                worked, seconds, text = attempt(sandbox.guarded(GIT), 60)
+                if worked:
+                    return f"{seconds}s inside, {control[1]}s outside"
+                if not control[0]:
+                    raise ValueError("Git fails the same way without isolation, so this is the network or Git's own settings: " + control[2][-300:])
+                diagnostics["git"] = git_diagnosis(sandbox, f"works in {control[1]}s")
+                raise ValueError("Works outside and fails inside. Causes found: " + json.dumps(diagnostics["git"]["causes"]))
+            step("git over https without isolation", lambda: f"{control[1]}s" if control[0] else (_ for _ in ()).throw(ValueError(control[2][-300:])))
+            step("guarded: git over https", git_inside)
             step("guarded: npm install", lambda: inside("/bin/sh", "-c", f"cd '{work}' && npm init -y >/dev/null && npm install --no-audit --no-fund left-pad@1.3.0", timeout=180))
             for tool, argv in (("java", ["java", "-version"]), ("gradle", ["gradle", "--version"])):
                 if shutil.which(tool):
@@ -77,6 +177,15 @@ def main():
                 step("guarded: nested sandbox (Xcode script and package builds)", lambda: inside(
                     "/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true", timeout=30), required=False)
         if scoped:
+            clean = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "HOME": folder, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+            online = sandbox.policy(ROOT, Path(folder), (), write_project=False, network="internet")
+
+            def scoped_git():
+                worked, seconds, text = attempt([sandbox.SANDBOX, "-p", online, *GIT], 60, clean)
+                if not worked:
+                    raise ValueError(f"after {seconds}s: " + text[-400:])
+                return f"{seconds}s"
+            step("scoped: git over https", scoped_git)
             step("scoped: node and npm run", lambda: command(sandbox.SANDBOX, "-p", sandbox.policy(ROOT, Path(folder), (), write_project=False),
                                                              "/bin/bash", "-c", "node --version && npm --version", env={
                                                                  "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "HOME": folder}, timeout=60))
@@ -92,7 +201,7 @@ def main():
                                                              input=json.dumps({"action": "overview"}), timeout=60))
     passed = all(row["passed"] for row in results if row["required"])
     args.report.write_text(json.dumps({"passed": passed, "macos": platform.mac_ver()[0], "machine": platform.machine(),
-                                       "python": platform.python_version(), "finished": time.time(), "steps": results}, indent=1))
+                                       "python": platform.python_version(), "finished": time.time(), "steps": results, "diagnostics": diagnostics}, indent=1))
     print("Report:", args.report)
     raise SystemExit(0 if passed else 1)
 

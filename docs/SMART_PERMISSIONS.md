@@ -32,9 +32,9 @@ A rule can be limited by project, agent connection, operation, environment, reso
 
 A window belongs to one agent connection. Shells and jobs started inside it end with it. Host file changes and registering a project follow the same rule. Installing, repairing or rolling back ADM always asks for that exact action.
 
-**Protected places.** Agent-started commands cannot reach ADM's database, approvals, audit log and backups, the ADM app, the login Keychain, login items, shell startup files, Git and npm settings in your home folder, Homebrew and SDK programs, or Git hooks and config in ADM's checkouts. They cannot use `launchctl`, `open`, `osascript`, `security`, `sudo` or `crontab`. Project scripts run by ADM's own tests and builds have the same limits, because an agent can write those scripts.
+**Protected places.** Agent-started commands cannot reach ADM's database, approvals, audit log and backups, the ADM app, the login Keychain, login items, shell startup files, Git and npm settings in your home folder, Homebrew and SDK programs, or Git hooks and config in ADM's checkouts. They cannot use `launchctl`, `open`, `osascript`, `security`, `sudo` or `crontab`, and the scoped terminal cannot either. They cannot connect to other programs' Unix sockets (Docker, tmux, Watchman, an editor), and Gradle uses its own background process instead of one started outside. Project scripts cannot use simulators; a command you approve for the host terminal can. Project scripts run by ADM's own tests and builds have the same limits, because an agent can write those scripts.
 
-**ADM tests this on your Mac.** Before first use, and after each macOS or ADM update, it runs real escape attempts in throwaway folders. If one works, agent commands are refused and Settings → Approvals names it.
+**ADM tests this on your Mac.** Before first use, and after each macOS or ADM update, it runs real escape attempts in throwaway folders. One pass leaves out the list of blocked programs and checks only what changed outside, so the result does not depend on that list. If one works, agent commands are refused and Settings → Approvals names it.
 
 ## Approve from your phone
 
@@ -57,8 +57,9 @@ Versions before 0.5.22 cannot follow these rules, so they must not get the chanc
 
 ## Limits
 
-- **iOS builds are not isolated yet.** `pod install` and `xcodebuild` need the Keychain to sign, and Xcode starts its own sandbox. Simulators can also start programs outside the boundary. An agent that can change an iOS project and start its build could reach your macOS user. Do not grant `start_build` on an iOS project to an agent you would not give the host terminal.
+- **iOS builds are not isolated yet.** `pod install` and `xcodebuild` need the Keychain to sign, and Xcode starts its own sandbox. Simulators can also start programs outside the boundary. An agent that can change an iOS project and start its build could reach your macOS user. So every iOS build an agent starts or retries needs your approval of that exact call. No grant, rule or time window covers it, and rolling back to an older version withholds builds for iOS projects.
 - Isolation relies on Apple's `sandbox-exec`, which Apple marks as deprecated. A separate macOS user for agents would be stronger, but it needs an administrator and a second toolchain setup.
+- Tools that rely on a Unix socket in a shared folder, such as the Nx or Watchman background process, do not work inside these boundaries. The same goes for SSH agents other than the one macOS provides.
 - Some project tools write Git settings during install. Husky, for example, cannot register its hooks inside these boundaries.
 - The agent is identified by its saved MCP profile. The client name is only what the client claims. ChatGPT and Claude need separate profiles to have separate rules.
 - ADM cannot turn off confirmations that ChatGPT, Claude, macOS or a provider shows.

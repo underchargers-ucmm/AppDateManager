@@ -210,7 +210,7 @@ class Session:
             resize(slave, data.get("rows", 24), data.get("columns", 100))
             self.process = subprocess.Popen(
                 [sys.executable, str(HERE), "guard-host", str(read), str(self.lifetime),
-                 *guarded([adm_host.shell(data.get("shell")), "-l", "-i"])],
+                 *guarded([adm_host.shell(data.get("shell")), "-l", "-i"], simulators=True)],
                 cwd=cwd, env=adm_host.environment(data.get("env")), start_new_session=True, pass_fds=(read,),
                 stdin=slave, stdout=slave, stderr=slave)
         except BaseException:

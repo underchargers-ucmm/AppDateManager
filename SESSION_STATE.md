@@ -6,9 +6,13 @@
 - Status by item: docs/CONTROL_CENTER_AUDIT.md. Behavior and limits: docs/SMART_PERMISSIONS.md. Repository visibility: docs/PRIVATE_REPOSITORY.md. Phase 2 devices: docs/DEVICE_LAB_UNIFIED.md.
 - Owner decisions, Dec 23: Telegram stays optional and off. Remote approval goes through ADM first. Scoped terminal needs no approval; host terminal is timed. Rollback must fail closed. Prepare private visibility but do not switch it.
 - Validated on Linux: worker suite, TypeScript/Vite, rendered desktop checks, approval page, approval SQL on a disposable PostgreSQL 16, an upgrade by the real 0.5.21 updater, and a rollback to the real 0.5.21 worker.
-- **Not validated:** anything on macOS. That includes the isolation self-test, builds inside the boundary, the native bundle and launchd. The Mac was not connected to this session.
+- **First native run on 8ab2f14 failed** (macOS 26.6.2, ARM64, run by the owner through ChatGPT; 353 passed, 1 failed, 14 skipped). Scoped terminal: use_launchd and send_apple_event. Guarded Git over HTTPS timed out. Passed: frontend, cargo check, native bundle, signature, bundle worker start.
+- Correction, Linux-tested only: scoped profile blocks launcher programs; self-test adds an effects pass without that block; Unix sockets, outside Gradle and Kotlin daemons and simulators are closed to project scripts; agent iOS builds need an exact approval each time. The Git cause is still unknown. scripts/native-acceptance.py now compares Git outside and inside, then names the rule group.
+- Linux results for the correction: worker suite 413 passed, 4 skipped, 96 subtests; TypeScript/Vite build; all six rendered UI groups. Three timing faults in scripts/qa-workspace-ui.py were fixed; no product code was involved.
+- **Not validated on macOS:** the correction above, and an Android build inside the boundary. This session has never reached the Mac.
+- Owner, Dec 23: phone approvals stay off. Do not apply the Cloud migration or host the approval page.
 - Not installed. No hosted migration applied. No Mac, project, emulator, grant or credential was touched.
-- Next: scripts/native-acceptance.py on the Mac, fix what it finds, then one installation approval request.
+- Next: second scripts/native-acceptance.py run on the Mac, fix what it finds, then one installation approval request.
 
 ## 0.5.21 candidate — repository replacement, routing diagnostics, workspace UI · 2026-12-22
 

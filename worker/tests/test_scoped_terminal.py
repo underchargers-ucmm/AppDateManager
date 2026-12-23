@@ -75,6 +75,8 @@ class SelfTestTests(Case):
             self.assertTrue({"read_private_state", "write_private_state", "create_private_state", "hardlink_private_state",
                              "symlink_private_state", "move_private_state", "plant_shell_startup", "replace_trusted_tool"} <= set(escapes), escapes)
         self.assertTrue({"write_outside", "read_outside", "write_git_hook", "reach_local_service"} <= set(sandbox.self_test("scoped")))
+        if __import__("shutil").which("nc"):
+            self.assertIn("reach_unix_socket", sandbox.self_test("guarded"))
 
     def test_a_profile_that_does_not_start_is_not_a_pass(self):
         self.fake.write_text("#!/bin/bash\nexit 65\n")
@@ -107,6 +109,84 @@ class SelfTestTests(Case):
         self.replace(sandbox, "SANDBOX", "/usr/bin/sandbox-exec")
         for kind in ("scoped", "guarded"):
             self.assertEqual(sandbox.self_test(kind), [], kind)
+
+
+    def test_both_profiles_refuse_the_launcher_programs_after_every_allow(self):
+        scoped_profile = sandbox.policy("/w", "/h", (), network="internet_and_local")
+        guard = sandbox.guard_profile(pathlib.Path("/s"), pathlib.Path("/h"))
+        for profile in (scoped_profile, guard):
+            deny = profile.index('(deny process-exec (literal "/bin/launchctl")')
+            self.assertGreater(deny, profile.rfind("(allow process-exec"))
+            self.assertIn('"/usr/bin/osascript"', profile[deny:])
+
+    def test_unix_sockets_are_closed_by_kind_not_by_path_filters(self):
+        # On macOS 26 a literal or subpath filter does not match a Unix socket, so it would protect nothing.
+        for profile in (sandbox.policy("/w", "/h", (), network="internet"), sandbox.guard_profile(pathlib.Path("/s"), pathlib.Path("/h"))):
+            for line in profile.splitlines():
+                if "network-outbound" in line:
+                    self.assertNotRegex(line, r"network-outbound \((literal|subpath|regex)")
+        self.assertIn("(deny network-outbound (remote unix-socket))", sandbox.guard_profile(pathlib.Path("/s"), pathlib.Path("/h")))
+
+    def test_the_second_pass_removes_only_the_program_list(self):
+        """It proves the system itself refuses launchd and Apple Events, for code that does not need those programs."""
+        for build in (lambda **o: sandbox.policy("/w", "/h", (), network="internet", **o),
+                      lambda **o: sandbox.guard_profile(pathlib.Path("/s"), pathlib.Path("/h"), **o)):
+            full, bare = build(), build(launchers=True)
+            self.assertEqual(set(full.splitlines()) - set(bare.splitlines()), {sandbox.NO_LAUNCHERS})
+
+    def test_project_scripts_cannot_use_simulators_and_owner_windows_can(self):
+        with patch.object(sandbox.sys, "platform", "darwin"), patch.dict(sandbox._passed, {"guarded": True}):
+            self.assertIn("CoreSimulatorService", sandbox.guarded(["true"])[2])
+            self.assertNotIn("CoreSimulatorService", sandbox.guarded(["true"], simulators=True)[2])
+
+    def test_guarded_gradle_does_not_join_a_daemon_outside_the_boundary(self):
+        with patch.object(sandbox.sys, "platform", "darwin"), patch.dict(sandbox._passed, {"guarded": True}), \
+                patch.dict(os.environ, {"GRADLE_OPTS": "-Xmx1g"}):
+            argv = sandbox.guarded(["/bin/sh", "-c", 'echo "$GRADLE_OPTS|$1"', "sh", "two words"])
+            output = subprocess.run(argv, capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(output, f"-Xmx1g -Dorg.gradle.daemon.registry.base={pathlib.Path.home().resolve() / '.gradle/adm-daemon'}|two words")
+        self.assertIn(".gradle/daemon", argv[2])
+
+
+class IosBuildTests(Case):
+    """Xcode builds are not isolated, so no standing permission may start one."""
+    def setUp(self):
+        super().setUp()
+        permissions.save(PROFILE, {self.a: ["start_build", "retry_build", "run_tests"]}, 1)
+
+    def test_every_ios_build_needs_its_own_decision(self):
+        import mcp_server as server
+        for name, value in (("PROFILE", PROFILE), ("START_VERSION", server.bundle_version())):
+            self.replace(server, name, value)
+        queued = []
+        self.replace(server, "worker_call", lambda action, data: queued.append((action, data)) or 7)
+        policy.save_rule({"mode": "allow", "project": self.a, "operation": "start_build"}, True)
+        server.start_build(self.a, "a" * 40)
+        self.assertEqual(len(queued), 1)
+        with store.database() as db:
+            project = store.project_row(db, self.a)
+            ios = store.queue(db, project, "build", {"sha": "a" * 40, "format": "ios-app"})
+            apk = store.queue(db, project, "build", {"sha": "b" * 40, "format": "apk"})
+        for start in (lambda: server.start_build(self.a, "a" * 40, format="ios-app"), lambda: server.retry_build(ios),
+                      lambda: server.queue_project_checks(self.a, "a" * 40, ["tests", "build"], "ios-app")):
+            with self.assertRaises(policy.ApprovalRequired):
+                start()
+        self.assertEqual(len(queued), 1)
+        server.retry_build(apk)
+        server.queue_project_checks(self.a, "a" * 40, ["tests"], "ios-app")
+        row = next(row for row in policy.requests() if row["operation"] == "start_build")
+        self.assertEqual((policy.choices(row, "local_owner"), row["risk"]), (["once", "reject"], "high"))
+        self.assertIn("without isolation", row["consequence"])
+
+    def test_an_older_version_does_not_get_ios_builds_back(self):
+        with store.database() as db:
+            self.assertIn("start_build", policy.unattended(db, self.a, self.actor))
+            project = store.project_row(db, self.a)
+            store.save_project(db, {**project, "adapter": "expo", "env": {
+                "IOS_BUNDLE_IDENTIFIER": "com.example.app", "IOS_DEVELOPMENT_TEAM": "ABCDE12345",
+                "IOS_DEVICE_UDID": "0" * 40, "IOS_SCHEME": "App"}})
+            kept = policy.unattended(db, self.a, self.actor)
+        self.assertEqual(kept & {"start_build", "retry_build", "run_tests"}, {"run_tests"})
 
 
 class BoundaryTests(Case):

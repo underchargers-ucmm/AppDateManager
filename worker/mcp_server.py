@@ -57,6 +57,7 @@ mcp = AdmServer("AppDateManager")
 # Use it only for tools that change nothing in a project, on the host or in ADM settings.
 read_tool = mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
 WRITES = permissions.OPERATIONS
+IOS = "ios-app"
 ALLOWED = set()
 PROJECTS = set()
 PROFILE = None
@@ -95,14 +96,14 @@ START_VERSION = bundle_version()
 policy.SESSION = uuid.uuid4().hex  # One MCP connection. "Allow for this session" ends with it.
 
 
-def permit(tool, project):
+def permit(tool, project, unisolated=False):
     """Apply the owner's rules once per call. An approval used here cannot be used again."""
     active = CALL.get() or {"tool": tool, "arguments": {"project": project}, "client": None, "passed": {}}
     if (tool, project) not in active["passed"]:
         import adm_handoff
         adm_handoff.note_activity(project, caller(), policy.SESSION, active["client"], active["tool"])
         active["passed"][tool, project] = policy.gate(caller(), project, tool, active["tool"], active["arguments"],
-                                                      policy.SESSION, active["client"], reads=reads_only(active["tool"]))
+                                                      policy.SESSION, active["client"], reads=reads_only(active["tool"]), unisolated=unisolated)
 
 
 def reads_only(name):
@@ -110,9 +111,9 @@ def reads_only(name):
     return bool(tool and tool.annotations and tool.annotations.readOnlyHint)
 
 
-def grant(tool, project):
+def grant(tool, project, unisolated=False):
     scoped(project)
-    permit(tool, project)
+    permit(tool, project, unisolated)
 
 
 def current(project):
@@ -179,8 +180,8 @@ def run_tests(project: str, sha: str | None = None) -> int:
 
 @mcp.tool()
 def start_build(project: str, sha: str | None = None, format: str = "apk", qa_overrides: dict[str, str] | None = None) -> int:
-    """Queue a local build using stored project configuration; ios-app selects a development-signed iPhone archive. qa-apk enables Expo test listings for this job only."""
-    grant("start_build", project)
+    """Queue a local build using stored project configuration; ios-app selects a development-signed iPhone archive and always needs the owner's approval, because Xcode runs without isolation. qa-apk enables Expo test listings for this job only."""
+    grant("start_build", project, unisolated=format == IOS)
     return call("queue", {"project": project, "kind": "build", "sha": sha, "format": format, "qa_overrides": qa_overrides})
 
 @mcp.tool()
@@ -245,7 +246,7 @@ async def wait_for_project_job(project: str, job: int, timeout_seconds: int = 15
 def queue_project_checks(project: str, sha: str, steps: list[str], format: str = "apk") -> dict:
     """Start an ordered, stop-on-failure preflight, test, or local build chain at one Git SHA. qa-apk enables Expo test listings only for these stages."""
     for step in workflow.stages(steps):
-        grant(workflow.STAGE_GRANTS[step], project)
+        grant(workflow.STAGE_GRANTS[step], project, unisolated=step == "build" and format == IOS)
     return call("queue_project_checks", {"project": project, "sha": sha, "steps": steps, "format": format})
 
 
@@ -1146,7 +1147,9 @@ def run_preflight(project: str, sha: str | None = None, format: Literal["apk", "
 @mcp.tool()
 def retry_build(job: int) -> int:
     """Requeue a failed/cancelled routine job with its original pinned inputs."""
-    grant("retry_build", job_status(job)["project"])
+    with database() as db:
+        row = db.execute("SELECT request FROM jobs WHERE id=?", (job,)).fetchone()
+    grant("retry_build", job_status(job)["project"], unisolated=bool(row) and json.loads(row["request"]).get("format") == IOS)
     return call("retry", {"id": job})
 
 

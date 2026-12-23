@@ -530,7 +530,7 @@ def run(project, command, cwd=None, timeout=120, shell_name="zsh", env=None, std
     folder = directory(cwd)
     started = time.time()
     audit(project, "command", command=redact(command), cwd=str(folder))
-    process = subprocess.Popen(guarded([shell(shell_name), "-lc", command]), cwd=folder, env=environment(env),
+    process = subprocess.Popen(guarded([shell(shell_name), "-lc", command], simulators=True), cwd=folder, env=environment(env),
                                stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try:
@@ -564,7 +564,7 @@ def start_job(project, command, cwd=None, name="", shell_name="zsh", env=None, t
     folder = pathlib.Path(cwd) if scoped else directory(cwd)
     import adm_resources
     adm_resources.reserve(needs_gib)
-    argv, variables = scoped or (guarded([shell(shell_name), "-lc", command]), environment(env))
+    argv, variables = scoped or (guarded([shell(shell_name), "-lc", command], simulators=True), environment(env))
     identifier = uuid.uuid4().hex[:16]
     meta = {"id": identifier, "project": project, "name": str(name)[:80], "command": redact(command),
             "cwd": str(folder), "started": time.time(), "state": "running", "timeout": timeout,

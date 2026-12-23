@@ -74,7 +74,7 @@ class Fixture:
 
     def start(self):
         # Owned here, so the queue never leaves a detached worker behind.
-        self.process = subprocess.Popen([sys.executable, str(self.worker), "worker"], env=self.env, cwd=self.worker.parent,
+        self.process = subprocess.Popen([sys.executable, str(self.worker), "worker", "--wait-lock"], env=self.env, cwd=self.worker.parent,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         while not self.ok("overview")["worker"]:
             time.sleep(.2)
@@ -383,6 +383,7 @@ except ValueError as e: print(json.dumps({"refused": str(e)}))"""
     assert count(page, "scoped_terminal_save") == 1
     terminal.get_by_role("button", name="Save boundaries").click()
     confirm(page)
+    expect(page.get_by_text("Terminal boundaries saved.").first).to_be_visible()  # The save runs after the dialog closes.
     expect(terminal.get_by_role("alert")).to_have_count(0)
     boundaries = fixture.ok("scoped_terminal_status", {"project": fixture.mobile})
     assert boundaries["enabled"] and boundaries["commands"] == ["node", "npm"] and boundaries["network"] == "off", boundaries
@@ -470,7 +471,7 @@ def main():
         try:
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(**({"executable_path": args.chromium} if args.chromium else {}))
-                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page = browser.new_page(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")  # Contrast is not read halfway through a color change.
                 page.add_init_script(SHIM)
                 page.goto(f"http://127.0.0.1:{server.server_port}")
                 expect(page.locator(".sidebar")).to_be_visible()

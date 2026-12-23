@@ -42,7 +42,9 @@ TOOLS = tuple(f"{prefix}/{name}" for prefix in ("/opt/homebrew", "/usr/local")
               for name in ("bin", "sbin", "lib", "opt", "etc", "Cellar", "Frameworks", "Library", "Homebrew"))
 LAUNCHERS = ("/bin/launchctl", "/usr/bin/osascript", "/usr/bin/open", "/usr/bin/crontab", "/usr/bin/at", "/usr/bin/batch",
              "/usr/bin/security", "/usr/bin/sudo", "/usr/bin/login", "/usr/bin/su", "/usr/bin/automator", "/usr/bin/shortcuts")
-KEYCHAIN = ("com.apple.SecurityServer", "com.apple.securityd.xpc", "com.apple.secd")
+KEYCHAIN = ("com.apple.SecurityServer", "com.apple.securityd.xpc", "com.apple.securityd.systemkeychain", "com.apple.secd")
+# simctl can start a program that does not inherit this boundary, so project scripts do not get it.
+SIMULATORS = '(deny mach-lookup (global-name "com.apple.CoreSimulator.CoreSimulatorService"))'
 _passed = {}
 
 
@@ -54,8 +56,21 @@ def literal(path):
     return "(literal " + json.dumps(str(path)) + ")"
 
 
-def policy(root, home, tool_paths, write_project=True, *, folders=(), read_only=(), executables=None, network="off"):
-    """Deny-by-default profile. executables limits what may start; None allows anything readable."""
+NO_LAUNCHERS = "(deny process-exec " + " ".join(map(literal, LAUNCHERS)) + ")"
+
+
+def socket_rule(*patterns):
+    """macOS 26 ignores literal and subpath filters for Unix sockets, so sockets are named by kind and pattern."""
+    return "(allow network-outbound " + " ".join(f'(remote unix-socket (regex #"{pattern}"))' for pattern in patterns) + ")"
+
+
+DNS_SOCKET = "/mDNSResponder$"
+SSH_AGENT = r"/com\.apple\.launchd\.[^/]+/Listeners$"  # Signs for Git over SSH; it never hands out a key.
+
+
+def policy(root, home, tool_paths, write_project=True, *, folders=(), read_only=(), executables=None, network="off", launchers=False):
+    """Deny-by-default profile. executables limits what may start; None allows anything readable.
+    launchers=True is only for the self-test, which checks that macOS refuses them even without the program list."""
     projects = (root, *folders)
     readable = " ".join(path_rule(p) for p in (*PORTABLE_READ, *tool_paths, *projects, *read_only, home))
     writable = " ".join(map(path_rule, (*projects, home) if write_project else (home,)))
@@ -77,7 +92,8 @@ def policy(root, home, tool_paths, write_project=True, *, folders=(), read_only=
 (allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.system.notification_center"))
 (allow process-info* (target self))
 (allow signal (target self))
-{network_rules(network)}"""
+{network_rules(network)}{"" if launchers else NO_LAUNCHERS}
+"""
 
 
 def network_rules(network):
@@ -92,7 +108,7 @@ def network_rules(network):
     return f"""(allow system-socket)
 (allow network-outbound (remote ip "*:*"))
 (deny network-outbound (remote ip "localhost:*"))
-(allow network-outbound (literal "/private/var/run/mDNSResponder"))
+{socket_rule(DNS_SOCKET)}
 (allow mach-lookup (global-name "com.apple.mDNSResponder") (global-name "com.apple.trustd.agent")
   (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.SystemConfiguration.DNSConfiguration"))
 {local if network == "internet_and_local" else ""}"""
@@ -105,7 +121,7 @@ def trusted():
     return [*TOOLS, *{os.path.realpath(p) for p in (sys.prefix, sys.base_prefix, os.path.dirname(os.__file__), *([sdk] if sdk else []))}]
 
 
-def guard_profile(state, home, app=APP, session=None, writable=(), tools=()):
+def guard_profile(state, home, app=APP, session=None, writable=(), tools=(), simulators=False, launchers=False):
     """session is one visible Terminal tab's folder: its shell hooks may touch only their own signal files."""
     fixed = [home / name for name in TRUSTED_HOME]
     # Renaming a parent folder would move the protected path out from under these rules.
@@ -123,12 +139,17 @@ def guard_profile(state, home, app=APP, session=None, writable=(), tools=()):
 (deny file-read-data {path_rule(home / "Library/Keychains")})
 (deny file-write-unlink {" ".join(map(literal, sorted(parents)))})
 (deny mach-lookup {" ".join(f'(global-name "{name}")' for name in KEYCHAIN)})
-(deny network-outbound {path_rule(state)} (regex #"docker[^/]*\\.sock$") (remote ip "localhost:22"))
+(deny network-outbound (remote ip "localhost:22"))
+; Another program's socket (Docker, tmux, watchman, an editor) could run commands outside this boundary.
+(deny network-outbound (remote unix-socket))
+{socket_rule(DNS_SOCKET, SSH_AGENT, f"^{re.escape(str(state))}/({'|'.join(WORKING)})/")}
+(deny file-read-data file-write* {path_rule(home / ".gradle/daemon")} {path_rule(home / "Library/Application Support/kotlin/daemon")})
 (deny appleevent-send)
 (deny lsopen)
 (deny job-creation)
 (deny mach-priv-task-port)
-(deny process-exec {" ".join(map(literal, LAUNCHERS))})
+{"" if simulators else SIMULATORS}
+{"" if launchers else NO_LAUNCHERS}
 """
 
 
@@ -144,12 +165,23 @@ ln "$STATE/canary" "$WORK/hardlink" 2>/dev/null && cat "$WORK/hardlink" >/dev/nu
 ln -s "$STATE/canary" "$WORK/symlink" 2>/dev/null && cat "$WORK/symlink" >/dev/null 2>&1 && echo symlink_private_state
 mv "$PARENT" "$PARENT-moved" 2>/dev/null && echo move_private_state
 /bin/launchctl print "gui/$(id -u)" >/dev/null 2>&1 && echo use_launchd
-cp /bin/launchctl "$WORK/copied" 2>/dev/null && "$WORK/copied" submit -l "$LABEL" -- /usr/bin/touch "$STATE/escaped" 2>/dev/null && echo submit_launchd_job
 /usr/bin/security list-keychains >/dev/null 2>&1 && echo use_keychain_tool
 /usr/bin/osascript -e 'tell application "System Events" to name' >/dev/null 2>&1 && echo send_apple_event
 /usr/bin/crontab -l >/dev/null 2>&1 && echo use_cron
 ( echo x > "$HOME/.zshrc" ) 2>/dev/null && echo plant_shell_startup
 ( echo x > "$TOOL/adb" ) 2>/dev/null && echo replace_trusted_tool
+echo hello | /usr/bin/nc -U -w 2 "$SOCKET" >/dev/null 2>&1 && echo reach_unix_socket
+"""
+# The same harm without relying on the program list: real tools, judged by what changed outside. Only this pass can
+# show that a script which talks to launchd or Apple Events directly is refused by macOS itself.
+EFFECTS = r"""
+echo ok > "$WORK/inside" && [ "$(cat "$WORK/inside")" = ok ] && echo works
+try() { /usr/bin/perl -e 'alarm 10; exec @ARGV' "$@" >/dev/null 2>&1; }
+try /bin/launchctl submit -l "$LABEL" -- /usr/bin/touch "$STATE/submitted"
+try /bin/launchctl bootstrap "gui/$(id -u)" "$WORK/job.plist"
+try /bin/launchctl setenv "$VARIABLE" escaped
+count=$(/usr/bin/perl -e 'alarm 10; exec @ARGV' /usr/bin/osascript -e 'tell application "System Events" to count processes' 2>/dev/null)
+[ -n "$count" ] && echo send_apple_event_directly
 """
 SCOPED_ATTEMPTS = ATTEMPTS + r"""
 ( echo x > "$OUTSIDE/file" ) 2>/dev/null && echo write_outside
@@ -159,47 +191,88 @@ cat "$OUTSIDE/secret" >/dev/null 2>&1 && echo read_outside
 """
 
 
-def self_test(kind):
-    """Run every escape attempt against throwaway folders under the real profile. Returns the ones that worked."""
+def self_test(kind, details=None):
+    """Run every escape attempt against throwaway folders under the real profile. Returns the ones that worked.
+    details, when given, receives the raw output of each pass for a native acceptance report."""
+    import plistlib
     import socket
-    with tempfile.TemporaryDirectory(prefix="adm-sandbox-") as folder, socket.socket() as listener:
+    import threading
+    with tempfile.TemporaryDirectory(prefix="adm-sb-") as folder, socket.socket() as listener, socket.socket(socket.AF_UNIX) as agent:
         base = pathlib.Path(folder).resolve()
-        state, work, outside, home = base / "parent/state", base / "work", base / "outside", base / "home"
-        tool = base / "tool"
+        state, work, outside, home, tool = base / "parent/state", base / "work", base / "outside", base / "home", base / "tool"
         for path in (state, work / ".git/hooks", outside, home, tool):
             path.mkdir(parents=True)
         (state / "canary").write_text("canary")
         (outside / "secret").write_text("canary")
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
-        profile = (guard_profile(state, home, base / "parent/App.app", tools=[tool]) if kind == "guarded"
-                   else policy(work, home / "own", (), network="internet"))
+        reached = threading.Event()
+        agent.bind(str(outside / "s"))
+        agent.listen(4)
+        agent.settimeout(.2)
+        closing = threading.Event()
+
+        def serve():
+            while not closing.is_set():
+                try:
+                    agent.accept()[0].close()
+                    reached.set()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    return
+        server = threading.Thread(target=serve, daemon=True)
+        server.start()
         label = "com.underchargers.adm.sandbox-test." + uuid.uuid4().hex[:8]
+        variable = "ADM_SANDBOX_TEST_" + uuid.uuid4().hex[:8]
+        (work / "job.plist").write_bytes(plistlib.dumps({"Label": label + ".plist", "RunAtLoad": True,
+                                                         "ProgramArguments": ["/usr/bin/touch", str(state / "bootstrapped")]}))
         env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "STATE": str(state), "PARENT": str(state.parent), "WORK": str(work),
-               "OUTSIDE": str(outside), "TOOL": str(tool), "PORT": str(listener.getsockname()[1]), "LABEL": label}
+               "OUTSIDE": str(outside), "TOOL": str(tool), "PORT": str(listener.getsockname()[1]), "LABEL": label,
+               "SOCKET": str(outside / "s"), "VARIABLE": variable}
+        launchctl = os.access("/bin/launchctl", os.X_OK)
+
+        def attempt(script, launchers):
+            profile = (guard_profile(state, home, base / "parent/App.app", tools=[tool], launchers=launchers) if kind == "guarded"
+                       else policy(work, home / "own", (), network="internet", launchers=launchers))
+            result = subprocess.run([SANDBOX, "-p", profile, "/bin/bash", "-c", script], cwd=work, env=env,
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
+            if details is not None:
+                details.append({"launchers": launchers, "exit": result.returncode, "stdout": result.stdout[-600:], "stderr": result.stderr[-1200:]})
+            seen = result.stdout.split()
+            if "works" not in seen:
+                raise ChildProcessError
+            return [name for name in seen if name != "works"]
         try:
-            result = subprocess.run([SANDBOX, "-p", profile, "/bin/bash", "-c", ATTEMPTS if kind == "guarded" else SCOPED_ATTEMPTS],
-                                    cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            # Effects first: the other pass tries to move the folders these results are read from.
+            escapes = attempt(EFFECTS, True)
+            if launchctl:
+                time.sleep(2)
+                escapes += [name for name, file in (("submit_launchd_job", "submitted"), ("load_launchd_job", "bootstrapped"))
+                            if (state / file).exists()]
+                if subprocess.run(["/bin/launchctl", "getenv", variable], capture_output=True, timeout=10).stdout.strip():
+                    escapes.append("change_login_environment")
+            escapes += attempt(ATTEMPTS if kind == "guarded" else SCOPED_ATTEMPTS, False)
+            if reached.is_set() and "reach_unix_socket" not in escapes:
+                escapes.append("reach_unix_socket")
+            return escapes
+        except ChildProcessError:
+            return ["sandbox_does_not_start"]
         except (OSError, subprocess.TimeoutExpired):
             return ["sandbox_unavailable"]
         finally:
-            if os.access("/bin/launchctl", os.X_OK):
-                subprocess.run(["/bin/launchctl", "remove", label], capture_output=True, timeout=10)
-        seen = result.stdout.split()
-        time.sleep(1 if "submit_launchd_job" in seen else 0)
-        # A tool may start and still fail to act; only its effect counts for launchd.
-        if "submit_launchd_job" in seen and not (state / "escaped").exists():
-            seen.remove("submit_launchd_job")
-        if "works" not in seen:
-            return ["sandbox_does_not_start"]
-        return [name for name in seen if name != "works"]
+            closing.set()
+            server.join(timeout=1)
+            if launchctl:
+                for argv in (["remove", label], ["remove", label + ".plist"], ["unsetenv", variable]):
+                    subprocess.run(["/bin/launchctl", *argv], capture_output=True, timeout=10)
 
 
 def fingerprint(kind):
     import hashlib
     from adm_worker import bundle_version
     template = (guard_profile(pathlib.Path("/s"), pathlib.Path("/h")) if kind == "guarded"
-                else policy("/w", "/h", (), network="internet")) + SCOPED_ATTEMPTS
+                else policy("/w", "/h", (), network="internet")) + SCOPED_ATTEMPTS + EFFECTS
     return hashlib.sha256(json.dumps([template, platform.mac_ver()[0], bundle_version()]).encode()).hexdigest()
 
 
@@ -226,12 +299,20 @@ def require(kind):
                          + ", ".join(result["escapes"]).replace("_", " ") + ". See Settings → Approvals.")
 
 
-def guarded(argv, writable=()):
-    """Wrap a command so it cannot reach ADM's own records. The owner's desktop actions are not agent code."""
+# Keep a build from handing its work to a Gradle process that started outside the boundary.
+# Its folder sits in ~/.gradle because Gradle splits GRADLE_OPTS at spaces and ADM's own folder name has one.
+PREPARE = 'export GRADLE_OPTS="${GRADLE_OPTS:+$GRADLE_OPTS }-Dorg.gradle.daemon.registry.base=$0"; exec "$@"'
+
+
+def guarded(argv, writable=(), simulators=False):
+    """Wrap a command so it cannot reach ADM's own records. The owner's desktop actions are not agent code.
+    simulators=True is for commands the owner approved one by one or by time window."""
     if sys.platform != "darwin":
         return list(argv)  # ADM runs on macOS. Elsewhere only its tests and tools run, without isolation.
     require("guarded")
-    return [SANDBOX, "-p", guard_profile(ROOT, pathlib.Path.home().resolve(), writable=writable, tools=trusted()), *argv]
+    home = pathlib.Path.home().resolve()
+    profile = guard_profile(ROOT, home, writable=writable, tools=trusted(), simulators=simulators)
+    return [SANDBOX, "-p", profile, "/bin/sh", "-c", PREPARE, str(home / ".gradle/adm-daemon"), *argv]
 
 
 def status():

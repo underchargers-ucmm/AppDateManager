@@ -32,6 +32,14 @@ def configuration(project):
     return cfg
 
 
+def configured(project):
+    """Could a build of this project run Xcode? Those builds are not isolated."""
+    try:
+        return bool(configuration(project))
+    except ValueError:
+        return False
+
+
 def native_target(native):
     for suffix, flag in (("xcworkspace", "-workspace"), ("xcodeproj", "-project")):
         candidates = [p for p in native.glob("*." + suffix) if p.is_dir() and not p.is_symlink()]

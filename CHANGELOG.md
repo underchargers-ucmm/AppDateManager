@@ -4,7 +4,7 @@
 
 - **Changed on purpose:** a grant for the host terminal, host files or registering projects now lets an agent ask. The owner allows one call or one hour. Installing or rolling back ADM always asks.
 - Agent terminal: routine development commands run without approval inside folders, commands and network the owner sets per project, enforced by macOS.
-- Commands and project scripts started by agents cannot reach ADM's records, the Keychain, login items or installed tools. ADM proves this with escape tests before use. iOS builds are not covered yet.
+- Commands and project scripts started by agents cannot reach ADM's records, the Keychain, login items or installed tools. ADM proves this with escape tests before use. iOS builds are not isolated yet, so each one an agent starts or retries needs the owner's approval.
 - Rolling back to a version without these rules keeps the restrictions, and older versions refuse the newer database.
 - Owner approval on another device through ADM Cloud with a second factor. Off by default; the server part is not installed.
 - Project handoff, resume and awareness of other active sessions.
