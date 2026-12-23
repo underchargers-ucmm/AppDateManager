@@ -113,7 +113,7 @@ class McpStdioTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((await session.call_tool("host_run", call)).isError)
                 self.assertEqual(marker.read_text(), "once\n")
                 mine = self.unpack(await session.call_tool("get_permission_requests", {"project": project, "request_id": row["id"]}))
-                self.assertEqual(mine["result"][0]["receipt"]["result"], "succeeded")
+                self.assertEqual(mine["result"][0]["receipt"]["result"], "returned")
                 asked = self.unpack(await session.call_tool("request_permission", {"project": project, "operation": "run_tests", "reason": "QA"}))
                 self.assertEqual(asked["state"], "pending")
                 self.assertTrue((await session.call_tool("run_tests", {"project": project})).isError)

@@ -9,7 +9,7 @@ type Rule = {id: string; mode: Mode; project: string; agent: string; operation: 
 type Choice = 'once' | 'session' | 'project' | 'reject';
 type Request = {id: string; review_digest: string; kind: string; agent: string; client: string; project_name: string; operation: string;
   tool: string; arguments: Record<string, unknown>; reason: string; current: string; proposed: string; consequence: string; recovery: string;
-  risk: string; recommendation: Choice; created: number; expires: number; state: string; choices: Choice[]; choice?: Choice; channel?: string;
+  risk: string; hidden: boolean; recommendation: Choice; created: number; expires: number; state: string; choices: Choice[]; choice?: Choice; channel?: string;
   receipt: {result: string} | null};
 type Policy = {rules: Rule[]; requests: Request[]; agents: string[]; operations: string[]; environments: string[]};
 type Channel = {state: 'off' | 'connected' | 'waiting_for_owner' | 'pairing_expired'; bot?: string; linked?: number; last_error?: string | null};
@@ -19,7 +19,8 @@ const choiceNames: Record<Choice, string> = {once: 'Allow once', session: 'Allow
 const channels: Record<string, string> = {local_owner: 'this Mac', telegram: 'Telegram'};
 const outcomes: Record<string, string> = {approved: 'Approved, not used yet', allowed: 'Allowed by rule', executing: 'Started, result unknown',
   completed: 'Used', rejected: 'Rejected', expired: 'Expired', void: 'Withdrawn after an access change'};
-const draft = {mode: 'ask' as Mode, project: '*', agent: '*', operation: '*', environment: '*', resource: '', days: ''};
+const results: Record<string, string> = {returned: 'the call returned; check its job or output', error: 'the call failed'};
+const draft = {mode: 'ask' as Mode, project: '*', agent: '*', operation: '', environment: '*', resource: '', days: ''};
 const text = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value);
 
 export function PermissionRules({projects}: {projects: Project[]}) {
@@ -83,6 +84,7 @@ export function PermissionRules({projects}: {projects: Project[]}) {
       {pending.map(row => <article key={row.id} className="permission-request" aria-label={`${row.project_name}: ${sentence(row.operation)}`}>
         <h3>{row.project_name} · {sentence(row.operation)}</h3>
         <p>{row.proposed}</p>
+        {row.hidden && <p className="error">Part of a value is hidden because it looks like a secret or is very long. It would run exactly as the agent sent it. Reject it if you did not expect this.</p>}
         {row.reason && <p>Agent’s reason: {row.reason}</p>}
         {!!Object.keys(row.arguments).length && <dl className="permission-values"><div><dt>Tool</dt><dd><code>{row.tool}</code></dd></div>
           {Object.entries(row.arguments).map(([name, value]) => <div key={name}><dt>{name}</dt><dd><code>{text(value)}</code></dd></div>)}</dl>}
@@ -99,7 +101,7 @@ export function PermissionRules({projects}: {projects: Project[]}) {
       </article>)}
       {!!past.length && <details><summary>Past requests ({past.length})</summary>
         <ul className="attention">{past.map(row => <li key={row.id}><div><strong>{row.project_name}</strong><small>{sentence(row.operation)}</small>
-          <span>{outcomes[row.state] ?? sentence(row.state)}{row.state === 'completed' && row.receipt ? ` · ${row.receipt.result}` : ''}
+          <span>{outcomes[row.state] ?? sentence(row.state)}{row.state === 'completed' && row.receipt ? ` · ${results[row.receipt.result] ?? 'result unknown'}` : ''}
             {row.channel ? ` · decided on ${channels[row.channel] ?? row.channel}` : ''} · {stamp(row.created)}</span></div></li>)}</ul></details>}
     </section>
 
@@ -117,7 +119,7 @@ export function PermissionRules({projects}: {projects: Project[]}) {
       <form onSubmit={event => {event.preventDefault(); void save();}}>
         <h3>Add a rule</h3>
         <div className="fields">
-          <label>When an agent wants to<select value={rule.operation} onChange={set('operation')}><option value="*">Use any operation</option>
+          <label>When an agent wants to<select value={rule.operation} onChange={set('operation')}><option value="" disabled>Choose an operation</option><option value="*">Use any operation</option>
             {policy?.operations.map(op => <option key={op} value={op}>{sentence(op)}</option>)}</select></label>
           <label>In<select value={rule.project} onChange={set('project')}><option value="*">All projects</option>
             {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
@@ -132,7 +134,7 @@ export function PermissionRules({projects}: {projects: Project[]}) {
           <label>Expires after (days)<input type="number" min={1} max={365} value={rule.days} placeholder="Never" onChange={set('days')}/></label>
         </div></details>
         {broadAllow && <p className="muted">An Allow rule needs one operation and one project.</p>}
-        <div className="actions"><button className="primary" disabled={!!busy || !policy || broadAllow}>{busy === 'save' ? 'Saving…' : 'Save rule'}</button></div>
+        <div className="actions"><button className="primary" disabled={!!busy || !policy || !rule.operation || broadAllow}>{busy === 'save' ? 'Saving…' : 'Save rule'}</button></div>
       </form>
     </section>
     <OwnerChannel/>

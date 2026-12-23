@@ -107,14 +107,19 @@ def pending():
             yield "settings", row["id"], text, ["apply", "reject"] if text else [], "ADM settings: " + policy.named(row["kind"])
 
 
+def plain(value):
+    """One line per value, so text an agent chose cannot imitate the lines ADM writes."""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text if text.isprintable() else json.dumps(text, ensure_ascii=False)
+
+
 def describe(row):
     lines = [f"{row['project_name']}: {policy.named(row['operation'])}", "", row["proposed"]]
     if row["arguments"]:
-        lines += [f"Tool: {row['tool']}", *(f"{name}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}"
-                                            for name, value in row["arguments"].items())]
+        lines += [f"Tool: {row['tool']}", *(f"{plain(name)}: {plain(value)}" for name, value in row["arguments"].items())]
     if row["reason"]:
-        lines.append(f"Agent's reason: {row['reason']}")
-    lines += ["", f"Agent: {row['agent']} (client calls itself {row['client']})", f"Now: {row['current']}", f"Effect: {row['consequence']}",
+        lines.append(f"Agent's reason: {plain(row['reason'])}")
+    lines += ["", f"Agent: {row['agent']} (client calls itself {plain(row['client'])})", f"Now: {row['current']}", f"Effect: {row['consequence']}",
               f"Risk: {row['risk']}. Suggested: {LABELS[row['recommendation']]}.", f"Undo: {row['recovery']}",
               f"Expires {time.strftime('%d %b %H:%M', time.localtime(row['expires']))} · Request {row['id'][:8]}"]
     return "\n".join(lines)

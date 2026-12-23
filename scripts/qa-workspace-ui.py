@@ -330,6 +330,8 @@ except ValueError as e: print(json.dumps({"refused": str(e)}))"""
     page.get_by_role("tab", name="Approvals").click()
     rules = page.get_by_role("region", name="Permission rules")
     expect(rules).to_contain_text("Every granted operation runs without asking")
+    expect(rules.get_by_role("button", name="Save rule")).to_be_disabled()
+    rules.get_by_label("When an agent wants to").select_option("*")
     rules.get_by_label("Then").select_option("allow")
     expect(rules.get_by_role("button", name="Save rule")).to_be_disabled()
     rules.get_by_label("Then").select_option("ask")

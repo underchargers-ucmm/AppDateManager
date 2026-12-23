@@ -9,7 +9,7 @@ type Resources = {disk: {total_gib: number; free_gib: number} | null; memory: {t
 type Folder = {name: string; class: string; gib: number | null};
 const classes: Record<string, string> = {regenerable: 'Rebuilt when needed', protected: 'Keep', source: 'Source code', qa_evidence: 'QA evidence',
   emulator_data: 'Test device data', active_build: 'Build workspace'};
-const size = (gib: number) => gib >= 1 ? `${gib.toFixed(1)} GiB` : `${Math.round(gib * 1024)} MiB`;
+const size = (gib: number) => gib >= 1 ? `${gib.toFixed(1)} GiB` : gib * 1024 < 1 ? 'Under 1 MiB' : `${Math.round(gib * 1024)} MiB`;
 
 export function ResourceStatus({projects}: {projects: Project[]}) {
   const [data, setData] = useState<Resources>();
@@ -47,7 +47,7 @@ export function ResourceStatus({projects}: {projects: Project[]}) {
       <h3>Build needs</h3>
       <div className="table-scroll"><table><thead><tr><th>Project</th><th>Starts at</th><th>Most disk used</th><th>Typical time</th></tr></thead>
         <tbody>{data.estimates.map(row => <tr key={row.project}><td>{name(row.project)}</td><td>{row.minimum_free_gib} GiB free</td>
-          <td>{row.peak_disk_gib === null ? 'No builds measured' : `${row.peak_disk_gib} GiB`}</td><td>{row.typical_minutes === null ? '—' : `${row.typical_minutes} min`}</td></tr>)}</tbody></table></div>
+          <td>{row.peak_disk_gib === null ? 'No builds measured' : row.peak_disk_gib < 0.1 ? 'Under 0.1 GiB' : `${row.peak_disk_gib} GiB`}</td><td>{row.typical_minutes === null ? '—' : row.typical_minutes < 1 ? 'Under 1 min' : `${row.typical_minutes} min`}</td></tr>)}</tbody></table></div>
     </>}
     <div className="actions editor-footer"><button disabled={measuring} onClick={() => void measure()}>{measuring ? 'Measuring…' : 'Measure storage'}</button></div>
     {folders && <div className="table-scroll"><table><thead><tr><th>Folder</th><th>Type</th><th>Size</th></tr></thead>

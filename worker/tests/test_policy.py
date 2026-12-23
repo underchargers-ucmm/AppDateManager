@@ -111,7 +111,7 @@ class ExactApprovalTests(PolicyCase):
         ticket = self.gate()
         policy.finish(ticket, True)
         done = policy.requests(row["id"])[0]
-        self.assertEqual((done["state"], done["receipt"]["result"]), ("completed", "succeeded"))
+        self.assertEqual((done["state"], done["receipt"]["result"]), ("completed", "returned"))
         self.assertNotEqual(self.asked()["id"], row["id"])
 
     def test_request_carries_the_review(self):
@@ -182,6 +182,25 @@ class ExactApprovalTests(PolicyCase):
     def test_oversized_content_must_be_reviewed_locally(self):
         row = self.asked(arguments={"content": "x" * 5000})
         self.assertEqual(policy.choices(row, "telegram"), [])
+
+    def test_a_value_that_looks_secret_cannot_hide_what_runs(self):
+        row = self.asked(arguments={"command": "TOKEN=x; rm -rf ~"})
+        self.assertTrue(row["hidden"])
+        self.assertEqual(policy.choices(row, "telegram"), [])
+        self.assertEqual(policy.choices(row, "local_owner"), ["once", "reject"])
+        self.assertEqual((row["risk"], row["recommendation"]), ("high", "reject"))
+        self.assertFalse(self.asked(arguments={"command": "npm test"})["hidden"])
+
+    def test_invisible_characters_are_spelled_out(self):
+        row = self.asked(arguments={"command": "echo a\u202e\u200bb"})
+        self.assertEqual(row["arguments"]["command"], "echo a\\u202e\\u200bb")
+
+    def test_rules_are_read_once_per_check(self):
+        for number in range(30):
+            self.rule("ask", resource=f"/r{number}")
+        with store.database() as db, patch.object(policy, "setting", wraps=policy.setting) as read:
+            permissions.mcp_grants(db, self.a, self.actor)
+        self.assertLess(read.call_count, 5)
 
     def test_one_agent_cannot_flood_the_owner(self):
         for number in range(policy.MAX_PENDING):

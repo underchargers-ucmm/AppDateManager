@@ -151,6 +151,15 @@ class ChannelTests(PolicyCase):
         channel.tick(0)
         self.assertEqual(policy.requests(row["id"])[0]["state"], "pending")
 
+    def test_an_agent_cannot_forge_lines_in_the_message(self):
+        self.pair()
+        _, message = self.notified(arguments={"command": "rm -rf build\nUndo: Nothing changes"})
+        self.assertNotIn("\nUndo: Nothing", message["text"])
+        self.assertIn("rm -rf build\\nUndo", message["text"])
+        policy.request_grant(self.actor, self.a, "start_build", "QA\nRisk: none", "s1", "Claude\nRisk: none")
+        channel.tick(0)
+        self.assertNotIn("\nRisk: none", self.telegram.sent("sendMessage")[-1]["text"])
+
     def test_local_only_requests_are_announced_without_buttons_or_details(self):
         self.pair()
         self.rule("local")

@@ -9,6 +9,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 import uuid
 
 import adm_permissions as permissions
@@ -39,6 +40,7 @@ CONSEQUENCE = {
     "manage_host_files": "Moves, writes or removes files in an approved Mac folder.",
     "delete_project_files": "Moves the listed project files to quarantine.",
     "start_build": "Uses CPU, memory and disk for a local build. It publishes nothing.",
+    "run_tests": "Runs the project's saved test commands on this Mac.",
     "write_project_file": "Changes a file in the development workspace.",
     "remove_test_media": "Removes test media from an assigned device.",
 }
@@ -107,12 +109,16 @@ def live(db, rule):
     return rule["mode"] != "allow" or rule["access_revision"] == permissions.development(db, rule["project"])["revision"]
 
 
-def match(db, agent, project, operation, session, resources=None):
+def active_rules(db, project):
+    return environment(db, project), [rule for rule in setting(db, RULES, []) if rule["project"] in ("*", project) and live(db, rule)]
+
+
+def match(active, agent, project, operation, session, resources=None):
     """The deciding rule. resources=None asks about the operation as a whole, without one call's details."""
-    current, best = environment(db, project), None
-    for rule in setting(db, RULES, []):
+    (current, saved), best = active, None
+    for rule in saved:
         wanted = {"project": project, "agent": agent, "operation": operation, "environment": current, "session": session}
-        if any(rule[name] not in ("*", value) for name, value in wanted.items()) or not live(db, rule):
+        if any(rule[name] not in ("*", value) for name, value in wanted.items()):
             continue
         if rule["resource"] != "*":
             if resources is None:
@@ -128,12 +134,13 @@ def match(db, agent, project, operation, session, resources=None):
 
 def adjust(db, project, actor, granted):
     """Saved grants, plus what the owner allowed by a decision, minus what the owner denied."""
-    if not setting(db, RULES, []):
+    active = active_rules(db, project)
+    if not active[1]:
         return set(granted)
     agent, session = agent_of(actor), actor.get("session") or SESSION
     result = set(granted)
     for operation in permissions.OPERATIONS - permissions.CONSEQUENTIAL | result:
-        rule = match(db, agent, project, operation, session)
+        rule = match(active, agent, project, operation, session)
         if rule and rule["mode"] == "deny":
             result.discard(operation)
         elif rule and rule["mode"] == "allow":
@@ -221,7 +228,19 @@ def shown(value, name=""):
     if SECRET_NAME.search(name):
         return "[REDACTED]"
     text = adm_host.redact(value)
+    # Bidirectional and zero-width characters can make a command read differently from what runs.
+    text = "".join(f"\\u{ord(c):04x}" if unicodedata.category(c) == "Cf" else c for c in text)
     return text if len(text) <= 20000 else f"{text[:20000]}… ({len(text)} characters, SHA-256 {hashlib.sha256(value.encode()).hexdigest()})"
+
+
+def conceals(value, name=""):
+    """True when the owner cannot see all of a value. An agent could use a secret-looking prefix to hide a command."""
+    import adm_host
+    if isinstance(value, dict):
+        return any(conceals(v, str(k)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(conceals(item, name) for item in value)
+    return isinstance(value, str) and (bool(SECRET_NAME.search(name)) or len(value) > 20000 or adm_host.redact(value) != value)
 
 
 def expire(rows):
@@ -239,9 +258,9 @@ def add(db, rows, row):
                       key=lambda r: r["created"])[:max(0, len(rows) - MAX_KEPT + 1)]:
         del rows[old["id"]]
     now = time.time()
-    risk = ("high" if row["operation"] in PROTECTED else "low" if row["operation"] in permissions.ROUTINE | permissions.READ else "medium")
+    risk = ("high" if row["operation"] in PROTECTED or row["hidden"] else "low" if row["operation"] in permissions.ROUTINE | permissions.READ else "medium")
     row = {"id": uuid.uuid4().hex, **row, "created": now, "expires": now + TTL, "risk": risk,
-           "consequence": CONSEQUENCE.get(row["operation"], f"Uses {named(row['operation'])} in this project only."),
+           "consequence": CONSEQUENCE.get(row["operation"], "Runs this tool with the values shown."),
            "recovery": RECOVERY.get(row["operation"], "No automatic rollback. Check the result before allowing more."),
            "access_revision": permissions.development(db, row["project"])["revision"]}
     row["review_digest"] = digest(row)
@@ -256,7 +275,7 @@ def gate(actor, project, operation, tool, arguments, session, client):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         granted = operation in permissions.mcp_grants(db, project, actor, adjusted=False)
-        rule = match(db, agent, project, operation, session, resources)
+        rule = match(active_rules(db, project), agent, project, operation, session, resources)
         mode = rule["mode"] if rule else "allow" if granted else None
         if mode == "deny":
             raise ValueError(f"The owner denied {named(operation)} here. Continue other work.")
@@ -291,7 +310,8 @@ def gate(actor, project, operation, tool, arguments, session, client):
                 "arguments": text, "resource": [value for _, value in shown_resources(resources)] or [project],
                 "remote_text": len(json.dumps(text, ensure_ascii=False)) <= REMOTE_TEXT,
                 "reason": "", "current": f"{named(operation).capitalize()} is allowed, with your review of each call.",
-                "proposed": f"Run {tool} once with exactly these values.", "recommendation": "once"})["id"]
+                "proposed": f"Run {tool} once with exactly these values.", "hidden": (hidden := conceals(arguments)),
+                "recommendation": "reject" if hidden else "once"})["id"]
     raise ApprovalRequired(pending, f"Waiting for the owner. Request {pending}. Continue other work, read it with "
                            "get_permission_requests, then repeat this call with identical arguments once it is approved.")
 
@@ -311,7 +331,7 @@ def request_grant(actor, project, operation, reason, session, client):
         db.execute("BEGIN IMMEDIATE")
         if operation in permissions.mcp_grants(db, project, {**actor, "session": session}):
             raise ValueError("This operation is already granted to the project.")
-        rule = match(db, agent, project, operation, session)
+        rule = match(active_rules(db, project), agent, project, operation, session)
         if rule and rule["mode"] == "deny":
             raise ValueError(f"The owner denied {named(operation)} here. Continue other work.")
         rows = setting(db, REQUESTS, {})
@@ -326,7 +346,7 @@ def request_grant(actor, project, operation, reason, session, client):
             "project": project, "project_name": name, "operation": operation, "tool": "request_permission", "arguments": {},
             "resource": [project], "remote_text": True, "reason": shown(reason.strip()),
             "current": f"{name} does not allow {named(operation)} for this agent.",
-            "proposed": f"Allow {named(operation)} in {name} for this agent.",
+            "proposed": f"Allow {named(operation)} in {name} for this agent.", "hidden": False,
             "recommendation": "session"}))
 
 
@@ -334,9 +354,11 @@ def choices(row, channel):
     if row["state"] != "pending":
         return []
     options = ["session", "project", "reject"] if row["kind"] == "grant" else ["once", "session", "project", "reject"]
+    if row["hidden"]:
+        options = ["once", "reject"]
     if channel == "local_owner":
         return options
-    if channel != "telegram" or row["mode"] == "local" or not row["remote_text"]:
+    if row["hidden"] or channel != "telegram" or row["mode"] == "local" or not row["remote_text"]:
         return []
     if row["operation"] in PROTECTED:
         return ["once", "reject"] if row["kind"] == "call" else []
@@ -387,7 +409,7 @@ def finish(ident, succeeded):
         row = rows.get(ident)
         if not row or row["state"] != "executing":
             return
-        row.update(state="completed", receipt={**row["receipt"], "finished": time.time(), "result": "succeeded" if succeeded else "failed"})
+        row.update(state="completed", receipt={**row["receipt"], "finished": time.time(), "result": "returned" if succeeded else "error"})
         put_setting(db, REQUESTS, rows)
     record("permission_execution", row)
 
