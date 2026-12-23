@@ -15,6 +15,7 @@
 - Health names the audit records behind a warning, without their content.
 - Git, curl and pip work over HTTPS in the agent terminal. Its private-file rule also hid the public list of certificate authorities.
 - Git gives up after two minutes without a byte and retries, and a good poll clears an earlier source error.
+- ADM recognizes the Homebrew tunnel again after Homebrew renamed its services, so updates restart it with the new version.
 
 - Permission rules: allow, ask, ask on this Mac, or deny, by project, agent, operation, environment, resource and expiry. Existing grants are unchanged and no rule is added on upgrade.
 - An approval covers one exact call and is used once. Agents can request a missing operation; only the owner decides.

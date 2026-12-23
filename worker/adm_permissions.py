@@ -32,6 +32,7 @@ PREFIXES = {"homebrew-arm": pathlib.Path("/opt/homebrew"), "homebrew-intel": pat
 PROFILE = re.compile(r"[a-z][a-z0-9-]{0,47}")
 CLI_FLAG = re.compile(r"(?<!\S)--(allow|project) ([A-Za-z0-9_-]+)(?=[\s'\x22]|$)")
 SERVICE = "openai/tools/tunnel-client"
+SERVICE_LABELS = ("sh.brew.tunnel-client", "homebrew.mxcl.tunnel-client")  # Homebrew renamed its launchd services.
 
 
 def key(name):
@@ -292,14 +293,8 @@ def restart(name):
 
 
 def service_running():
-    if sys.platform != "darwin":
-        return False
-    try:
-        result = subprocess.run(["/bin/launchctl", "print", f"gui/{os.getuid()}/homebrew.mxcl.tunnel-client"],
-                                capture_output=True, timeout=5, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0 and bool(re.search(rb"(?m)^\s*state = running\s*$", result.stdout))
+    import adm_host
+    return any(adm_host.launchd(label) == "running" for label in SERVICE_LABELS)
 
 
 def status(name):

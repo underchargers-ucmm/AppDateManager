@@ -43,7 +43,8 @@ class ApprovalSqlTests(unittest.TestCase):
 
     @classmethod
     def tool(cls, name, *args):
-        subprocess.run([*cls.user, f"{BIN}/{name}", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/tmp")
+        subprocess.run([*cls.user, f"{BIN}/{name}", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/tmp",
+                       env={**os.environ, "LC_ALL": "C"})  # On macOS the server does not start without a locale.
 
     @classmethod
     def sql(cls, text, check=True):

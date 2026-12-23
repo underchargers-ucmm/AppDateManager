@@ -18,6 +18,7 @@ class ConnectionTests(unittest.TestCase):
             handle=patch.object(mod,"ROOT",pathlib.Path(tmp.name));handle.start();self.addCleanup(handle.stop)
         for mod,name,value in ((host,"installed_version","0.5.18"),(worker,"worker_active",True),(permissions,"service_running",False),(host,"launchd","running")):
             handle=patch.object(mod,name,return_value=value);handle.start();self.addCleanup(handle.stop)
+            if name=="service_running": self.homebrew=handle
         with store.database() as db:
             store.put_setting(db,"worker",{"bundle_version":"0.5.18"})
             store.put_setting(db,"self_update_health",{"finished":time.time()-10})
@@ -35,6 +36,14 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(host.connection_status()[0]["remote"],"verified")
         with patch.object(host,"launchd",return_value="not_loaded"):
             self.assertEqual(host.connection_status()[0]["remote"],"service_not_running")
+
+    def test_homebrew_tunnel_is_found_under_its_new_and_old_launchd_name(self):
+        """Homebrew renamed its services. ADM missed the running tunnel, so an update left it on the old bridge."""
+        self.homebrew.stop()
+        for running in ("sh.brew.tunnel-client", "homebrew.mxcl.tunnel-client", None):
+            with patch.object(permissions.sys, "platform", "darwin"), \
+                    patch.object(host, "launchd", side_effect=lambda label: "running" if label == running else "not_loaded"):
+                self.assertEqual(permissions.service_running(), running is not None, running)
 
     def test_idle_last_call_is_not_current_reachability(self):
         with store.database() as db:
