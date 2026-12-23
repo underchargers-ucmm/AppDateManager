@@ -16,6 +16,7 @@ import adm_permissions as permissions
 from adm_store import database, project_row, put_setting, seal, setting
 
 RULES, REQUESTS = "permission_rules", "permission_requests"
+REMOTE = ("telegram", "adm_cloud")  # Channels that verify the owner themselves.
 MODES = ("deny", "local", "ask", "allow")  # Most restrictive first: earlier wins a tie.
 SCOPE = ("session", "resource", "project", "agent", "operation", "environment")  # Most specific first.
 ENVIRONMENTS = ("development", "qa", "staging", "production")
@@ -332,7 +333,10 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
                 "reason": "", "current": f"{named(operation).capitalize()} is allowed, with your review of each call.",
                 "proposed": f"Run {tool} once with exactly these values.", "hidden": (hidden := conceals(arguments)),
                 "recommendation": "reject" if hidden else "once"})["id"]
-    raise ApprovalRequired(pending, f"Waiting for the owner. Request {pending}. Continue other work, read it with "
+    import adm_remote_approvals
+    page = adm_remote_approvals.page()
+    where = f"Tell the owner they can review it at {page} or in ADM. " if page else "Tell the owner to review it in ADM. "
+    raise ApprovalRequired(pending, f"Waiting for the owner. Request {pending}. {where}Do not answer it for them. Continue other work, read it with "
                            "get_permission_requests, then repeat this call with identical arguments once it is approved.")
 
 
@@ -380,7 +384,7 @@ def choices(row, channel):
         options = ["once", "reject"]
     if channel == "local_owner":
         return options
-    if row["hidden"] or channel != "telegram" or row["mode"] == "local" or not row["remote_text"]:
+    if row["hidden"] or channel not in REMOTE or row["mode"] == "local" or not row["remote_text"]:
         return []
     if row["operation"] in PROTECTED - TIMED:
         return ["once", "reject"] if row["kind"] == "call" else []

@@ -1011,6 +1011,8 @@ def run_worker(once=False, wait_lock=False):
                                             name="adm-cloud")
             cloud_thread.start()
             import adm_owner_channel
+            import adm_remote_approvals
+            threading.Thread(target=adm_remote_approvals.loop, args=(cloud_stop,), daemon=True, name="adm-approvals").start()
             threading.Thread(target=adm_owner_channel.loop, args=(cloud_stop,), daemon=True, name="adm-owner-channel").start()
         while not STOP:
             job = claim(once)
@@ -1923,6 +1925,12 @@ def call(action, data):
         if action == "scoped_terminal_status":
             return adm_scoped.status(data["project"])
         return adm_scoped.configure(data["project"], data.get("fields"), data.get("revision"), data.get("confirmed"))
+    if action in ("remote_approvals_status", "remote_approvals_save"):
+        if data.get("_actor"):
+            raise ValueError("Remote approvals are set up locally in ADM.")
+        import adm_remote_approvals as remote
+        return remote.status() if action == "remote_approvals_status" else remote.configure(
+            data.get("enabled"), data.get("page"), data.get("confirmed"))
     if action in ("owner_channel_status", "owner_channel_link", "owner_channel_unlink"):
         if data.get("_actor"):
             raise ValueError("The owner channel is local to ADM.")

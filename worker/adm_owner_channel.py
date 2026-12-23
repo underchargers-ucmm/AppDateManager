@@ -89,11 +89,11 @@ def unlink(confirmed):
 
 # ---- what the owner sees ----
 
-def pending():
+def pending(channel="telegram"):
     """Open requests as (kind, id, text, choices). Text without choices means: decide on the Mac."""
     for row in policy.requests():
         if row["state"] == "pending":
-            offered = policy.choices(row, "telegram")
+            offered = policy.choices(row, channel)
             yield "call", row["id"], describe(row) if offered else None, offered, f"{row['project_name']}: {policy.named(row['operation'])}"
     for row in review.listing():
         if row["state"] == "pending":
