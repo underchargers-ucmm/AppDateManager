@@ -56,6 +56,44 @@ class FileManagerTests(unittest.TestCase):
     def execute(self, p, **kwargs):
         return fm.execute('fixture', self.actor, self.r, p['plan_id'], **kwargs)
 
+    def enrolled(self, **changes):
+        row = {**self.settings[fm.key('fixture')][self.r], **changes}
+        self.settings[fm.key('fixture')] = {self.r: row}
+        return row
+
+    def test_enrollment_survives_a_restart_but_not_a_replaced_folder(self):
+        # A macOS restart gives the same folder another device number.
+        row = self.enrolled(dev=os.stat(self.root).st_dev + 2, born=100.5)
+        with mock.patch.object(fm, 'born', return_value=100.5):
+            self.assertTrue(fm.browse('fixture', self.actor, self.r)['entries'])
+            self.assertIn('old report', fm.read('fixture', self.actor, self.r, 'reports/old.md')['content'])
+            self.assertTrue(self.scan()['files'])
+        with mock.patch.object(fm, 'born', return_value=200.5), self.assertRaisesRegex(ValueError, 'Enrolled folder changed'):
+            fm.browse('fixture', self.actor, self.r)
+        self.enrolled(ino=row['ino'] + 1)
+        with mock.patch.object(fm, 'born', return_value=100.5), self.assertRaisesRegex(ValueError, 'Enrolled folder changed'):
+            fm.browse('fixture', self.actor, self.r)
+
+    def test_removed_file_can_be_restored_after_a_restart(self):
+        with mock.patch.object(fm, 'born', return_value=100.5):
+            self.enrolled(born=100.5)
+            plan = self.plan()
+            self.approve(plan)
+            batch = self.execute(plan)['batch_id']
+            real, moved = fm.cleanup.fingerprint, 2
+            self.assertFalse((self.root / 'reports/old.md').exists())
+            with mock.patch.object(fm.cleanup, 'fingerprint', side_effect=lambda *a, **k: {**(f := real(*a, **k)), 'device': f['device'] + moved}):
+                plan = fm.new_plan('fixture', self.actor, self.r, 'restore', paths=['reports/old.md'], batch_id=batch)
+                self.approve(plan)
+                self.execute(plan)
+        self.assertEqual((self.root / 'reports/old.md').read_text(), 'old report')
+
+    def test_enrollments_from_older_versions_still_need_the_exact_device(self):
+        row = self.enrolled(dev=os.stat(self.root).st_dev + 2)
+        row.pop('born', None)
+        with mock.patch.object(fm, 'born', return_value=100.5, create=True), self.assertRaisesRegex(ValueError, 'Enrolled folder changed'):
+            fm.browse('fixture', self.actor, self.r)
+
     def test_local_enrollment_and_scope(self):
         self.assertEqual(fm.list_roots('fixture',self.actor), [{'id':self.r,'label':'Sites','mode':'all'}])
         for path in ('/', '/etc', str(self.root/'Library'), str(self.root/'link')):

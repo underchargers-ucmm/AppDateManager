@@ -167,31 +167,38 @@ def last_hash(path):
     return None
 
 
-def audit_report():
+def audit_report(path=None):
     """Check every hash and link in the current audit file, and name the one harmless cause of a gap.
 
     Before f26bfbe (0.5.12) the tail reader saw only 8 KiB, so a longer record made the next one start with
     prev=None. Only that exact pattern counts as a legacy gap. Every other mismatch is a failure.
+    problems names the first records concerned, never their content.
     """
     counts = {"records": 0, "legacy_gaps": 0, "altered": 0, "broken_links": 0, "unreadable": 0}
-    previous, previous_bytes = None, 0
-    with contextlib.suppress(FileNotFoundError), (ROOT / "host-audit.jsonl").open("rb") as stream:
+    previous, previous_bytes, problems = None, 0, []
+
+    def problem(kind, entry=None):
+        counts[kind] += 1
+        if len(problems) < 20:
+            entry = entry or {}
+            problems.append({"record": counts["records"], "problem": kind.removesuffix("s"), "at": entry.get("at"), "operation": entry.get("operation")})
+    with contextlib.suppress(FileNotFoundError), (path or ROOT / "host-audit.jsonl").open("rb") as stream:
         for line in stream:
             counts["records"] += 1
             try:
                 entry = json.loads(line)
                 claimed = entry.pop("hash", None)
             except (ValueError, AttributeError):
-                counts["unreadable"] += 1
+                problem("unreadable")
                 previous, previous_bytes = None, 0
                 continue
             if previous is not None and entry.get("prev") != previous:
-                counts["legacy_gaps" if entry.get("prev") is None and previous_bytes > 8192 else "broken_links"] += 1
+                problem("legacy_gaps" if entry.get("prev") is None and previous_bytes > 8192 else "broken_links", entry)
             if hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).hexdigest() != claimed:
-                counts["altered"] += 1
+                problem("altered", entry)
             previous, previous_bytes = claimed, len(line)
     failed = counts["altered"] or counts["broken_links"] or counts["unreadable"]
-    return {"status": "failed" if failed else "legacy_gaps" if counts["legacy_gaps"] else "intact", **counts}
+    return {"status": "failed" if failed else "legacy_gaps" if counts["legacy_gaps"] else "intact", **counts, "problems": problems}
 
 
 def verify_audit():

@@ -11,6 +11,8 @@
 - Large commands can reserve disk space, so queued builds wait.
 - Protected folders are recognized by identity. Before, a different spelling such as `~/library` passed the check on macOS.
 - Source updates fail at once when Git has no access.
+- Folder access survives a Mac restart, and files removed through ADM can still be restored after one. macOS renumbers disks on restart, and ADM took that for a different folder. Folders enrolled in 0.5.21 or earlier need one last re-enrollment.
+- Health names the audit records behind a warning, without their content.
 
 - Permission rules: allow, ask, ask on this Mac, or deny, by project, agent, operation, environment, resource and expiry. Existing grants are unchanged and no rule is added on upgrade.
 - An approval covers one exact call and is used once. Agents can request a missing operation; only the owner decides.

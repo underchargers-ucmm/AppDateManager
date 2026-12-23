@@ -2,8 +2,10 @@
 """Validate an ADM candidate on the owner's Mac without installing it.
 
 Usage: python3 scripts/native-acceptance.py REPORT.json [--quick]
-Run it from a clean, separate checkout. All ADM state lives in a temporary folder. The installed app, its database,
-grants, Keychain items, emulators, simulators and projects are not opened or changed. --quick skips tests and the build.
+Run it from a clean, separate checkout. All ADM state lives in a temporary folder. The installed app, its grants,
+Keychain items, emulators, simulators and projects are not changed. Its folder list, audit log and login item are read, never
+written, to explain health warnings. The Android test builds a generated app with a throwaway key and its own Gradle home, so
+it downloads its build tools again into the temporary folder. --quick skips the Android build, the tests and the app build.
 The isolation test briefly asks launchd and Apple Events to do something harmless. If macOS shows a permission prompt for
 it, deny it: that prompt itself means the request got further than it should.
 Exit code 0 means every required step passed. The report holds only short error text and Git's own redacted trace.
@@ -20,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+import acceptance_checks as checks
 
 ROOT = Path(__file__).resolve().parents[1]
 LIVE = Path.home() / "Library/Application Support/com.underchargers.appdatemanager"
@@ -138,7 +142,13 @@ def main():
                 raise ValueError("escapes that worked: " + ", ".join(escapes))
             return "no escape worked"
 
+        def installed():
+            import adm_host
+            import adm_worker
+            diagnostics["installed ADM"] = checks.installed_health(LIVE, adm_worker.launch_agent_path(), adm_host)
+            return "see diagnostics"
         step("clean source", lambda: command("git", "diff", "--quiet", "HEAD") or command("git", "rev-parse", "HEAD"))
+        step("installed ADM health, read only", installed, required=False)
         rules = {"scoped": sandbox.policy(ROOT, Path(folder), (), network="internet_and_local"),
                  "guarded": sandbox.guard_profile(state, Path.home().resolve(), tools=sandbox.trusted())}
 
@@ -169,6 +179,24 @@ def main():
             step("git over https without isolation", lambda: f"{control[1]}s" if control[0] else (_ for _ in ()).throw(ValueError(control[2][-300:])))
             step("guarded: git over https", git_inside)
             step("guarded: npm install", lambda: inside("/bin/sh", "-c", f"cd '{work}' && npm init -y >/dev/null && npm install --no-audit --no-fund left-pad@1.3.0", timeout=180))
+            step("guarded: git clone, commit and push", lambda: inside("/bin/sh", "-ec", """cd "$1"
+git clone -q https://github.com/octocat/Hello-World.git clone && git init -q --bare remote.git && cd clone
+echo change > change.txt && git add change.txt && git -c user.name=ADM -c user.email=adm@example.invalid -c commit.gpgsign=false commit -qm change
+git push -q ../remote.git HEAD:refs/heads/main && git status --short""", "sh", str(work), timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}))
+
+            def gradle_home():
+                from adm_worker import configured_env
+                found = checks.gradles()
+                if not found:
+                    raise ValueError("No Gradle on this Mac")
+                empty = Path(folder) / "gradle-empty"
+                empty.mkdir()
+                (empty / "settings.gradle").touch()
+                inside(str(found[-1][1]), "-p", str(empty), "help", "--offline", "--no-daemon", "-q", timeout=300, env=configured_env())
+                return "Gradle " + ".".join(map(str, found[-1][0]))
+            step("guarded: gradle with your own Gradle home", gradle_home)
+            if not args.quick:
+                step("android build through ADM's queue", lambda: checks.android_build(folder, dict(os.environ)))
             for tool, argv in (("java", ["java", "-version"]), ("gradle", ["gradle", "--version"])):
                 if shutil.which(tool):
                     step(f"guarded: {tool}", lambda argv=argv: inside(*argv, timeout=180), required=False)

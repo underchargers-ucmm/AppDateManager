@@ -38,7 +38,22 @@ def plan_key(project, root_id):
 
 def roots(db, project):
     project_row(db, project)
-    return setting(db, key(project), {})
+    return {ident: relocated(row) for ident, row in setting(db, key(project), {}).items()}
+
+
+def born(info):
+    return getattr(info, 'st_birthtime', None)
+
+
+def relocated(row):
+    """macOS renumbers devices on restart. Creation time and inode still identify the enrolled folder.
+    Rows from before 0.5.22 hold no creation time and must still match exactly."""
+    if row.get('born') is not None:
+        with contextlib.suppress(OSError):
+            info = os.lstat(row['path'])
+            if (born(info), info.st_ino) == (row['born'], row['ino']):
+                return {**row, 'dev': info.st_dev}
+    return row
 
 
 def components(path):
@@ -102,7 +117,7 @@ def enroll(project, path, mode, confirmed):
             raise ValueError('Folder enrollment limit reached')
         ident = uuid.uuid4().hex
         row = {'id': ident, 'path': str(path), 'label': path.name or 'Home', 'mode': mode,
-               'dev': info.st_dev, 'ino': info.st_ino, 'created': time.time()}
+               'dev': info.st_dev, 'ino': info.st_ino, 'born': born(info), 'created': time.time()}
         put_setting(db, key(project), {**saved, ident: row})
     return row
 
@@ -487,7 +502,7 @@ def execute(project, actor, root_id, plan_id, content=None):
             selected = cleanup.selection([item['path'] for item in plan['files']], data['files'])
             for item in selected:
                 parts = components(item['path'])
-                if not cleanup.same(src, item['slot'], item):
+                if not cleanup.same(src, item['slot'], item, restoring=True):
                     raise ValueError('Quarantined bytes changed')
                 with directory(row, parts[:-1]) as parent:
                     if cleanup.slot_exists(parent, parts[-1]):

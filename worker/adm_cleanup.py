@@ -203,9 +203,10 @@ def receipt(fd, data=None):
             os.unlink(name, dir_fd=fd)
 
 
-def same(fd, name, item):
+def same(fd, name, item, *, restoring=False):
+    """restoring: the Mac may have restarted since the file was removed, which gives its volume another device number."""
     current = fingerprint(fd, name)
-    return all(current[key] == item[key] for key in ('sha256', 'size', 'modified_ns', 'device', 'inode'))
+    return all(current[key] == item[key] for key in ('sha256', 'size', 'modified_ns', 'inode', *(() if restoring else ('device',))))
 
 
 def remove(project, actor, plan_id, approved=False, lease_id=None, fence=None):
@@ -307,7 +308,7 @@ def restore(project, actor, batch_id, paths, approved=False, lease_id=None, fenc
                 parts = safe_path(item['path'], rules)
                 if blockers(guard, item['path']):
                     raise ValueError('Regression Guard: protected feature; review locally')
-                if not same(src, item['slot'], item):
+                if not same(src, item['slot'], item, restoring=True):
                     raise ValueError('Quarantined bytes changed; review locally')
                 with files.open_directory(root, parts[:-1]) as parent:
                     if slot_exists(parent, parts[-1]):

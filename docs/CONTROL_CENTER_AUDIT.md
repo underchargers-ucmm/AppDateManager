@@ -56,6 +56,10 @@ Source audit of commit `c4fece6` (ADM 0.5.21), 2026-12-23. It was done from sour
 
 Run `python3 scripts/native-acceptance.py REPORT.json` from a separate checkout on the Mac. It installs nothing.
 
+It covers isolation, Git (compared with and without isolation, then clone, commit and push), npm, Gradle with the owner's own Gradle home, a signed Kotlin app built through ADM's real queue with a throwaway key, the worker tests and the native bundle. It also reads the installed ADM's folder list, audit log and login item to explain health warnings, without writing to them.
+
+On 0.5.21 ChatGPT can run it with `host_job_start`. From 0.5.22 the host terminal is itself isolated and macOS does not nest these sandboxes, so the run needs another route. That route is not built.
+
 First native run, 8ab2f14, macOS 26.6.2 on ARM64: **failed.**
 
 | Finding | Cause | Change |

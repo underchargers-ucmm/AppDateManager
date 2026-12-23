@@ -71,6 +71,19 @@ class AuditReportTests(Isolated):
         self.assertEqual((host.audit_report()["status"], host.audit_report()["unreadable"]), ("failed", 1))
 
 
+    def test_the_report_locates_problems_without_repeating_commands(self):
+        for index in range(4):
+            host.audit("p", "command", command=f"echo private-{index}")
+        self.log.write_text(self.log.read_text().replace("private-2", "private-9"))
+        report = host.audit_report()
+        self.assertEqual([(row["record"], row["problem"], row["operation"]) for row in report["problems"]], [(3, "altered", "command")])
+        self.assertNotIn("private", json.dumps(report))
+        copy = self.root / "copy.jsonl"
+        copy.write_text(self.log.read_text())
+        self.log.unlink()
+        self.assertEqual(host.audit_report(copy)["altered"], 1)
+
+
 class LoginServiceTests(Isolated):
     def service(self, installed, state):
         plist = self.root / "worker.plist"
