@@ -43,11 +43,11 @@ Source audit of commit `c4fece6` (ADM 0.5.21), 2026-12-23. It was done from sour
 
 | Item | Source and Linux tests | Needs the Mac or the owner |
 | --- | --- | --- |
-| Audit, health, discovery | Done | Read the new health report on the Mac |
+| Audit, health, discovery | Done | Done |
 | Permission rules and exact approvals | Done | |
-| Agent terminal and timed host terminal | Done | Isolation self-test on macOS |
-| Isolation of project scripts | Done, except iOS builds, which need approval each time | Isolation self-test and Git over HTTPS on macOS, Android build inside the boundary |
-| Fail-closed rollback | Done, tested against the real 0.5.21 source in both directions | Rehearsal with the real app bundle |
+| Agent terminal and timed host terminal | Done | Done |
+| Isolation of project scripts | Done, except iOS builds, which need approval each time | Done |
+| Fail-closed rollback | Done, tested against the real 0.5.21 source in both directions | Done with both real bundles, contained |
 | Approval from another device | Done | Hosted migration, second factor, page hosting |
 | Coordinator: handoff, resume, session awareness, deduplication | Done | Live ChatGPT and Claude session |
 | Resource scheduling and reservations | Done | |
@@ -65,7 +65,9 @@ First native run, 8ab2f14, macOS 26.6.2 on ARM64: **failed.**
 | Finding | Cause | Change |
 | --- | --- | --- |
 | Scoped terminal could use launchd and Apple Events | The profile let `launchctl` and `osascript` start. The old checks did not show whether launchd or System Events did anything | Both programs are blocked, and new attempts check the real effect without that block |
-| Git over HTTPS timed out inside the guarded boundary | **Not known.** The run had no comparison outside the boundary | The next run compares both. If only the guarded one fails, it removes one rule group at a time and names the one that matters |
+| Git over HTTPS timed out inside the guarded boundary | The network. Runs inside and outside stall equally often, waiting for GitHub | The check tries three times. ADM ends a connection that is silent for two minutes |
 | Nested Xcode sandbox refused | Expected: macOS does not nest these sandboxes | iOS builds stay outside the boundary and need approval each time |
+
+Final native result on 63e80c3: **passed.** See [ADM 0.5.22](RELEASE_0_5_22.md).
 
 Phase 2 covers the embedded browser workspace and the [unified Device Lab](DEVICE_LAB_UNIFIED.md).

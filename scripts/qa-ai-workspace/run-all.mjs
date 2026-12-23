@@ -9,7 +9,7 @@ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'adm-ui-chrome-'));
 let server,chrome,ws;
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 try{
- server=await createServer({logLevel:'error',server:{host:'127.0.0.1',port:0,strictPort:true}});
+ server=await createServer({logLevel:'error',server:{host:'127.0.0.1',port:5199}});
  await server.listen();
  const port=server.httpServer.address().port;
  chrome=spawn(process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',[...(process.env.CHROME_ARGS?.split(' ') ?? []),'--headless','--disable-gpu','--disable-background-networking','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+tmp,'http://127.0.0.1:'+port+'/scripts/qa-ai-workspace/all.html'],{stdio:'ignore'});
