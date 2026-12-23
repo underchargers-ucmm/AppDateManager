@@ -28,6 +28,12 @@ PROTECTED = frozenset({
 PATHS = ("path", "destination", "cwd")
 RESOURCES = (*PATHS, "command", "device", "serial", "role", "recipe", "resource")
 SECRET_NAME = re.compile(r"(?i)(token|secret|password|passphrase|api_?key|private_?key|credential|authorization)")
+# Unrestricted access to the Mac. A saved grant only lets an agent ask; the owner opens a time window.
+TIMED = frozenset({"host_terminal", "host_files", "register_project"})
+ALWAYS_ASK = frozenset({"start_adm_self_update"})  # Replaces ADM itself, so no rule or window covers it.
+# Reading or stopping something already allowed needs no new decision.
+SAFE = frozenset({"status", "list", "read", "interrupt", "close", "resize", "rename", "focus", "screenshot", "clear"})
+WINDOW, MAX_WINDOW = 3600, 24 * 3600
 TTL, USE_WITHIN, SESSION_TTL = 24 * 3600, 3600, 12 * 3600
 MAX_PENDING, MAX_KEPT, MAX_RULES, REMOTE_TEXT = 10, 200, 200, 1500
 SESSION = None  # Set once by the MCP server process; jobs carry it in their stored actor.
@@ -182,6 +188,9 @@ def save_rule(fields, confirmed):
         raise ValueError("Choose an expiry in the future.")
     if rule["mode"] == "allow" and "*" in (rule["project"], rule["operation"]):
         raise ValueError("An allow rule needs one project and one operation.")
+    if rule["mode"] == "allow" and rule["operation"] in TIMED and (
+            rule["expires"] is None or rule["expires"] > time.time() + MAX_WINDOW):
+        raise ValueError("Unrestricted Mac access needs an end time within 24 hours.")
     if rule["mode"] != "deny" and rule["operation"] in permissions.CONSEQUENTIAL:
         raise ValueError("Releases always use their own exact approval.")
     with database() as db:
@@ -269,7 +278,14 @@ def add(db, rows, row):
     return rows[row["id"]]
 
 
-def gate(actor, project, operation, tool, arguments, session, client):
+def window_left(actor, project, operation, session):
+    """Seconds left in the owner's window, so work started inside it also ends with it. None after a single approval."""
+    with database() as db:
+        rule = match(active_rules(db, project), agent_of(actor), project, operation, session)
+    return max(1, int(rule["expires"] - time.time())) if rule and rule["mode"] == "allow" and rule["expires"] else None
+
+
+def gate(actor, project, operation, tool, arguments, session, client, reads=False):
     """Return None to run, or a ticket to close with finish(). Otherwise raise with the next step."""
     agent, resources = agent_of(actor), touched(arguments)
     with database() as db:
@@ -277,6 +293,9 @@ def gate(actor, project, operation, tool, arguments, session, client):
         granted = operation in permissions.mcp_grants(db, project, actor, adjusted=False)
         rule = match(active_rules(db, project), agent, project, operation, session, resources)
         mode = rule["mode"] if rule else "allow" if granted else None
+        harmless = reads or tool == "host_job_cancel" or arguments.get("operation") in SAFE
+        if granted and mode == "allow" and (tool in ALWAYS_ASK or rule is None and operation in TIMED and not harmless):
+            mode = "ask"
         if mode == "deny":
             raise ValueError(f"The owner denied {named(operation)} here. Continue other work.")
         if mode == "allow":
@@ -354,13 +373,15 @@ def choices(row, channel):
     if row["state"] != "pending":
         return []
     options = ["session", "project", "reject"] if row["kind"] == "grant" else ["once", "session", "project", "reject"]
-    if row["hidden"]:
+    if row["operation"] in TIMED:
+        options = ["once", "window", "reject"] if row["kind"] == "call" else ["window", "reject"]
+    if row["hidden"] or row["tool"] in ALWAYS_ASK:
         options = ["once", "reject"]
     if channel == "local_owner":
         return options
     if row["hidden"] or channel != "telegram" or row["mode"] == "local" or not row["remote_text"]:
         return []
-    if row["operation"] in PROTECTED:
+    if row["operation"] in PROTECTED - TIMED:
         return ["once", "reject"] if row["kind"] == "call" else []
     return options
 
@@ -390,11 +411,11 @@ def decide(ident, review_digest, choice, channel):
         now = time.time()
         row.update(state="rejected" if choice == "reject" else "approved", choice=choice, channel=channel, decided=now,
                    use_by=now + USE_WITHIN)
-        if choice in ("session", "project"):
+        if choice in ("session", "project", "window"):
             put_rule(db, {"mode": "allow", "agent": row["agent"], "project": row["project"], "operation": row["operation"],
                           "resource": "*", "environment": environment(db, row["project"]), "source": channel, "request": ident,
-                          "session": row["session"] if choice == "session" else "*",
-                          "expires": now + SESSION_TTL if choice == "session" else None})
+                          "session": "*" if choice == "project" else row["session"],
+                          "expires": now + {"session": SESSION_TTL, "window": WINDOW}[choice] if choice != "project" else None})
             row.update(state="allowed")
         put_setting(db, REQUESTS, rows)
         result = public(row)

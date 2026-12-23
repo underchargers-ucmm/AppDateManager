@@ -100,17 +100,19 @@ def build(runner, checkout, cwd, project, work, git, clean_source):
         raise ValueError("Native path cannot use symlinks")
     if project["adapter"] == "expo":
         conf = json.loads(runner.text(cwd, ["npx", "--no-install", "expo", "config", "--type", "public", "--json"],
-                                      "Resolve Expo iOS configuration", quiet=True))
+                                      "Resolve Expo iOS configuration", quiet=True, project_code=True))
         if conf.get("ios", {}).get("bundleIdentifier") != cfg["bundle"]:
             raise Blocked("ios_bundle", "Set the approved ios.bundleIdentifier in the pinned Expo source.")
         if not git(runner, checkout, ["ls-files", "--", str(native.relative_to(checkout))], "Check tracked iOS files"):
             runner.run(cwd, ["npx", "--no-install", "expo", "prebuild", "--clean", "--platform", "ios", "--no-install"],
-                       "Generate native iOS project")
+                       "Generate native iOS project", project_code=True)
     if not native.is_dir():
         raise Blocked("ios_target", "Native iOS directory is missing.")
     if (native / "Podfile").is_file():
         if not shutil.which("pod", path=runner.env.get("PATH")):
             raise Blocked("ios_pods", "Install CocoaPods locally.")
+        # shortcut: pod and xcodebuild run without isolation because signing needs the Keychain and Xcode nests its
+        # own sandbox. Close this when a native test proves a profile that signs.
         runner.run(native, ["pod", "install"], "Install iOS pods")
     derived = work / "derived"
     cmd = ["xcodebuild", *native_target(native), "-scheme", cfg["scheme"], "-configuration", "Release",

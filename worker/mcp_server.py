@@ -100,7 +100,12 @@ def permit(tool, project):
     active = CALL.get() or {"tool": tool, "arguments": {"project": project}, "client": None, "passed": {}}
     if (tool, project) not in active["passed"]:
         active["passed"][tool, project] = policy.gate(caller(), project, tool, active["tool"], active["arguments"],
-                                                      policy.SESSION, active["client"])
+                                                      policy.SESSION, active["client"], reads=reads_only(active["tool"]))
+
+
+def reads_only(name):
+    tool = mcp._tool_manager.get_tool(name)
+    return bool(tool and tool.annotations and tool.annotations.readOnlyHint)
 
 
 def grant(tool, project):
@@ -346,7 +351,7 @@ def get_adm_capabilities(ctx: Context) -> dict:
                              "owner_host_access", "host_files", "host_terminal", "host_jobs", "self_maintenance",
                              "service_control", "project_registration", "native_terminal", "crash_safe_self_update",
                              "mcp_health_probe", "diagnostic_log_catalog", "local_settings_review", "restricted_chat_settings_review", "delegated_routine_settings_review", "ai_decision_bridge", "ai_browser_profiles", "ai_chat_decisions",
-                             "permission_rules", "exact_call_approvals", "tool_catalog", "resource_status"],
+                             "permission_rules", "exact_call_approvals", "tool_catalog", "resource_status", "scoped_terminal", "timed_host_terminal"],
             "owner_host_access": host.status(), "tool_catalog": tool_catalog(),
             "settings_chat_form_supported": chat_form_supported(ctx),
             "settings_delegated_projects": sorted(p for p, ops in current_access.items()
@@ -1377,11 +1382,55 @@ def host_file_operation(project: str, operation: Literal["mkdir", "hash", "copy"
     return host.operate(project, operation, path, destination, overwrite, permanent, archive_format)
 
 
+@read_tool
+def get_dev_terminal(project: str) -> dict:
+    """Read this project's scoped terminal boundaries: folders, commands and network. Commands inside them need no approval."""
+    grant("scoped_terminal", project)
+    import adm_scoped
+    return adm_scoped.boundaries(project)
+
+
+@mcp.tool()
+def dev_run(project: str, command: str, cwd: str | None = None, timeout_seconds: int = 120) -> dict:
+    """Run a development command inside the project's scoped terminal and wait for it. No owner approval needed.
+    Use this for tests, linters, package scripts and builds. macOS enforces the folders, commands and network."""
+    grant("scoped_terminal", project)
+    import adm_scoped
+    return adm_scoped.run(project, command, cwd, timeout_seconds)
+
+
+@mcp.tool()
+def dev_job_start(project: str, command: str, cwd: str | None = None, name: str = "", timeout_seconds: int = 3600,
+                  needs_gib: int = 0) -> dict:
+    """Start a long scoped development command. It survives reconnects; read it with dev_job_read.
+    Set needs_gib for a large build so queued builds wait instead of filling the disk."""
+    grant("scoped_terminal", project)
+    import adm_scoped
+    return adm_scoped.start(project, command, cwd, name, timeout_seconds, needs_gib)
+
+
+@read_tool
+def dev_job_read(project: str, job: str, offset: int = 0, limit: int = 262144) -> dict:
+    """Read a scoped command's state, exit code and output from a byte offset."""
+    grant("scoped_terminal", project)
+    import adm_scoped
+    return adm_scoped.read(project, job, offset, limit)
+
+
+@mcp.tool()
+def dev_job_cancel(project: str, job: str) -> dict:
+    """Stop a scoped command in this project."""
+    grant("scoped_terminal", project)
+    import adm_scoped
+    return adm_scoped.cancel(project, job)
+
+
 @mcp.tool()
 def host_run(project: str, command: str, cwd: str | None = None, timeout_seconds: int = 120,
              shell: Literal["zsh", "bash", "sh"] = "zsh", env: dict[str, str] | None = None, stdin: str | None = None,
              mode: Literal["preference", "visible", "background"] = "preference") -> dict:
-    """Run a shell command (pipes, scripts, any CLI) as the owner and return exit code and real output.
+    """Run a command on the Mac outside the project boundaries. The owner approves each call or a one-hour window.
+    For routine development use dev_run, which needs no approval.
     visible types it into an ADM-managed native Terminal.app tab the owner can watch; background runs it hidden.
     preference uses the owner's setting (visible by default). The reply's mode says which one ran and why."""
     host_grant("host_terminal", project)
@@ -1404,10 +1453,13 @@ def host_run(project: str, command: str, cwd: str | None = None, timeout_seconds
 @mcp.tool()
 def host_job_start(project: str, command: str, cwd: str | None = None, name: str = "",
                    shell: Literal["zsh", "bash", "sh"] = "zsh", env: dict[str, str] | None = None,
-                   timeout_seconds: int = 86400) -> dict:
-    """Start a durable background host command that survives MCP and tunnel restarts."""
+                   timeout_seconds: int = 86400, needs_gib: int = 0) -> dict:
+    """Start a durable background host command that survives MCP and tunnel restarts. It ends with the owner's window.
+    Set needs_gib for a large build so queued builds wait instead of filling the disk."""
     host_grant("host_terminal", project)
-    return host.start_job(project, command, cwd, name, shell, env, timeout_seconds)
+    left = policy.window_left(caller(), project, "host_terminal", policy.SESSION)
+    return host.start_job(project, command, cwd, name, shell, env, min(timeout_seconds, left) if left else timeout_seconds,
+                          needs_gib=needs_gib)
 
 
 @read_tool
@@ -1442,6 +1494,8 @@ def host_shell(project: str, operation: Literal["open", "list", "read", "command
     data = {"project": project, "host": True, "id": session, "text": text, "cwd": cwd, "rows": rows,
             "columns": columns, "after": after}
     if operation == "open":
+        left = policy.window_left(caller(), project, "host_terminal", policy.SESSION)
+        seconds = max(60, min(seconds, left)) if left else seconds
         data.update(name=name or "Host shell", seconds=seconds, shell=shell, output_kib=512)
     elif operation == "rename":
         data["name"] = name

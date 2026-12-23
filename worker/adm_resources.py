@@ -11,7 +11,7 @@ import threading
 import time
 
 from adm_adapters import ANDROID
-from adm_store import ROOT, database, project_row, put_setting, setting
+from adm_store import ROOT, database, integer, project_row, put_setting, setting
 
 GIB = 1024 ** 3
 HEAVY = ("build", "auto")
@@ -24,6 +24,20 @@ def minimum(project):
     return project.get("min_free_gib", 4 if project["adapter"] in ANDROID else 1)
 
 
+def reserved():
+    """Space promised to commands running outside the queue."""
+    import adm_host
+    return sum(job.get("needs_gib") or 0 for job in adm_host.jobs(100) if job["state"] == "running")
+
+
+def reserve(needs):
+    """Refuse a declared large command when the space is not there, before it starts competing with a build."""
+    integer(needs, 0, 500, "Needed disk space (GiB)")
+    free = shutil.disk_usage(ROOT).free / GIB - (reserved() if needs else 0)
+    if needs and free < needs:
+        raise ValueError(f"Not enough disk space: {max(0, free):.1f} GiB is unreserved, this command needs {needs} GiB.")
+
+
 def shortage(job):
     """Why this queued job should wait, or None. The project's own minimum decides; estimates never block."""
     if job["kind"] not in HEAVY:
@@ -33,7 +47,10 @@ def shortage(job):
         free = shutil.disk_usage(ROOT).free
     except OSError:
         return None  # Preflight reports the real volume error with the job.
-    return f"{WAITING}{free / GIB:.1f} GiB free, needs {need} GiB. It starts when space is available." if free < need * GIB else None
+    held = reserved()
+    if free >= (need + held) * GIB:
+        return None
+    return f"{WAITING}{free / GIB:.1f} GiB free, needs {need} GiB{f' beside {held} GiB in use by running commands' if held else ''}. It starts when space is available."
 
 
 @contextlib.contextmanager

@@ -17,6 +17,7 @@ import time
 import adm_files as files
 import adm_toolchain as toolchain
 from adm_process import Failed, terminate
+from adm_sandbox import guarded
 from adm_store import ROOT, contained, database, integer, project_row, put_setting, setting
 
 MAX_OUTPUT = 1024**2
@@ -114,7 +115,7 @@ def interact(runner, cwd, argv, prompts):
         termios.tcsetattr(slave, termios.TCSANOW, attributes)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
         guard = pathlib.Path(__file__).with_name("adm_process.py")
-        process = subprocess.Popen([sys.executable, str(guard), str(latch_read), "--adm-pty", *argv],
+        process = subprocess.Popen([sys.executable, str(guard), str(latch_read), "--adm-pty", *guarded(argv)],
                                    cwd=cwd, env=runner.env, start_new_session=True,
                                    stdin=slave, stdout=slave, stderr=slave,
                                    pass_fds=(latch_read, runner.lock_fd))

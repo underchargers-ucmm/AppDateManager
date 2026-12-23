@@ -125,8 +125,11 @@ class Runner:
             raise Failed("Job timed out")
 
     def run(self, cwd, argv, label, *, env=None, capture=False, capture_stderr=False, quiet=False, limit=8_388_608,
-            input_data=None, on_output=None, on_tick=None):
+            input_data=None, on_output=None, on_tick=None, project_code=False):
         self.check()
+        if project_code:  # Repository scripts can be written by an agent, whoever started the job.
+            from adm_sandbox import guarded
+            argv = guarded(argv, () if project_code is True else (project_code,))
         self.log(label)
         read, write = os.pipe()
         process = None

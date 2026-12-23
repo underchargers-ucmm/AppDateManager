@@ -234,7 +234,7 @@ def prepare(runner, checkout, cwd, project):
                 runner.log("Reusing installed npm dependencies")
                 return
     stamp.unlink(missing_ok=True)
-    runner.run(cwd, command, "Prepare project dependencies")
+    runner.run(cwd, command, "Prepare project dependencies", project_code=True)
     if key:
         stamp.write_text(key)
 
@@ -245,7 +245,7 @@ def run_tests(runner, checkout, cwd, project, sha, steps=("unit", "integration",
     for key in steps:
         if not commands[key]:
             continue
-        runner.run(cwd, commands[key], f"Run {key} validation")
+        runner.run(cwd, commands[key], f"Run {key} validation", project_code=True)
     clean_tracked(runner, checkout, sha)
 
 def expo_config_preflight(runner, cwd, project):
@@ -256,7 +256,7 @@ def expo_config_preflight(runner, cwd, project):
     try:
         config = json.loads(runner.text(
             cwd, ["npx", "--no-install", "expo", "config", "--type", "public", "--json"],
-            "Preflight Expo application configuration", quiet=True))
+            "Preflight Expo application configuration", quiet=True, project_code=True))
     except (Failed, ValueError) as error:
         raise ConfigurationBlocked(*preflight.expo_hint(error)) from None
     if not isinstance(config, dict) or not isinstance(config.get("android", {}), dict):
@@ -324,7 +324,7 @@ def prepare_android(runner, checkout, cwd, project, sha):
                 original_package = package.read_bytes()
                 stamp.unlink(missing_ok=True)
                 runner.run(cwd, ["npx", "--no-install", "expo", "prebuild", "--clean", "--platform", "android", "--no-install"],
-                           "Generate Android project with the existing Expo configuration")
+                           "Generate Android project with the existing Expo configuration", project_code=True)
                 restore_expo_prebuild_scripts(package, original_package)
                 clean_tracked(runner, checkout, sha)
                 stamp.write_text(fingerprint or "")
@@ -443,7 +443,7 @@ def build(runner, checkout, cwd, project, job, kind, work, *, validate_only=Fals
                         raise ValueError("Generated artifact directory must not contain tracked files")
                     shutil.rmtree(path)
         with recovery.stage_receipt(runner, job, "compilation", command):
-            runner.run(output_dir, command, "Compile local " + ("Android " + kind.upper() if is_android else "artifact"))
+            runner.run(output_dir, command, "Compile local " + ("Android " + kind.upper() if is_android else "artifact"), project_code=True)
     finally:
         runner.env = previous
     staged = {}
@@ -633,7 +633,7 @@ def execute(job, runner, project, request):
             runner.env=toolchain.environment(configured_env(),project)
             try:
                 prepare(runner,checkout,command_dir(checkout,project),project)
-                runner.run(checkout,["npm","run","build:shared"],"Build shared TSKR contracts")
+                runner.run(checkout,["npm","run","build:shared"],"Build shared TSKR contracts",project_code=True)
                 clean_tracked(runner,checkout,sha)
                 return web_lab.run(runner,project,job,request,work,recorder(job),checkout)
             finally:runner.env=old
@@ -1910,6 +1910,13 @@ def call(action, data):
         if action == "policy_remove":
             return policy.remove_rule(data["id"], data.get("confirmed"))
         return policy.public(policy.decide(data["id"], data["review_digest"], data.get("choice"), "local_owner"))
+    if action in ("scoped_terminal_status", "scoped_terminal_save"):
+        if data.get("_actor"):
+            raise ValueError("Terminal boundaries are local to ADM.")
+        import adm_scoped
+        if action == "scoped_terminal_status":
+            return adm_scoped.status(data["project"])
+        return adm_scoped.configure(data["project"], data.get("fields"), data.get("revision"), data.get("confirmed"))
     if action in ("owner_channel_status", "owner_channel_link", "owner_channel_unlink"):
         if data.get("_actor"):
             raise ValueError("The owner channel is local to ADM.")

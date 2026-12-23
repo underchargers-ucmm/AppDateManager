@@ -21,6 +21,7 @@ import zipfile
 
 import adm_files as files
 import adm_permissions as permissions
+from adm_sandbox import guarded
 from adm_store import PRIVATE_FILE, ROOT, database, integer, project_row, put_setting, setting
 
 KEY = "owner_host_access"
@@ -322,6 +323,14 @@ def read(path, offset=0, length=1024 * 1024, encoding="auto"):
             **({"sha256": digest(target)} if end >= size else {})}
 
 
+def refuse_persistence(path):
+    """Startup files, login items and tool settings run later with the owner's full access."""
+    from adm_sandbox import TOOLS, TRUSTED_HOME
+    for place in (*(HOME / name for name in TRUSTED_HOME), *map(pathlib.Path, TOOLS)):
+        if path == place or path.is_relative_to(place) or place.is_relative_to(path):
+            raise ValueError("Change login items, shell startup files, Git settings and installed tools yourself on the Mac")
+
+
 def write(project, path, data, encoding="text", mode="create", offset=None, expected_sha256=None,
           final_sha256=None, mkdirs=True):
     target = resolve(path)
@@ -334,6 +343,7 @@ def write(project, path, data, encoding="text", mode="create", offset=None, expe
         raise ValueError("Use create, overwrite, append or offset")
     if target.is_symlink() or target.exists() and not target.is_file():
         raise ValueError("The destination is not a regular file")
+    refuse_persistence(target)
     if mkdirs:
         target.parent.mkdir(parents=True, exist_ok=True)
     if mode == "create" and target.exists():
@@ -365,6 +375,10 @@ def write(project, path, data, encoding="text", mode="create", offset=None, expe
 def operate(project, operation, path, destination=None, overwrite=False, permanent=False, archive_format="zip"):
     source = resolve(path, must_exist=operation not in ("mkdir",))
     target = resolve(destination) if destination else None
+    if target is not None:
+        refuse_persistence(target)
+    if operation == "mkdir" or operation in ("move", "delete") and not protected_root(source):  # Those refuse roots below.
+        refuse_persistence(source)
     if operation == "mkdir":
         source.mkdir(parents=True, exist_ok=True)
         result = describe(source)
@@ -501,7 +515,7 @@ def run(project, command, cwd=None, timeout=120, shell_name="zsh", env=None, std
     folder = directory(cwd)
     started = time.time()
     audit(project, "command", command=redact(command), cwd=str(folder))
-    process = subprocess.Popen([shell(shell_name), "-lc", command], cwd=folder, env=environment(env),
+    process = subprocess.Popen(guarded([shell(shell_name), "-lc", command]), cwd=folder, env=environment(env),
                                stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try:
@@ -528,24 +542,28 @@ def job_dir():
     return folder
 
 
-def start_job(project, command, cwd=None, name="", shell_name="zsh", env=None, timeout=86400):
+def start_job(project, command, cwd=None, name="", shell_name="zsh", env=None, timeout=86400, *, needs_gib=0, scoped=None):
+    """scoped is an (argv, env) pair already confined by adm_scoped; otherwise the command runs as the owner, guarded."""
     check_command(command)
     timeout = integer(timeout, 1, 7 * 86400, "Timeout seconds")
-    folder = directory(cwd)
+    folder = pathlib.Path(cwd) if scoped else directory(cwd)
+    import adm_resources
+    adm_resources.reserve(needs_gib)
+    argv, variables = scoped or (guarded([shell(shell_name), "-lc", command]), environment(env))
     identifier = uuid.uuid4().hex[:16]
     meta = {"id": identifier, "project": project, "name": str(name)[:80], "command": redact(command),
-            "cwd": str(folder), "started": time.time(), "state": "running", "timeout": timeout}
+            "cwd": str(folder), "started": time.time(), "state": "running", "timeout": timeout,
+            "scoped": scoped is not None, "needs_gib": needs_gib}
     base = job_dir() / identifier
     (base.with_suffix(".json")).write_text(json.dumps(meta))
     spec = base.with_suffix(".spec")
-    spec.write_text(json.dumps({"argv": [shell(shell_name), "-lc", command], "cwd": str(folder),
-                                "env": environment(env), "timeout": timeout}))
+    spec.write_text(json.dumps({"argv": argv, "cwd": str(folder), "env": variables, "timeout": timeout}))
     os.chmod(spec, 0o600)
     # A separate session survives MCP and tunnel restarts; the supervisor records the exit code.
     subprocess.Popen([sys.executable, str(pathlib.Path(__file__).resolve()), "job", identifier],
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                start_new_session=True, close_fds=True, env={**os.environ, "ADM_DATA_DIR": str(ROOT)})
-    audit(project, "start_job", job=identifier, command=meta["command"], cwd=str(folder))
+    audit(project, "start_scoped_job" if scoped else "start_job", job=identifier, command=meta["command"], cwd=str(folder))
     return job(identifier)
 
 
@@ -629,6 +647,12 @@ def cancel_job(project, identifier):
     if meta["state"] != "running":
         return meta
     update_job(identifier, cancelled=True)
+    deadline = time.monotonic() + 3  # The supervisor records the process a moment after the job starts.
+    while not meta.get("pid") and meta["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(.05)
+        meta = json.loads((job_dir() / (identifier + ".json")).read_text())
+    if not meta.get("pid"):
+        raise ValueError("The command has not started yet. Try again.")
     with contextlib.suppress(ProcessLookupError, TypeError):
         os.killpg(meta["pid"], signal.SIGTERM)
     deadline = time.monotonic() + 5

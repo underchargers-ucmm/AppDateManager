@@ -173,8 +173,9 @@ class ExactApprovalTests(PolicyCase):
         self.assertTrue(self.gate())
 
     def test_protected_operation_is_remote_once_only(self):
-        self.rule("ask", operation="host_terminal")
-        row = self.asked(operation="host_terminal", tool="host_run", arguments={"command": "npm test"})
+        permissions.save(PROFILE, {self.a: ["run_tests", "interactive_terminal"]}, 1)
+        self.rule("ask", operation="interactive_terminal")
+        row = self.asked(operation="interactive_terminal", tool="open_project_shell", arguments={"name": "Shell"})
         self.assertEqual(policy.choices(row, "telegram"), ["once", "reject"])
         with self.assertRaises(ValueError):
             self.choose(row, "project", "telegram")

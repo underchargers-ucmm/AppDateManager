@@ -29,6 +29,7 @@ import adm_files as files
 import adm_keys as keys
 import adm_permissions as permissions
 import adm_regression
+from adm_sandbox import PORTABLE_READ, SANDBOX, guarded, policy
 from adm_store import ROOT, contained, database, integer, project_row, setting, put_setting
 
 HERE = pathlib.Path(__file__).resolve()
@@ -36,12 +37,6 @@ MAX_REPLY = 2 * 1024 * 1024
 MAX_SESSIONS = 12
 SOCKET = ROOT / "tty.sock"
 SHELL = "/bin/zsh"
-SANDBOX = "/usr/bin/sandbox-exec"
-PORTABLE_READ = ("/System", "/usr/bin", "/bin", "/usr/lib", "/usr/libexec", "/usr/share",
-                 "/opt/homebrew", "/usr/local/bin", "/usr/local/lib", "/usr/local/Cellar", "/usr/local/opt",
-                 "/Library/Java/JavaVirtualMachines", "/Library/Developer/CommandLineTools",
-                 "/Applications/Xcode.app/Contents/Developer", "/private/etc")
-PRIVATE_NAME = r"/(\.env[^/]*|\.npmrc|\.netrc|\.git-credentials|id_(rsa|ed25519)|[^/]+\.(p12|pem|jks|keystore))$"
 HISTORY_NAME = re.compile(r"[\w .()/-]{1,60}", re.ASCII)
 
 
@@ -49,32 +44,6 @@ def enabled(host=False):
     if host:
         return True
     return sys.platform == "darwin" and all(os.access(path, os.X_OK) for path in (SANDBOX, SHELL))
-
-
-def path_rule(path):
-    return "(subpath " + json.dumps(str(path)) + ")"
-
-
-def policy(root, home, tool_paths, write_project=True):
-    readable = " ".join(path_rule(p) for p in (*PORTABLE_READ, *tool_paths, root, home))
-    writable = " ".join(map(path_rule, (root, home) if write_project else (home,)))
-    devices = ' '.join(f'(literal "/dev/{name}")' for name in ("null", "tty", "random", "urandom", "zero"))
-    return f"""(version 1)
-(deny default)
-(allow process-fork)
-(allow process-exec {readable})
-(allow sysctl-read)
-(allow file-read-metadata)
-; macOS executable startup reads the root directory itself; never its descendants.
-(allow file-read-data (literal "/"))
-(allow file-read-data {readable} {devices})
-(allow file-map-executable {readable})
-(allow file-write* {writable} (literal "/dev/null") (literal "/dev/tty"))
-(deny file-read-data file-map-executable file-write* (regex #"{PRIVATE_NAME}"))
-(allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.system.notification_center"))
-(allow process-info* (target self))
-(allow signal (target self))
-"""
 
 
 def check(db, project, actor, host=False):
@@ -109,6 +78,30 @@ def selectors_writable(fd):
     with selectors.DefaultSelector() as watch:
         watch.register(fd, selectors.EVENT_WRITE)
         return bool(watch.select(0.25))
+
+
+def isolated_environment(project, base, home):
+    """Tools and public inputs only. No host network, Keychain IPC or ADB server socket comes with them."""
+    tool_paths = set()
+    for name, marker in (("ANDROID_HOME", "platform-tools/adb"), ("JAVA_HOME", "bin/javac")):
+        if base.get(name):
+            candidate = pathlib.Path(base[name]).resolve()
+            if not candidate.is_relative_to(ROOT) and len(candidate.parts) >= 4 and os.access(candidate / marker, os.X_OK):
+                tool_paths.add(candidate)
+    tool_paths.add(ROOT / "toolchains" / "node")
+    path = [part for part in base["PATH"].split(os.pathsep) if pathlib.Path(part).is_absolute()
+            and any(pathlib.Path(part).resolve().is_relative_to(allowed) for allowed in map(pathlib.Path, (*PORTABLE_READ, *tool_paths)))]
+    env = {name: value for name, value in base.items()
+           if name in {"LANG", "LC_ALL", "USER", "LOGNAME"} or
+           (name in {"ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME"} and pathlib.Path(value).resolve() in tool_paths)}
+    env.update({name: value for name, value in project["env"].items() if name in project.get("public_inputs", {})})
+    env.update(HOME=str(home), ZDOTDIR=str(home), TMPDIR=str(home), TERM="xterm-256color",
+               PATH=os.pathsep.join(dict.fromkeys(path + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])),
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", PYTHONUNBUFFERED="1",
+               GRADLE_USER_HOME=str(home / ".gradle"), HISTFILE=os.devnull)
+    if env.get("ANDROID_HOME"):
+        env["PATH"] += os.pathsep + str(pathlib.Path(env["ANDROID_HOME"]) / "platform-tools")
+    return env, tool_paths
 
 
 class Session:
@@ -170,32 +163,9 @@ class Session:
             "precmd_functions+=(_adm_status)\n"
             "PROMPT='%~ %# '\n"
         )
-        tool_paths = set()
-        for name, marker in (("ANDROID_HOME", "platform-tools/adb"), ("JAVA_HOME", "bin/javac")):
-            if base.get(name):
-                candidate = pathlib.Path(base[name]).resolve()
-                if not candidate.is_relative_to(ROOT) and len(candidate.parts) >= 4 and os.access(candidate / marker, os.X_OK):
-                    tool_paths.add(candidate)
-        managed = ROOT / "toolchains" / "node"
-        tool_paths.add(managed)
-        path = [part for part in base["PATH"].split(os.pathsep) if pathlib.Path(part).is_absolute()
-                and any(pathlib.Path(part).resolve().is_relative_to(allowed) for allowed in map(pathlib.Path, (*PORTABLE_READ, *tool_paths)))]
-        env = {name: value for name, value in base.items()
-               if name in {"LANG", "LC_ALL", "USER", "LOGNAME"} or
-               (name in {"ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME"} and pathlib.Path(value).resolve() in tool_paths)}
-        env.update({name: value for name, value in project["env"].items()
-                    if name in {name for name in project.get("public_inputs", {})}})
-        env.update(HOME=str(home), ZDOTDIR=str(home), TMPDIR=str(home), TERM="xterm-256color",
-                   PATH=os.pathsep.join(dict.fromkeys(path + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])),
-                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", PYTHONUNBUFFERED="1",
-                   GRADLE_USER_HOME=str(home / ".gradle"), HISTFILE=os.devnull)
+        env, tool_paths = isolated_environment(project, base, home)
         if self.protected and data.get("inject") is True:
             env.update(self.secrets)
-        # Isolate private file use and local toolchains from other ADM projects.
-        # Never grant host network, Keychain IPC, or the ADB server socket.
-        sdk = env.get("ANDROID_HOME")
-        if sdk:
-            env["PATH"] += os.pathsep + str(pathlib.Path(sdk) / "platform-tools")
         sandbox = policy(root, home, tool_paths, write_project=not self.protected)
         try:
             check = subprocess.run([SANDBOX, "-p", sandbox, "/usr/bin/true"], cwd=cwd, env=env,
@@ -240,7 +210,7 @@ class Session:
             resize(slave, data.get("rows", 24), data.get("columns", 100))
             self.process = subprocess.Popen(
                 [sys.executable, str(HERE), "guard-host", str(read), str(self.lifetime),
-                 adm_host.shell(data.get("shell")), "-l", "-i"],
+                 *guarded([adm_host.shell(data.get("shell")), "-l", "-i"])],
                 cwd=cwd, env=adm_host.environment(data.get("env")), start_new_session=True, pass_fds=(read,),
                 stdin=slave, stdout=slave, stderr=slave)
         except BaseException:

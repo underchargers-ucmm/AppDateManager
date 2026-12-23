@@ -23,7 +23,7 @@ KEY = "owner_channel"
 ACCOUNT = ("adm-owner-channel", "telegram")
 TOKEN = re.compile(r"[0-9]{6,12}:[A-Za-z0-9_-]{30,64}")
 PAIR_WITHIN, TEXT_LIMIT, KEEP = 600, 3900, 100
-LABELS = {"once": "Allow once", "session": "Allow this session", "project": "Always allow in project", "reject": "Reject",
+LABELS = {"once": "Allow once", "session": "Allow this session", "project": "Always allow in project", "window": "Allow for 1 hour", "reject": "Reject",
           "apply": "Apply"}
 
 
@@ -139,7 +139,7 @@ def outcome(kind, ident):
         return "Rejected. Nothing ran."
     if row["state"] in ("expired", "void"):
         return "Expired. Nothing ran."
-    return {"once": "Allowed once.", "session": "Allowed for this session.", "project": "Always allowed in this project."}[row["choice"]]
+    return {"once": "Allowed once.", "session": "Allowed for this session.", "window": "Allowed for 1 hour.", "project": "Always allowed in this project."}[row["choice"]]
 
 
 # ---- polling ----

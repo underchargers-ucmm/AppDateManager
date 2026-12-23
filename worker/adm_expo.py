@@ -38,7 +38,7 @@ def check_profile(cwd, project):
 def candidate(runner, cwd, project):
     check_profile(cwd, project)
     cfg = json.loads(runner.text(cwd, ["npx", "--no-install", "expo", "config", "--type", "public", "--json"],
-                                 "Resolve Expo application configuration", quiet=True))
+                                 "Resolve Expo application configuration", quiet=True, project_code=True))
     updates = cfg.get("updates", {})
     options = cfg.get("android", {})
     actual = {
@@ -54,7 +54,7 @@ def candidate(runner, cwd, project):
             or options.get("runtimeVersion", cfg.get("runtimeVersion")) != {"policy": "fingerprint"}):
         return None
     info = json.loads(runner.text(cwd, ["npx", "--no-install", "expo-updates", "runtimeversion:resolve",
-                                       "--platform", "android"], "Resolve Expo Android native fingerprint", quiet=True))
+                                       "--platform", "android"], "Resolve Expo Android native fingerprint", quiet=True, project_code=True))
     runtime = info.get("runtimeVersion")
     if not info.get("fingerprintSources") or not isinstance(runtime, str) or not re.fullmatch(r"[a-f0-9]{40,64}", runtime):
         return None
@@ -113,7 +113,7 @@ def eas(runner, cwd, env, args, title, *, expected=None, rejection=None):
     if expected:
         guard = ["--require", str(HERE / "adm_eas_guard.cjs")]
         env = {**env, "ADM_EXPO_EXPECTED": encode(expected), "ADM_EXPO_REJECTION": str(rejection)}
-    raw = runner.text(cwd, [node, *guard, entry, *args, "--non-interactive", "--json"], title, quiet=True, env=env)
+    raw = runner.text(cwd, [node, *guard, entry, *args, "--non-interactive", "--json"], title, quiet=True, env=env, project_code=True)
     return json.loads(raw)
 
 def channel_branch(runner, cwd, project, env):
@@ -145,7 +145,8 @@ def export_bundle(runner, cwd, project, env, dist):
     fixed = ["env", "-u", "EXPO_TOKEN", "EXPO_NO_DOTENV=1", "NODE_ENV=production",
              "npx", "--no-install", "expo", "export", "--platform", "android", "--output-dir", str(dist)]
     runner.run(cwd, [node, entry, "env:exec", project["ota"]["environment"], shlex.join(fixed),
-                     "--non-interactive"], "Export Android bundle with the configured EAS environment", quiet=True, env=env)
+                     "--non-interactive"], "Export Android bundle with the configured EAS environment", quiet=True, env=env,
+               project_code=dist)
 
 def publish(runner, cwd, project, job, expected, env, dist, *, verify_source, original=None):
     ota = project["ota"]

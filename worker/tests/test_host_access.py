@@ -515,6 +515,12 @@ class HostMcpTransportTests(unittest.IsolatedAsyncioTestCase):
                 with mock.patch.object(store, "ROOT", state):
                     with store.database() as db:
                         store.put_setting(db, host.KEY, {"enabled": True, "revision": 1})
+                    # Mac-wide access needs a timed owner window. Without one nothing runs.
+                    asked = await call("host_run", command="echo early", shell="sh")
+                    self.assertIn("Waiting for the owner", asked.content[0].text)
+                    import adm_policy
+                    for operation in ("host_terminal", "host_files"):
+                        adm_policy.save_rule({"mode": "allow", "project": project, "operation": operation, "expires": time.time() + 600}, True)
                 ran = await call("host_run", command="echo bridge-$((6*7))", shell="sh")
                 self.assertFalse(ran.isError, ran.content)
                 self.assertIn("bridge-42", ran.content[0].text)

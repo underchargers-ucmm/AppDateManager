@@ -197,7 +197,7 @@ class NativeTerminalIsolationTests(unittest.TestCase):
 
     def test_production_launch_uses_bsd_script_with_live_flush(self):
         command = native.AppleTerminal().launch_command(pathlib.Path("/tmp/s"), "abc", pathlib.Path("/tmp/w"))
-        self.assertIn("/usr/bin/script -q -t 0 /tmp/s/session.log /bin/zsh -l -i", command)
+        self.assertIn("/usr/bin/script -q -t 0 /tmp/s/session.log /usr/bin/sandbox-exec -f /tmp/s/profile.sb /bin/zsh -l -i", command)
         self.assertNotIn(" -c ", command)
 
     def test_host_run_subprocess_falls_back_to_background_under_test_state(self):

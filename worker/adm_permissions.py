@@ -376,6 +376,8 @@ FULL = STANDARD | ROUTINE | frozenset({
     "recover_artifact", "read_project_keys", "validate_project_keys", "classify_ota", "run_assigned_device",
     # Owner host access: effective only after the owner enables it once locally (adm_host.require).
     "host_files", "host_terminal", "register_project", "maintain_adm",
+    # Inert until the owner sets this project's terminal boundaries locally (adm_scoped).
+    "scoped_terminal",
 })
 CONSEQUENTIAL = frozenset({"publish_ota", "rollback_release", "rollout_release", "distribute_artifact",
                           "reconcile_release", "update_project_release_config", "remove_test_media"})

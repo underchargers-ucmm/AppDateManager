@@ -17,6 +17,7 @@ import time
 import uuid
 
 import adm_store as store
+from adm_sandbox import SANDBOX, guard_profile, require, trusted
 from adm_store import ROOT
 
 TERMINAL_APP = pathlib.Path("/System/Applications/Utilities/Terminal.app")
@@ -67,7 +68,8 @@ class AppleTerminal:
         env = f"ZDOTDIR={shlex.quote(str(folder))} ADM_SESSION={session} ADM_DIR={shlex.quote(str(folder))}"
         return (f"cd -- {shlex.quote(str(cwd))} && exec /usr/bin/env {env} "
                 # BSD script flushes its log only every 30 s by default; -t 0 writes each event so readiness and output are live.
-                f"/usr/bin/script -q -t 0 {shlex.quote(str(folder / 'session.log'))} /bin/zsh -l -i")
+                f"/usr/bin/script -q -t 0 {shlex.quote(str(folder / 'session.log'))} "
+                f"{SANDBOX} -f {shlex.quote(str(folder / 'profile.sb'))} /bin/zsh -l -i")
 
     def tab(self, tty):
         return (f'set found to missing value\nrepeat with w in windows\nrepeat with t in tabs of w\n'
@@ -234,6 +236,9 @@ def open_session(project, name="ADM", cwd=None, tab=False, actor="mcp"):
                         (".zshrc", ZSHRC),
                         (".zlogin", '[[ -f "$HOME/.zlogin" ]] && source "$HOME/.zlogin"\n')):
         (path / rc).write_text(content)
+    if isinstance(BACKEND, AppleTerminal):
+        require("guarded")
+    (path / "profile.sb").write_text(guard_profile(ROOT, pathlib.Path.home().resolve(), session=path, tools=trusted()))
     title = f"ADM · {str(name)[:40]}"
     command = BACKEND.launch_command(path, session, cwd)
     existing = [state(r) for r in records(project) if r.get("window") and not r.get("closed")]
