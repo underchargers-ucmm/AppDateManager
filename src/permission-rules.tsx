@@ -1,22 +1,24 @@
 import {useCallback, useEffect, useState} from 'react';
 import {adm, sentence, stamp, type Project} from './adm';
 import {actionFeedback, chooseAction, confirmAction} from './action-feedback';
+import {AgentTerminal} from './agent-terminal';
 import {ModuleTitle} from './module-guide';
+import {RemoteApprovals} from './remote-approvals';
 
 type Mode = 'allow' | 'ask' | 'local' | 'deny';
 type Rule = {id: string; mode: Mode; project: string; agent: string; operation: string; resource: string; environment: string;
   session: string; expires: number | null; active: boolean; source: string};
-type Choice = 'once' | 'session' | 'project' | 'reject';
+type Choice = 'once' | 'session' | 'project' | 'window' | 'reject';
 type Request = {id: string; review_digest: string; kind: string; agent: string; client: string; project_name: string; operation: string;
   tool: string; arguments: Record<string, unknown>; reason: string; current: string; proposed: string; consequence: string; recovery: string;
   risk: string; hidden: boolean; recommendation: Choice; created: number; expires: number; state: string; choices: Choice[]; choice?: Choice; channel?: string;
   receipt: {result: string} | null};
-type Policy = {rules: Rule[]; requests: Request[]; agents: string[]; operations: string[]; environments: string[]};
+type Policy = {rolled_back: boolean; rules: Rule[]; requests: Request[]; agents: string[]; operations: string[]; environments: string[]};
 type Channel = {state: 'off' | 'connected' | 'waiting_for_owner' | 'pairing_expired'; bot?: string; linked?: number; last_error?: string | null};
 
 const modes: Record<Mode, string> = {allow: 'Allow', ask: 'Ask me', local: 'Ask me on this Mac', deny: 'Deny'};
-const choiceNames: Record<Choice, string> = {once: 'Allow once', session: 'Allow for this session', project: 'Always allow in this project', reject: 'Reject'};
-const channels: Record<string, string> = {local_owner: 'this Mac', telegram: 'Telegram'};
+const choiceNames: Record<Choice, string> = {once: 'Allow once', session: 'Allow for this session', project: 'Always allow in this project', window: 'Allow for 1 hour', reject: 'Reject'};
+const channels: Record<string, string> = {local_owner: 'this Mac', telegram: 'Telegram', adm_cloud: 'your approval page'};
 const outcomes: Record<string, string> = {approved: 'Approved, not used yet', allowed: 'Allowed by rule', executing: 'Started, result unknown',
   completed: 'Used', rejected: 'Rejected', expired: 'Expired', void: 'Withdrawn after an access change'};
 const results: Record<string, string> = {returned: 'the call returned; check its job or output', error: 'the call failed'};
@@ -49,9 +51,9 @@ export function PermissionRules({projects}: {projects: Project[]}) {
     } catch (reason) {setError(String(reason));} finally {setBusy('');}
   };
   const decide = (row: Request, choice: Choice) => run(row.id, async () => {
-    const lasting = choice === 'project' || choice === 'session';
+    const lasting = choice === 'project' || choice === 'session' || choice === 'window';
     if (lasting && !await confirmAction(`${choiceNames[choice]}: ${sentence(row.operation)} in ${row.project_name}, for ${row.agent}. `
-      + 'This covers every call of this operation, not only the one shown.' + (choice === 'session' ? ' It ends with this connection, or after 12 hours.' : ''))) return null;
+      + 'This covers every call of this operation, not only the one shown.' + (choice === 'session' ? ' It ends with this connection, or after 12 hours.' : choice === 'window' ? ' For one hour this agent can run anything your macOS user can, except change ADM, your Keychain or startup items.' : ''))) return null;
     await adm('policy_decide', {id: row.id, review_digest: row.review_digest, choice});
     return choice === 'reject' ? 'Rejected. The agent was told not to repeat it.' : `${choiceNames[choice]}. Saved.`;
   });
@@ -69,6 +71,11 @@ export function PermissionRules({projects}: {projects: Project[]}) {
     await adm('policy_remove', {id: item.id, confirmed: true});
     return 'Rule removed.';
   });
+  const restore = () => run('restore', async () => {
+    if (!await confirmAction('Restore the access agents had before the rollback? Your permission rules apply again.')) return null;
+    await adm('policy_restore', {confirmed: true});
+    return 'Earlier access restored.';
+  });
   const nameOf = (id: string) => id === '*' ? 'all projects' : projects.find(p => p.id === id)?.name ?? 'a removed project';
   const set = (name: keyof typeof draft) => (event: {target: {value: string}}) => setRule(previous => ({...previous, [name]: event.target.value}));
   const broadAllow = rule.mode === 'allow' && (rule.project === '*' || rule.operation === '*');
@@ -76,6 +83,9 @@ export function PermissionRules({projects}: {projects: Project[]}) {
   const past = policy?.requests.filter(row => row.state !== 'pending') ?? [];
 
   return <>
+    {policy?.rolled_back && <section className="panel" aria-label="Access after rollback"><div className="setting-row"><div><b>Access is limited after a rollback</b>
+      <small>The older version could not follow your rules, so ADM removed every permission that needs you.</small></div>
+      <button disabled={!!busy} onClick={() => void restore()}>Restore earlier access</button></div></section>}
     <section className="panel" aria-label="Agent requests" data-adm-private>
       <div className="section-heading"><h2>Agent requests{pending.length ? ` (${pending.length})` : ''}</h2></div>
       {error && <p className="error" role="alert">{error}</p>}
@@ -137,6 +147,8 @@ export function PermissionRules({projects}: {projects: Project[]}) {
         <div className="actions"><button className="primary" disabled={!!busy || !policy || !rule.operation || broadAllow}>{busy === 'save' ? 'Saving…' : 'Save rule'}</button></div>
       </form>
     </section>
+    <AgentTerminal projects={projects}/>
+    <RemoteApprovals/>
     <OwnerChannel/>
   </>;
 }
@@ -175,8 +187,8 @@ function OwnerChannel() {
     await adm('owner_channel_unlink', {confirmed: true});
     setPairing(undefined);
   });
-  return <section className="panel" aria-label="Approve from your phone" data-adm-private>
-    <div className="section-heading"><ModuleTitle topic="Approve from your phone" icon="Monitor"/></div>
+  return <section className="panel" aria-label="Approve in Telegram" data-adm-private>
+    <div className="section-heading"><ModuleTitle topic="Approve in Telegram" icon="Monitor"/></div>
     {error && <p className="error" role="alert">{error}</p>}
     {channel?.last_error && <p className="error" role="alert">{channel.last_error}</p>}
     {!channel && !error && <p role="status">Checking the connection…</p>}

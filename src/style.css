@@ -284,7 +284,7 @@ td small { margin-top: 2px; }
 .release-target { justify-content: space-between; padding: 12px 0; }
 .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 13px; margin: 15px 0; }
 .fields p { margin: 0; }
-.fields > label, .device-pair-controls label { display: grid; gap: 6px; color: #48433c; font-size: 13px; }
+.fields > label, .device-pair-controls label { display: grid; align-content: start; gap: 6px; color: #48433c; font-size: 13px; }
 .fields fieldset { min-width: 0; border: 1px solid var(--border); border-radius: 9px; }
 .fields fieldset .toggle { display: inline-flex; margin: 3px 10px 3px 0; }
 .wide, .key-editor > .module-title { grid-column: 1 / -1; }

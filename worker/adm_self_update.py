@@ -115,6 +115,26 @@ def start(project, mode="update", ref="main", skip_tests=False, simulate_failure
             "note": "Poll get_adm_self_update. The MCP tunnel restarts during install; reconnect and poll again."}
 
 
+def source_access(repo=REPO):
+    """Can this Mac fetch ADM's source if the repository is private? A public repository answers without credentials,
+    so only the push handshake proves that a stored credential works. --dry-run sends nothing."""
+    import adm_host
+    env = {**adm_host.environment(), "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/usr/bin/true", "GCM_INTERACTIVE": "never"}
+    source = folder() / "src"
+    if not (source / ".git").is_dir():
+        return {"fetch": None, "credential": None, "note": "Run one source update first. The check uses that checkout."}
+    def works(*args):
+        try:
+            return subprocess.run(["git", "-C", str(source), *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    fetch = works("ls-remote", "--exit-code", repo, "HEAD")
+    credential = works("push", "--dry-run", repo, "HEAD:refs/heads/adm-access-check")
+    return {"fetch": fetch, "credential": credential,
+            "note": "ADM can update from a private repository." if credential else
+                    "Git has no working credential for this repository. Sign in with a credential that can read it before making it private."}
+
+
 def lock_held(path):
     return adm_recover.lock_held(path)
 
@@ -165,7 +185,7 @@ class Run:
 
     def env(self, extra=None):
         import adm_host
-        env = adm_host.environment()
+        env = {**adm_host.environment(), "GIT_TERMINAL_PROMPT": "0"}  # A missing credential must fail, not hang the update.
         env.update(extra or {})
         return env
 
@@ -175,6 +195,10 @@ class Run:
         src = folder() / "src"
         ref = self.options["ref"]
         git = lambda *args: subprocess.run(["git", "-C", str(src), *args], capture_output=True, text=True)
+        if subprocess.run(["git", "ls-remote", "--exit-code", self.repo, ref], env=self.env(), stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=60).returncode:
+            raise ValueError(f"Git cannot read {ref} from ADM's repository. Check the network, the branch name, and that Git on this "
+                             "Mac is signed in to GitHub if the repository is private")
         previous = None
         if not (src / ".git").is_dir():
             shutil.rmtree(src, ignore_errors=True)

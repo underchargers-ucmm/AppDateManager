@@ -1257,7 +1257,7 @@ def finish_update(version, pending):
 
 LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mode", "host_emergency_stop",
                       "host_registration_revoke", "host_terminal_sessions", "host_terminal_open", "host_terminal_control",
-                      "host_maintenance_status", "host_maintenance_start", "host_maintenance_reconnect")
+                      "host_maintenance_status", "host_source_access", "host_maintenance_start", "host_maintenance_reconnect")
 
 
 def local_host_action(action, data):
@@ -1294,6 +1294,8 @@ def local_host_action(action, data):
                 "health": adm_host.health() if data.get("health") else
                 {"installed_app_version": adm_host.installed_version(), "running_bundle_version": START_WORKER_VERSION,
                  "connection": adm_host.connection_status()[0]}}
+    if action == "host_source_access":
+        return updater.source_access()
     if action == "host_maintenance_reconnect":
         if data.get("confirmed") is not True:
             raise ValueError("Confirm the tunnel restart locally.")

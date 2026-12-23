@@ -328,8 +328,10 @@ class SelfUpdateTests(HostAccessCase):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             with store.database() as db:
-                if store.setting(db, "worker", {}).get("bundle_version") == version and worker.worker_active():
-                    return
+                heartbeat = store.setting(db, "worker", {})
+            # A restored database carries the previous worker's heartbeat, so its process must be the live one.
+            if heartbeat.get("bundle_version") == version and worker.worker_active() and host.alive(heartbeat.get("pid")):
+                return
             time.sleep(.1)
         self.fail(f"worker {version} is not running")
 
@@ -415,15 +417,16 @@ class SelfUpdateTests(HostAccessCase):
 
     def test_newer_schema_is_rolled_back_with_the_bundle(self):
         store_file = self.new / "Contents/Resources/worker/adm_store.py"
-        store_file.write_text(store_file.read_text().replace("SCHEMA_VERSION = 3", "SCHEMA_VERSION = 4"))
+        store_file.write_text(store_file.read_text().replace("SCHEMA_VERSION = 3", "SCHEMA_VERSION = 5").replace("SEALED = 4", "SEALED = 6"))
         with store.database() as db:
+            before = db.execute("PRAGMA user_version").fetchone()[0]
             store.put_setting(db, "owner_marker", "kept")
         result = self.run_update(simulate_failure="health")
         self.assertEqual(result["state"], "rolled_back", (result, updater.log_tail()["output"]))
         self.assertTrue(result["database_restored"])
         self.assert_previous_operational()
         with store.database() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], before)
             self.assertEqual(store.setting(db, "owner_marker"), "kept")
         self.assertTrue(list(self.root.glob("jobs.sqlite.rolled-back-*")))
 

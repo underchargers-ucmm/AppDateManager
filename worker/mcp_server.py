@@ -99,6 +99,8 @@ def permit(tool, project):
     """Apply the owner's rules once per call. An approval used here cannot be used again."""
     active = CALL.get() or {"tool": tool, "arguments": {"project": project}, "client": None, "passed": {}}
     if (tool, project) not in active["passed"]:
+        import adm_handoff
+        adm_handoff.note_activity(project, caller(), policy.SESSION, active["client"], active["tool"])
         active["passed"][tool, project] = policy.gate(caller(), project, tool, active["tool"], active["arguments"],
                                                       policy.SESSION, active["client"], reads=reads_only(active["tool"]))
 
@@ -351,11 +353,33 @@ def get_adm_capabilities(ctx: Context) -> dict:
                              "owner_host_access", "host_files", "host_terminal", "host_jobs", "self_maintenance",
                              "service_control", "project_registration", "native_terminal", "crash_safe_self_update",
                              "mcp_health_probe", "diagnostic_log_catalog", "local_settings_review", "restricted_chat_settings_review", "delegated_routine_settings_review", "ai_decision_bridge", "ai_browser_profiles", "ai_chat_decisions",
-                             "permission_rules", "exact_call_approvals", "tool_catalog", "resource_status", "scoped_terminal", "timed_host_terminal"],
+                             "permission_rules", "exact_call_approvals", "tool_catalog", "resource_status", "scoped_terminal", "timed_host_terminal", "project_handoff"],
             "owner_host_access": host.status(), "tool_catalog": tool_catalog(),
             "settings_chat_form_supported": chat_form_supported(ctx),
             "settings_delegated_projects": sorted(p for p, ops in current_access.items()
                 if "apply_reviewed_routine_settings" in ops and "maintain_adm" in ops)}
+
+
+@read_tool
+def get_project_handoff(project: str) -> dict:
+    """Start here in a new or reconnected session: the saved handoff, running jobs and commands, your open approval
+    requests, open AI questions, and other sessions active in this project."""
+    scoped(project)
+    import adm_handoff
+    return adm_handoff.read(project, caller(), policy.SESSION)
+
+
+@mcp.tool()
+def save_project_handoff(project: str, expected_revision: int, summary: str, sha: str | None = None, done: list[str] | None = None,
+                         remaining: list[str] | None = None, defects: list[str] | None = None,
+                         decisions: list[str] | None = None, deferred: list[str] | None = None) -> dict:
+    """Save a checkpoint for the next session. Pass the revision you read; a newer one from another session is never
+    overwritten. Record only owner decisions the owner really made. No credentials or customer data."""
+    grant("write_project_file", project)
+    import adm_handoff
+    active = CALL.get() or {"client": None}
+    return adm_handoff.save(project, caller(), active["client"], expected_revision, sha, summary, {
+        "done": done or [], "remaining": remaining or [], "defects": defects or [], "decisions": decisions or [], "deferred": deferred or []})
 
 
 @mcp.tool()

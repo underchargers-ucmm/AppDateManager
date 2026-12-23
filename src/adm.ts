@@ -62,6 +62,7 @@ const visibleRequests: Record<string, string> = {
   standalone_qa_revoke: 'Revoke QA target', regression_save_local: 'Save regression policy',
   mcp_permissions_save: 'Save permissions', mcp_permissions_attach: 'Restart tunnel',
   policy_save: 'Save permission rule', policy_remove: 'Remove permission rule', policy_decide: 'Submit permission decision',
+  policy_restore: 'Restore earlier access', scoped_terminal_save: 'Save terminal boundaries', remote_approvals_save: 'Save remote approvals',
   owner_channel_link: 'Connect Telegram', owner_channel_unlink: 'Disconnect Telegram',
   admin_settings_decide: 'Submit settings decision', host_maintenance_reconnect: 'Reconnect tunnel',
   save_project_access: 'Save project access', development_approval_decide: 'Submit release decision',
