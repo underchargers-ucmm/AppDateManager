@@ -221,7 +221,7 @@ class Browser:
         self.replies, self.changed, self.numbers = {}, threading.Condition(), itertools.count(1)
         self.tabs, self.active, self.dialogs, self.size = {}, None, {}, (1280, 800)
         self.held, self.gated, self.guard, self.live = collections.OrderedDict(), None, None, False
-        self.versions, self.workers, self.opened, self.refused, self.expected, self.passed, self.subframes = {}, {}, set(), set(), set(), collections.deque(maxlen=50), collections.deque(maxlen=2000)
+        self.extensions, self.versions, self.workers, self.opened, self.refused, self.expected, self.passed, self.subframes = {}, {}, {}, set(), set(), set(), collections.deque(maxlen=50), collections.deque(maxlen=2000)
         self.console, self.requests, self.last_click = collections.deque(maxlen=200), collections.OrderedDict(), (0, 0, 0, 0)
         ours, theirs = os.pipe(), os.pipe()  # Chrome reads commands on 3 and answers on 4.
         self.process = launch(["/bin/bash", "-c", f'exec "$0" "$@" 3<&{ours[0]} 4>&{theirs[1]}', binary(), f"--user-data-dir={folder(project)}",
@@ -238,7 +238,8 @@ class Browser:
         self.wait(lambda: self.active, "Chrome did not open. Close other windows that use this project's browser profile, then try again.")
         with contextlib.suppress(ValueError, OSError):  # Without it, gate() refuses agents.
             self.extension = self.send("Extensions.loadUnpacked", path=str(guard_folder()))["id"]
-            self.wait(lambda: self.guard, "", timeout=10)
+            self.wait(lambda: self.extensions.get(f"chrome-extension://{self.extension}/guard.js"), "", timeout=10)
+            self.guard = self.extensions[f"chrome-extension://{self.extension}/guard.js"]
             self.rules()
 
     def running(self):
@@ -301,8 +302,8 @@ class Browser:
             info, session = data["targetInfo"], data["sessionId"]
             if info["type"] in ("service_worker", "shared_worker"):
                 self.post("Runtime.enable", session)
-                if info["url"].startswith("chrome-extension://"):
-                    self.guard = session
+                if info["url"].startswith("chrome-extension://"):  # Chrome has some of its own.
+                    self.extensions[info["url"]] = session
                 else:
                     self.workers[session] = info["type"]
                     self.live = self.live or not self.gated

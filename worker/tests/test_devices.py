@@ -70,6 +70,8 @@ class SimulatorTests(unittest.TestCase):
         tools.mkdir()
         (tools / "xcrun").write_text(XCRUN)
         (tools / "xcrun").chmod(0o755)
+        (tools / "adb").write_text("#!/bin/sh\necho 'List of devices attached'\n")  # Not the devices of the Mac this runs on.
+        (tools / "adb").chmod(0o755)
         self.env = {"PATH": f"{tools}:{os.environ['PATH']}", "FAKE_SIMULATORS": str(self.file), "FAKE_PNG": PNG.hex()}
         with store.database() as db:
             self.shop, self.other = (store.save_project(db, {"name": name, "repo": folder.name, "adapter": "expo",

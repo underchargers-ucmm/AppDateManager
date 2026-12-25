@@ -247,19 +247,28 @@ def scenario(live, project, devices, identifier, platform, env):
     fresh = lambda: (devices.operate(project, "terminate", identifier, {}, env), time.sleep(1), devices.operate(project, "launch", identifier, {}, env), time.sleep(4))
     fresh()
     boxes = live.managers["device"].items[f"{project}-{identifier}"].driver.elements
-    wanted = until(lambda: next((e["box"] for e in boxes() if e["text"].startswith(item) and e["box"][3] > 0), None), 5, 1)
+
+    def place():
+        """Where the item is once the list has stopped moving: banners load late and push it down."""
+        find = lambda: next((e["box"] for e in boxes() if e["text"].startswith(item)), None)
+        first = find()
+        time.sleep(1)
+        return first if first and first == find() else None
+    wanted = until(place, 12, .5)
     for _ in range(4):
         if wanted:
             break
         width, height = device("status")["size"]
         device("scroll", x=width // 2, y=height // 2, dx=0, dy=height // 3)
-        time.sleep(1.5)
-        wanted = next((e["box"] for e in boxes() if e["text"].startswith(item) and e["box"][3] > 0), None)
+        wanted = until(place, 5, .5)
     if not wanted:
-        return check(f"{platform}: a recorded scenario replays", False, reason=f"{item} not found")
+        return check(f"{platform}: a recorded scenario replays", False, reason=f"{item} not found", screen=[e["shown"][:20] for e in boxes()][:30])
     call("record", name=f"{platform} settings", target=identifier)
     device("click", x=wanted[0] + wanted[2] // 2, y=wanted[1] + wanted[3] // 2)
-    until(lambda: device("check", kind="shows", text=shows)["holds"], 15, .5)
+    if not until(lambda: device("check", kind="shows", text=shows)["holds"], 15, .5):
+        step = call("status")["recording"]["steps"][-1]
+        call("discard")
+        return check(f"{platform}: a recorded scenario replays", False, reason=f"{shows} not shown after the tap", step=step, screen=[e["shown"][:20] for e in boxes()][:30])
     call("check", kind="shows", text=shows)
     steps = [s["do"] for s in call("status")["recording"]["steps"]]
     call("finish")
@@ -272,7 +281,10 @@ def scenario(live, project, devices, identifier, platform, env):
             path.write_text(json.dumps(saved))
         devices.operate(project, "terminate", identifier, {}, env)
         call("play", scenario=chosen, device="")
-        until(lambda: not call("status")["run"], 120, 1)
+        if not until(lambda: not call("status")["run"], 120, 1):
+            state = call("status")["run"]
+            call("stop")
+            return check(f"{platform}: a recorded scenario replays", False, reason="still running after 2 minutes", run=state)
         row = call("status")["history"][0]
         found = call("evidence", run=row["id"])
         if wrong:
@@ -280,6 +292,25 @@ def scenario(live, project, devices, identifier, platform, env):
                   problem=row["problem"], logs=len(found.get("logs", [])))
         else:
             check(f"{platform}: a recorded scenario replays", row["state"] == "passed" and found["pictures"], steps=steps, seconds=row["seconds"], problem=row["problem"])
+
+
+def reasons(devices):
+    """ADM shows a general message on purpose. This check keeps what the tool really said."""
+    found = []
+
+    def output(argv, env, problem, timeout):
+        began = time.monotonic()
+        try:
+            result = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            found.append(f"no answer in {timeout} s: {' '.join(map(str, argv[1:7]))}")
+            raise ValueError("The device did not respond. Check it, then try again.") from None
+        if result.returncode:
+            found.append(f"exit {result.returncode} after {time.monotonic() - began:.1f} s: {' '.join(map(str, argv[1:7]))} | {(result.stderr or result.stdout).decode(errors='replace').strip()[-200:]}")
+            raise ValueError(problem)
+        return result.stdout
+    devices.output = output
+    return found
 
 
 def android_typing(live, project, devices, identifier, env, store):
@@ -345,6 +376,7 @@ def main():
         import adm_web as web
         import adm_worker as worker
         assert str(store.ROOT).startswith(("/tmp/adm-lc-", "/private/tmp/adm-lc-")), store.ROOT
+        told = reasons(devices)
         managers = in_one_process(live, adm_touch, adm_video, web)
         if sys.platform == "darwin" and not os.environ.get("ADM_OUTSIDE_SANDBOX"):  # macOS does not nest sandboxes: ADM's own contains Chrome here. The real Keychain stays closed.
             chrome = pathlib.Path(folder) / "chrome"
@@ -388,7 +420,7 @@ def main():
                     device(live, project, devices, "avd:" + NAME, "Android")
                     android_typing(live, project, devices, "avd:" + NAME, env, store)
             except Exception as error:  # Every part reports, and every part cleans up.
-                check(f"{name}: finished", False, error=f"{type(error).__name__}: {str(error)[:300]}",
+                check(f"{name}: finished", False, tools=told[-4:], error=f"{type(error).__name__}: {str(error)[:300]}",
                       at=[f"{pathlib.Path(f.filename).name}:{f.lineno}" for f in traceback.extract_tb(error.__traceback__)][-5:])
             finally:
                 if simulator:

@@ -197,6 +197,25 @@ class DeviceScenarioTests(Shared, device_fixture.AndroidTests):
         self.assertEqual(run["state"], "passed", run)
         self.assertIn(["emulator-5584", "shell", "input", "tap", "50", "20"], self.calls("adb")[before:])
 
+    def test_a_replay_starts_from_a_closed_app(self):
+        self.do("open")
+        self.frame(device_fixture.AVD)
+        self.scenario("record", name="Closed", target=device_fixture.AVD)
+        self.do("click", x=50, y=20)
+        self.scenario("finish")
+        real = self.screens.items[f"{self.shop}-{device_fixture.AVD}"].driver.private
+        with patch.object(device_fixture.touch.Android, "private", lambda driver: real() if any("am start" in " ".join(c) for c in self.calls("adb")[before:]) else True):
+            before = len(self.calls("adb"))
+            self.scenario("play", scenario=self.saved("Closed"), device="")
+            self.assertEqual(self.played(15)["state"], "passed")
+
+    def test_hidden_parts_of_a_list_are_not_elements(self):
+        found = device_fixture.touch.ET.fromstring('<h><node text="Half" bounds="[189,349][605,166]"/><node text="Above" bounds="[0,-90][100,-10]"/><node text="Real" bounds="[0,-20][100,60]"/></h>')
+        self.do("open")
+        driver = self.screens.items[f"{self.shop}-{device_fixture.AVD}"].driver
+        with patch.object(driver, "tree", lambda: found):
+            self.assertEqual([(e["text"], e["box"]) for e in driver.elements()], [("Real", [0, 0, 100, 60])])
+
     def test_a_missing_element_fails_with_the_screen_and_the_logs(self):
         self.do("open")
         self.frame(device_fixture.AVD)

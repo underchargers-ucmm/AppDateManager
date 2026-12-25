@@ -174,9 +174,9 @@ class Android:
             raise ValueError(MOVING)
         found = []
         for node in root.iter("node"):
-            box = [int(n) for n in re.findall(r"\d+", node.get("bounds", ""))]
+            box = [max(0, int(n)) for n in re.findall(r"-?\d+", node.get("bounds", ""))]
             name, ident = node.get("content-desc") or node.get("text", ""), node.get("resource-id", "")
-            if len(box) == 4 and (name or ident):  # A field is known by its id, not by what someone typed there.
+            if len(box) == 4 and box[2] > box[0] and box[3] > box[1] and (name or ident):  # A field is known by its id, not by what someone typed there.
                 found.append({"text": "" if ident and node.get("class", "").endswith("EditText") else name, "id": ident, "shown": node.get("text") or name,
                               "box": [box[0], box[1], box[2] - box[0], box[3] - box[1]]})
         return found

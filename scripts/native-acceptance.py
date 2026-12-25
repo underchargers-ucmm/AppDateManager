@@ -131,7 +131,8 @@ def main():
             options.setdefault("stdin", None if "input" in options else subprocess.DEVNULL)
             done = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=timeout, **{k: v for k, v in options.items() if v is not None})
             if done.returncode:
-                raise ValueError(f"exit {done.returncode}: " + (done.stdout + done.stderr)[-1200:])
+                text = done.stdout + done.stderr
+                raise ValueError(f"exit {done.returncode}: " + " | ".join(re.findall(r"^(?:FAIL|ERROR): .*", text, re.M))[:2000] + "\n" + text[-1200:])
             return (done.stdout.strip().splitlines() or [""])[-1][:300]
 
         def isolation(kind):

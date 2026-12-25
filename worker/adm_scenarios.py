@@ -282,7 +282,8 @@ class Runner:
                 self.call(project, target, "open", run["agent"])
                 self.until(run, lambda: self.call(project, target, "status")["input"] != "starting", OWNER, "The device did not get ready for touch.")
             for number, step in enumerate(steps, 1):
-                self.ready(project, run)
+                if step["do"] != "launch":  # Before it, another app is in front.
+                    self.ready(project, run)
                 self.step(project, run, step)
                 time.sleep(.3)  # Lets a page or app start what this step causes.
                 self.ready(project, run)

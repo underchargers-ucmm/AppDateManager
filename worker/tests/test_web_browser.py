@@ -446,6 +446,15 @@ class BrowserTests(unittest.TestCase):
         self.owner("decide", request=row["id"], allow=True)
         self.title("Next")
 
+    def test_chromes_own_extensions_are_not_mistaken_for_adms(self):
+        self.owner("open", url=self.url)
+        self.title("Shop")
+        browser = self.sessions.items[self.project]
+        browser.event("Target.attachedToTarget", {"sessionId": "GOOGLE", "waitingForDebugger": False,
+                                                  "targetInfo": {"targetId": "G", "type": "service_worker", "url": "chrome-extension://nkeimhogjdpnpccoofpliimaahmaaome/thunk.js"}}, None)
+        self.hand_over(changes="ask")
+        self.assertIn("Order", [e["name"] for e in self.agent("inspect")["elements"]])
+
     def test_a_chrome_that_cannot_hold_live_connections_is_not_handed_over(self):
         self.owner("open", url=self.url)
         self.title("Shop")
