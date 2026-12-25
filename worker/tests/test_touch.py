@@ -38,6 +38,7 @@ elif "settings get" in text: print("null")
 elif "resolve-activity" in text: print("priority=0\\n" + args[-1] + "/.Main" if state.get("installed", True) else "No activity found")
 elif "pidof" in text: print("4242")
 elif "logcat" in text: print("I App: ready\\nI App: GET https://api.example.com/me?token=abc\\nI App: SECRET_KEY=hunter2hunter2")
+elif "--output-format=h264" in text: time.sleep(30)
 elif "screenrecord" in text:
     print(os.getpid(), flush=True)
     signal.signal(signal.SIGINT, lambda *_: sys.exit())
@@ -92,6 +93,9 @@ class Case(fake.SimulatorTests):
         self.android(front=PACKAGE, password="false", png=fake.PNG.hex())
         self.iphone(front=APP, secure=False, focused=True)
         handle = patch.object(worker, "configured_env", lambda extra=None: self.env)
+        handle.start()
+        self.addCleanup(handle.stop)
+        handle = patch.object(touch, "ffmpeg", lambda: None)
         handle.start()
         self.addCleanup(handle.stop)
         handle = patch.object(pathlib.Path, "home", lambda: self.root)
@@ -170,6 +174,42 @@ class AndroidTests(Case):
                                                  ["text", "'it'\"'\"'s%s$(reboot)%s100%'"], ["keyevent", "66"], ["keyevent", "4"]])
         with self.assertRaisesRegex(ValueError, "basic letters"):
             self.do("type", text="Añá")
+
+    def test_video_is_used_when_ffmpeg_is_there_and_restarts_when_the_screen_turns(self):
+        (self.root / "bin/ffmpeg").write_text("#!/bin/bash\nwhile true; do printf '\\xff\\xd8video\\xff\\xd9'; sleep .05; done\n")
+        (self.root / "bin/ffmpeg").chmod(0o755)
+        with patch.object(touch, "ffmpeg", lambda: str(self.root / "bin/ffmpeg")):
+            self.do("open")
+            self.assertEqual(self.frame(AVD, starts=b"\xff\xd8"), b"\xff\xd8video\xff\xd9")
+            started = lambda: sum("--output-format=h264" in c for c in self.calls("adb"))
+            deadline = time.monotonic() + 8
+            while not started() and time.monotonic() < deadline:
+                time.sleep(.05)  # The stand-in decoder is ready before the stand-in ADB has written its log.
+            self.assertEqual(started(), 1)
+            turned = fake.PNG[:16] + fake.PNG[20:24] + fake.PNG[16:20] + fake.PNG[24:]
+            self.android(png=turned.hex())
+            self.do("rotate", orientation="landscape")
+            deadline = time.monotonic() + 8
+            while started() < 2 and time.monotonic() < deadline:
+                self.frame(AVD)
+                time.sleep(.1)
+            self.assertEqual((started(), self.do("status")["size"]), (2, (2622, 1206)))
+            screen = next(iter(self.screens.items.values()))
+            screen.frames.viewed -= touch.WATCHED + 1
+            self.screens.busy()
+            time.sleep(.5)
+            self.assertFalse(screen.driver.video)  # Nobody watches, so the device stops encoding.
+
+    def test_an_agent_gets_the_current_size_when_nobody_watches(self):
+        self.do("open")
+        devices.set_agents(self.shop, True)
+        screen = next(iter(self.screens.items.values()))
+        screen.frames.viewed -= touch.WATCHED + 1
+        time.sleep(.4)
+        turned = fake.PNG[:16] + fake.PNG[20:24] + fake.PNG[16:20] + fake.PNG[24:]
+        self.android(png=turned.hex())
+        self.assertEqual(self.do("screenshot", agent=True)["coordinates"], [2622, 1206])
+        self.assertEqual(self.do("status", agent=True)["size"], (2622, 1206))
 
     def test_rotation_is_put_back_when_the_screen_closes(self):
         self.do("open")

@@ -156,8 +156,9 @@ def device(live, project, devices, identifier, platform):
         call("scroll", x=width // 2, y=height // 2, dx=0, dy=step * height // 3)
     watcher.join()
     check(f"{platform}: swipes move the live picture", speed.get("different", 0) > 2, gesture_ms=round(gesture * 1000), **speed)
+    call("status")
     driver = live.managers["device"].items[f"{project}-{identifier}"].driver
-    print("     picture source", getattr(driver, "stream", None) and "Appium stream" or "single pictures", flush=True)
+    print("     picture source", "Appium stream" if getattr(driver, "stream", None) else "device video" if getattr(driver, "video", None) else "single pictures", flush=True)
     if platform == "iOS":
         field = until(lambda: driver.ask("POST", "/elements", {"using": "class name", "value": "XCUIElementTypeSearchField"}), 10, 1)
         if field:
@@ -201,8 +202,14 @@ def device(live, project, devices, identifier, platform):
     devices.set_agents(project, False)
     devices.operate(project, "launch", identifier, {}, env)
     time.sleep(2)
+    if platform == "Android":
+        plain = run(devices.tool(env, "adb"), "-s", driver.serial, "shell", "screenrecord --time-limit 3 /sdcard/adm-plain.mp4; echo exit $?; ls -l /sdcard/adm-plain.mp4; rm -f /sdcard/adm-plain.mp4")
+        print("     plain screenrecord:", plain.stdout.strip().replace("\n", " | "), plain.stderr.strip()[:200], flush=True)
     call("record", on=True)
-    time.sleep(3)
+    time.sleep(1)
+    for step in (-1, 1, -1):
+        call("scroll", x=width // 2, y=height // 2, dx=0, dy=step * height // 3)
+    time.sleep(1)
     saved = pathlib.Path(call("record", on=False)["saved"])
     check(f"{platform}: records a video", saved.is_file() and saved.stat().st_size > 10_000, kib=round(saved.stat().st_size / 1024) if saved.is_file() else 0)
     saved.unlink(missing_ok=True)

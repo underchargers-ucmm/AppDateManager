@@ -39,18 +39,50 @@ RECORDING = 180
 PRIVATE = "The owner must finish this step on the device: it shows a password field, another app or a system screen. Work on something else."
 
 
+def ffmpeg():
+    import adm_video
+    return adm_video.ffmpeg_path()
+
+
 class Android:
     input = "ready"
 
     def __init__(self, env, device, app):
-        self.env, self.serial, self.app, self.size, self.rotation = env, device["serial"], app, (0, 0), None
+        self.env, self.serial, self.app, self.pixels, self.rotation, self.video = env, device["serial"], app, (0, 0), None, []
+
+    @property
+    def size(self):
+        return self.pixels
+
+    def pictures(self):
+        """Video instead of single pictures. The device sends it only while the screen changes."""
+        import adm_video
+        program = ffmpeg()
+        if not program:
+            return None
+        self.picture()  # The exact size. The video is smaller.
+        source = subprocess.Popen([devices.tool(self.env, "adb"), "-s", self.serial, "exec-out", "screenrecord", "--output-format=h264", "--bit-rate", "6000000",
+                                   "--time-limit", str(RECORDING), "-"], env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        decoder = subprocess.Popen([program, "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32768",
+                                    "-analyzeduration", "0", "-f", "h264", "-i", "pipe:0", "-an", "-vf",
+                                    "scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2", "-fps_mode", "passthrough", "-c:v", "mjpeg",
+                                    "-q:v", "5", "-f", "image2pipe", "pipe:1"], env=self.env, stdin=source.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        source.stdout.close()
+        self.video = [source, decoder]
+        return adm_video.jpeg_frames(iter(lambda: decoder.stdout.read1(65536), b""))
+
+    def rest(self):
+        video, self.video = self.video, []
+        for process in video:
+            process.kill()
+            process.wait(timeout=5)
 
     def shell(self, *args, **extra):
         return devices.adb(self.env, self.serial, "shell", *args, **extra)
 
     def picture(self):
         raw = devices.adb(self.env, self.serial, "exec-out", "screencap", "-p", timeout=10)
-        self.size = screen_size(raw)
+        self.pixels = screen_size(raw)
         return raw
 
     def drag(self, x, y, x2, y2):
@@ -115,6 +147,7 @@ class Android:
         return self.shell("logcat", "-d", "-t", "400", "--pid=" + pid[0]).decode(errors="replace")
 
     def close(self):
+        self.rest()
         if self.rotation:
             for name, value in zip(("accelerometer_rotation", "user_rotation"), self.rotation):
                 with contextlib.suppress(ValueError):
@@ -206,6 +239,16 @@ class Iphone:
             raise ValueError("Touch is still starting on this simulator. The first start can take a few minutes." if self.input == "starting" else self.input)
         return self.call(method, self.session + path, body)
 
+    def pictures(self):
+        if not self.stream:
+            return None
+        import adm_video
+        response = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(self.stream, timeout=10)
+        return adm_video.jpeg_frames(iter(lambda: response.read1(65536), b""))
+
+    def rest(self):
+        """The stream costs nothing while nobody reads it."""
+
     def measure(self):
         area = self.call("GET", self.session + "/window/rect")
         self.points = (round(area["width"]), round(area["height"]))
@@ -290,7 +333,7 @@ class Iphone:
 class Screen:
     def __init__(self, project, device, driver):
         self.project, self.device, self.driver, self.frames, self.watched = project, device, driver, adm_live.Frames(), 0
-        self.lock, self.problem, self.recording = threading.Lock(), None, None
+        self.lock, self.problem, self.recording, self.failures = threading.Lock(), None, None, 0
         threading.Thread(target=self.watch, daemon=True).start()
 
     def running(self):
@@ -303,24 +346,31 @@ class Screen:
                 self.frames.stop_event.wait(.2)
                 continue
             try:
-                stream = getattr(self.driver, "stream", None)
-                if stream:
-                    self.follow(stream)
-                else:
+                # shortcut: a stream that fails twice in a row gives way to single pictures for good, revisit if a device recovers.
+                pictures = self.driver.pictures() if self.failures < 2 else None
+                if pictures is None:
                     self.frames.put(self.driver.picture())
+                for frame in pictures or ():
+                    self.frames.put(frame)
+                    self.failures = 0
+                    if not self.running() or time.monotonic() - self.frames.viewed > WATCHED:
+                        break
                 self.problem = None
             except (ValueError, OSError) as error:
-                self.problem = str(error) if type(error) is ValueError else "The screen stopped. Trying again."
-                self.driver.stream = None if stream else getattr(self.driver, "stream", None)  # Pictures still work without it.
+                self.problem, self.failures = str(error) if type(error) is ValueError else "The screen stopped. Trying again.", self.failures + 1
                 self.frames.stop_event.wait(1)
+            finally:
+                self.driver.rest()
 
-    def follow(self, url):
-        import adm_video
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=10) as response:
-            for frame in adm_video.jpeg_frames(iter(lambda: response.read1(65536), b"")):
-                self.frames.put(frame)
-                if not self.running() or time.monotonic() - self.frames.viewed > WATCHED:
-                    return
+    def settle(self):
+        """After an action, show the result even if the video sends nothing more, and start it again if the screen turned."""
+        with contextlib.suppress(ValueError, OSError):
+            before = self.driver.pixels
+            picture = self.driver.picture()
+            if self.running() and time.monotonic() - self.frames.viewed < WATCHED:
+                self.frames.put(picture)
+            if (before[0] > before[1]) != (self.driver.pixels[0] > self.driver.pixels[1]):
+                self.driver.rest()
 
     def record(self, on):
         if on == bool(self.recording):
@@ -378,6 +428,8 @@ class Screens:
                     screen.record(False)
             if screen.running() and screen.frames.unused():
                 screen.quit()
+            elif time.monotonic() - screen.frames.viewed > WATCHED:
+                screen.driver.rest()  # A still screen sends nothing, so the reader cannot notice by itself.
         return any(screen.running() for screen in list(self.items.values()))
 
     def close(self):
@@ -434,6 +486,7 @@ class Screens:
         driver, point = screen.driver, [fields.get(name) for name in ("x", "y", "x2", "y2")]
         if operation == "screenshot":
             shot = devices.capture(driver.env, screen.device)
+            driver.pixels = (shot["width"], shot["height"])
             return {**shot, "coordinates": list(driver.size if driver.input == "ready" and driver.size[0] else (shot["width"], shot["height"]))}
         if operation == "logs":
             return {"lines": [adm_live.clean(line)[:400] for line in driver.logs().splitlines()[-200:]]}
@@ -441,7 +494,7 @@ class Screens:
             screen.record(fields["on"])
         elif operation == "scroll":  # The content follows the finger, so a scroll down is a swipe up.
             if not driver.size[0]:
-                raise ValueError("Wait for the screen to appear")
+                driver.picture()
             ends = [max(1, min(limit - 2, start - distance)) for start, distance, limit in zip(point[:2], (fields["dx"], fields["dy"]), driver.size)]
             driver.drag(*point[:2], *ends)
         elif operation == "drag":
@@ -450,4 +503,6 @@ class Screens:
             driver.click(*point[:2])
         else:
             getattr(driver, operation)(fields[OPERATIONS[operation][0]])
+        if operation != "record" and isinstance(driver, Android):
+            threading.Timer(.8, screen.settle).start()
         return None
