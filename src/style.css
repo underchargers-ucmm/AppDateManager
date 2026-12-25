@@ -492,3 +492,5 @@ dialog.panel { max-height: 85vh; overflow-y: auto; }
 .browser-bar { display: flex; gap: 6px; margin-bottom: 10px; }
 .browser-bar input { flex: 1; }
 .browser-bar button[aria-label="Back"] svg { transform: scaleX(-1); }
+.device-screen { margin: 12px 0 20px; }
+.device-screen .live-screen { margin-top: 10px; }

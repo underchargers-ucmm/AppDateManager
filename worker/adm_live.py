@@ -8,12 +8,14 @@ import fcntl
 import json
 import os
 import pathlib
+import re
 import secrets
 import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 
 from adm_store import ROOT, database, setting
 
@@ -24,11 +26,20 @@ IDLE = 60
 UNUSED = 30 * 60  # A session nobody uses or watches closes. Its data stays.
 
 
+NAMED_SECRET = re.compile(r"""(?i)([\w-]*(?:secret|token|passw|api[_-]?key|authorization|cookie|session[_-]?id|bearer)[\w-]*["']?\s*[:=]\s*["']?)(?:bearer\s+)?[^\s"',;&]{6,}""")
+
+
+def clean(text):
+    """Best effort for page text and app logs: addresses lose their query, and known or named secrets are hidden."""
+    import adm_host
+    return NAMED_SECRET.sub(r"\1[REDACTED]", adm_host.redact(re.sub(r"(https?://[^\s?#]+)[?#]\S*", r"\1", text)))
+
+
 class Frames:
     """The newest picture only. Has the shape adm_video's viewer expects of a channel."""
     def __init__(self):
         self.ready, self.number, self.data, self.stop_event = threading.Condition(), 0, None, threading.Event()
-        self.used = time.monotonic()
+        self.used = self.viewed = time.monotonic()
 
     def put(self, data):
         with self.ready:
@@ -37,7 +48,7 @@ class Frames:
 
     def get_frame(self, after, timeout=1):
         """A still picture is sent again after the timeout. Writing it is how the server notices a closed viewer."""
-        self.used = time.monotonic()
+        self.used = self.viewed = time.monotonic()
         with self.ready:
             self.ready.wait_for(lambda: self.number > after, timeout)
             return (self.number, self.data) if self.number else None
@@ -50,17 +61,17 @@ class Frames:
 
 
 class Views(dict):
-    """Looked up by project, so a viewer address stays valid when a session reopens."""
+    """Looked up by name, so a viewer address stays valid when a session reopens."""
     def __init__(self, managers):
         self.managers = managers
 
     def __contains__(self, name):
-        kind, _, project = name.partition("-")
-        return kind in self.managers and self.managers[kind].frames(project) is not None
+        kind, _, key = urllib.parse.unquote(name).partition("-")
+        return kind in self.managers and self.managers[kind].frames(key) is not None
 
     def __getitem__(self, name):
-        kind, _, project = name.partition("-")
-        return self.managers[kind].frames(project)
+        kind, _, key = urllib.parse.unquote(name).partition("-")
+        return self.managers[kind].frames(key)
 
 
 def answer(client, managers, port, token):
@@ -73,8 +84,9 @@ def answer(client, managers, port, token):
                 raise ValueError("Invalid request length")
             data = json.loads(raw)
             result = managers[data["kind"]].operate(data["project"], data["operation"], data["fields"], agent=data["agent"] is not False)
-            if data["agent"] is False and "state" in result:
-                result["view"] = f"http://127.0.0.1:{port}/video/{token}/{data['kind']}-{data['project']}"
+            if data["agent"] is False and result.get("state") == "open":
+                key = managers[data["kind"]].key(data["project"], data["fields"])
+                result["view"] = f"http://127.0.0.1:{port}/video/{token}/" + urllib.parse.quote(f"{data['kind']}-{key}", safe="")
             reply = {"ok": result}
         except (ValueError, OSError, KeyError, TypeError) as error:
             reply = {"error": str(error) if type(error) is ValueError else "The live session did not complete this action"}
@@ -83,6 +95,7 @@ def answer(client, managers, port, token):
 
 
 def serve():
+    import adm_touch
     import adm_video
     import adm_web
     from adm_worker import START_WORKER_VERSION, bundle_version
@@ -97,7 +110,7 @@ def serve():
         server.bind(str(SOCKET))
         server.listen(16)
         server.settimeout(1)
-        managers = {"browser": adm_web.Sessions()}
+        managers = {"browser": adm_web.Sessions(), "device": adm_touch.Screens()}
         stopping, token = threading.Event(), secrets.token_urlsafe(32)
         viewer = adm_video.VideoHTTPServer(Views(managers), token, stopping)
         viewer.authorized_until = float("inf")  # The address is the capability. It ends with this process.

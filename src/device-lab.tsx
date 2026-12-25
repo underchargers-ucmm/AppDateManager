@@ -3,7 +3,7 @@ import {useEffect, useState} from 'react';
 import {adm, type Project, sentence} from './adm';
 import {TestAccounts} from './test-accounts';
 import {PhysicalDevices} from './physical-devices';
-import {Simulators} from './simulators';
+import {Devices} from './devices';
 import {ModuleSections, ModuleTitle} from './module-guide';
 import {NavIcon} from './nav-icon';
 
@@ -150,7 +150,7 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
     <ModuleSections label="Device Lab sections" sections={[
       {label: 'Overview', icon: 'Shield', content: overview},
       {label: 'Emulators', icon: 'Device Lab', content: pairedDevices},
-      {label: 'iPhone simulators', icon: 'Phone', content: <Simulators key={project.id} project={project}/>},
+      {label: 'Live screens', icon: 'Monitor', content: <Devices key={project.id} project={project}/>},
       {label: 'Physical devices', icon: 'Phone', content: inventory
         ? <PhysicalDevices project={project} inventory={inventory} refresh={refresh}/>
         : <section className="panel"><p>Refresh Android verification to discover connected devices.</p></section>},

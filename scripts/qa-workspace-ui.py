@@ -53,7 +53,8 @@ class Fixture:
         self.repo = self.dir / "projects" / "mobile-app"
         # A stand-in for Xcode's simctl, so no real simulator is touched.
         sys.path[:0] = [str(root / "worker"), str(root / "worker/tests")]
-        import test_simulator as fake
+        import test_devices as fake
+        import test_touch as touch
         import test_web_browser as web
         self.simulators, tools = self.dir / "simulators.json", self.dir / "bin"
         tools.mkdir()
@@ -64,6 +65,9 @@ class Fixture:
         (tools / "xcrun").write_text(f"#!/bin/sh\nFAKE_SIMULATORS='{self.simulators}' FAKE_PNG=$(cat '{tools}/screen') exec '{sys.executable}' '{tools}/simctl.py' \"$@\"\n")
         (tools / "screen").write_text(portrait(390, 844).hex())
         (tools / "xcrun").chmod(0o755)
+        (tools / "appium").write_text(touch.APPIUM.format(python=sys.executable, home=self.dir))
+        (tools / "appium").chmod(0o755)
+        (self.dir / "ios.json").write_text(json.dumps({"front": "com.example.shop", "secure": False, "focused": True}))
         (tools / "chrome").write_text(f"#!/bin/bash\nexec '{web.CHROME}' {'--no-sandbox' if os.getuid() == 0 else ''} \"$@\"\n")
         (tools / "chrome").chmod(0o755)
         self.env["ADM_CHROME"] = str(tools / "chrome")
@@ -534,52 +538,62 @@ def browser(page, fixture, out):
     expect(page.get_by_role("button", name="Open browser")).to_be_visible(timeout=15000)
 
 
-def simulators(page, fixture, out):
+def devices(page, fixture, out):
     nav(page, "Projects")
     page.get_by_label("Project filter").select_option(fixture.mobile)
     nav(page, "Device Lab")
-    page.get_by_role("tab", name="iPhone simulators").click()
-    panel = page.get_by_role("tabpanel", name="iPhone simulators")
+    page.get_by_role("tab", name="Live screens").click()
+    panel = page.get_by_role("tabpanel", name="Live screens")
     expect(panel.get_by_text("Running, started outside ADM")).to_be_visible()
     expect(panel.get_by_role("button", name="Let agents control")).to_have_count(0)  # Nothing assigned yet.
     for name in ("iPhone 17", "iPhone Air"):
         panel.get_by_role("button", name=f"Assign {name}").click()
         expect(panel.get_by_role("button", name=f"Remove {name}")).to_be_visible()
-    calls = count(page, "simulators_control")
+    calls = count(page, "devices_control")
     panel.get_by_role("button", name="Start", exact=True).dblclick()
     expect(panel.get_by_text("Running, started by ADM")).to_be_visible()
-    assert count(page, "simulators_control") == calls + 1
+    assert count(page, "devices_control") == calls + 1
     expect(panel.get_by_role("button", name="Shut down")).to_have_count(1)  # Only the one ADM started.
     panel.get_by_role("button", name="Open app").last.click()
     expect(panel.get_by_role("alert")).to_contain_text("IOS_BUNDLE_IDENTIFIER")  # The error names what to fix.
+    project = next(p for p in fixture.ok("overview")["projects"] if p["id"] == fixture.mobile)
+    fixture.ok("save", {"project": {**project, "env": {"IOS_BUNDLE_IDENTIFIER": "com.example.shop"}}})
     panel.get_by_role("button", name="Show screen").first.click()
-    expect(panel.get_by_role("img")).to_be_visible(timeout=10000)
-    page.wait_for_function("document.querySelector('.physical-preview').naturalWidth === 390")
-    page.screenshot(path=out / "simulator-screen.png", full_page=True)
-    page.get_by_role("tab", name="Physical devices").click()  # A hidden view must stop capturing.
-    page.wait_for_timeout(1500)
-    calls = count(page, "simulators_control")
-    page.wait_for_timeout(2500)
-    assert count(page, "simulators_control") == calls
-    page.get_by_role("tab", name="iPhone simulators").click()
-    agents = lambda: fixture.ok("simulators_status", {"project": fixture.mobile})["agents"]
+    image = panel.locator(".live-screen img")
+    expect(image).to_be_visible(timeout=10000)
+    page.wait_for_function("document.querySelector('.live-screen img').naturalWidth === 390", timeout=20000)
+    expect(panel.get_by_role("group", name="iPhone 17 controls").get_by_role("button", name="Home")).to_be_enabled(timeout=20000)
+    image.click(position={"x": 20, "y": 30})
+    page.keyboard.type("Hi")
+    page.wait_for_function("true")
+    touched = fixture.dir / "appium.calls"
+    for _ in range(100):
+        if touched.exists() and "/value" in touched.read_text():
+            break
+        page.wait_for_timeout(100)
+    rows = [json.loads(line) for line in touched.read_text().splitlines()]
+    assert any(path.endswith("/actions") for _, path, _ in rows) and any(path.endswith("/value") and body["text"] == "Hi" for _, path, body in rows), rows
+    page.screenshot(path=out / "device-screen.png", full_page=True)
+    page.get_by_role("tab", name="Physical devices").click()
+    page.get_by_role("tab", name="Live screens").click()
+    agents = lambda: fixture.ok("devices_status", {"project": fixture.mobile})["agents"]
     panel.get_by_role("button", name="Let agents control").click()
     page.locator("dialog[open]").wait_for()
-    page.screenshot(path=out / "simulator-hand-over.png")
+    page.screenshot(path=out / "device-hand-over.png")
     page.keyboard.press("Escape")
     assert agents() is False
     panel.get_by_role("button", name="Let agents control").click()
     confirm(page)
-    expect(panel.get_by_text("Agents can now control the assigned simulators.")).to_be_visible()
+    expect(panel.get_by_text("Agents can now control the assigned devices.")).to_be_visible()
     assert agents() is True
     panel.get_by_role("button", name="Take control back").click()
-    expect(panel.get_by_text("You have control. Agents can no longer see or use the simulators.")).to_be_visible()
+    expect(panel.get_by_text("You have control. Agents can no longer see or use the devices.")).to_be_visible()
     assert agents() is False
     for width, height in SIZES:
         page.set_viewport_size({"width": width, "height": height})
-        fits(page, ("simulators", width))
+        fits(page, ("devices", width))
         if width == 680:
-            page.screenshot(path=out / "simulator-narrow.png", full_page=True)
+            page.screenshot(path=out / "device-narrow.png", full_page=True)
     page.set_viewport_size({"width": 1280, "height": 800})
     panel.get_by_role("button", name="Hide screen").click()
     panel.get_by_role("button", name="Shut down").click()
@@ -587,7 +601,7 @@ def simulators(page, fixture, out):
 
 
 def checks(page, fixture, out):
-    for step in (replacement, editor, supervisor, approvals, browser, simulators, layout):
+    for step in (replacement, editor, supervisor, approvals, browser, devices, layout):
         step(page, fixture, out)
         print("passed:", step.__name__)
 

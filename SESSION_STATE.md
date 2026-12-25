@@ -4,7 +4,7 @@
 
 - 0.5.22 was installed from bc18381 on Dec 23 and is running. Later notes in the 0.5.22 section that say "Not installed" describe the time before that.
 - Built on feat/control-center-phase1 after bc18381. Not pushed, not installed, version not raised.
-- Simulators: docs/DEVICE_LAB_UNIFIED.md. New grant `control_simulator`, given to nobody by upgrading. New tools `get_simulators` and `control_simulator`.
+- Simulators: docs/DEVICE_LAB_UNIFIED.md. New grant `control_device`, given to nobody by upgrading. New tools `get_devices` and `control_device`.
 - One large build at a time: a queued build and a command that declares `needs_gib` now take turns across projects. Before, they shared only a disk check. A large command that does not declare it is not seen.
 - Validated on Linux only. `simctl` was a stand-in; nothing here has run on a Mac.
 - Next: native check of the simulator commands, then the touch-input prototype.

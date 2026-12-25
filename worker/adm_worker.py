@@ -1877,23 +1877,23 @@ def call(action, data):
         if action == "device_lab_physical":
             return lab.save_physical(project["id"], data["serials"], env)
         return lab.wireless(env, data["operation"], data["host"], data["port"], data.get("code"))
-    if action in ("web_browser", "web_browser_agents"):
+    if action in ("web_browser", "web_browser_agents", "device_screen"):
         if action == "web_browser_agents":
             import adm_web
             return adm_web.set_agents(data["project"], data["sites"])
         import adm_live
         with database() as db:
             project_row(db, data["project"])
-        return adm_live.request("browser", data["project"], data["operation"], data["fields"])
-    if action in ("simulators_status", "simulators_assign", "simulators_agents", "simulators_control"):
-        import adm_simulator as simulator
-        if action == "simulators_status":
-            return simulator.status(data["project"], configured_env())
-        if action == "simulators_assign":
-            return simulator.assign(data["project"], data["simulators"], configured_env())
-        if action == "simulators_agents":
-            return simulator.set_agents(data["project"], data["allowed"])
-        return simulator.operate(data["project"], data["operation"], data["device"], data.get("fields", {}), configured_env())
+        return adm_live.request("device" if action == "device_screen" else "browser", data["project"], data["operation"], data["fields"])
+    if action in ("devices_status", "devices_assign", "devices_agents", "devices_control"):
+        import adm_devices as devices
+        if action == "devices_status":
+            return devices.status(data["project"], configured_env())
+        if action == "devices_assign":
+            return devices.assign(data["project"], data["devices"], configured_env())
+        if action == "devices_agents":
+            return devices.set_agents(data["project"], data["allowed"])
+        return devices.operate(data["project"], data["operation"], data["device"], data.get("fields", {}), configured_env())
     if action=="diagnostic_history":
         import adm_device_lab as lab
         return lab.history(data["project"],data["role"],10)

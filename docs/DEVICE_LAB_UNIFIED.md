@@ -6,14 +6,14 @@ A general ADM feature for every project.
 
 ## Simulators today
 
-Device Lab → iPhone simulators. The code is `worker/adm_simulator.py`.
+Device Lab → iPhone simulators. The code is `worker/adm_devices.py`.
 
 - The owner assigns exact simulators to a project. A simulator belongs to one project at a time.
 - Actions: start, shut down, open and close the project's own app, screenshot, light or dark appearance. ADM runs fixed `simctl` commands; an agent never supplies one.
 - **ADM shuts down only a simulator it started.** One started by another session, or started again since, is left running.
-- **The owner has control until they hand it over.** Agents need the `control_simulator` grant and "Let agents control". Taking control back stops agent actions and screenshots at once, and a screenshot in progress is thrown away. Changing the assignment also takes control back.
+- **The owner has control until they hand it over.** Agents need the `control_device` grant and "Let agents control". Taking control back stops agent actions and screenshots at once, and a screenshot in progress is thrown away. Changing the assignment also takes control back.
 - ADM cannot tell when a sign-in screen is open on a simulator, so the owner takes control back before signing in.
-- No upgrade grants `control_simulator`. Agent actions are in the host audit log.
+- No upgrade grants `control_device`. Agent actions are in the host audit log.
 
 Not included: touch and text input, installing an app, video, logs.
 

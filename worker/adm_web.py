@@ -256,7 +256,7 @@ class Browser:
             self.requests[data["requestId"]].update(status="failed", error=data["errorText"][:120])
 
     def note(self, session, level, text):
-        self.console.append({"tab": session, "level": level, "text": host.redact(re.sub(r"(https?://[^\s?#]+)[?#]\S*", r"\1", text))[:500]})
+        self.console.append({"tab": session, "level": level, "text": adm_live.clean(text)[:500]})
 
     def show(self, session):
         if self.active:
@@ -337,6 +337,10 @@ class Sessions:
     """One browser per project."""
     def __init__(self):
         self.items, self.windows, self.locks, self.guard = {}, {}, {}, threading.Lock()
+
+    @staticmethod
+    def key(project, fields):
+        return project
 
     def busy(self):
         for browser in list(self.items.values()):
@@ -487,7 +491,7 @@ class Sessions:
             return {"png": browser.send("Page.captureScreenshot", browser.active, format="png")["data"]}
         elif operation == "inspect":
             found = browser.script(INSPECT) or {"text": "", "elements": []}
-            return {"url": shown(browser.current()), "title": host.redact(browser.tabs[browser.active]["title"]), "text": host.redact(found["text"]),
+            return {"url": shown(browser.current()), "title": host.redact(browser.tabs[browser.active]["title"]), "text": adm_live.clean(found["text"]),
                     "elements": found["elements"]}
         elif operation in ("console", "network"):
             with browser.changed:

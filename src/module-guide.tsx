@@ -52,7 +52,7 @@ export const guides = {
   'Emulator pair': ['Assign two Android test devices to the project.', 'Pick dedicated devices, save the Client and Tasker assignments, then confirm each test identity.'],
   'Connected devices': ['See the devices currently visible to ADB.', 'Refresh Android verification after connecting a device or authorizing USB debugging.'],
   'Physical devices': ['Pair or assign dedicated Android phones.', 'Use Wireless debugging or connect via USB, authorize the phone, then select a verified APK for app tests.'],
-  'iPhone simulators': ['Run the project’s app on an iPhone simulator and watch its screen here.', 'Assign a simulator, start it, then open the app. Agents can use it only while you let them, so take control back before you sign in. ADM never shuts down a simulator it did not start.'],
+  'Live screens': ['See and use iPhone simulators, Android emulators and phones here.', 'Assign a device, then show its screen. Click to tap, drag to swipe, scroll, and type after tapping a field. Agents can use the devices only while you let them, and never see password fields or other apps. Nothing is reset, and accounts stay signed in.'],
   'Test accounts': ['Manage dedicated sign-in accounts for the assigned devices.', 'Store only test accounts in Keychain and confirm the identities on their assigned devices.'],
   'Device automation': ['Run actions on the authorized test pair.', 'Select the exact APK for app actions. Use quick controls for one task or run a paired scenario and review its receipts.'],
   'Screen previews': ['View the screens of dedicated test emulators.', 'Choose a local mirror, paired video, or a bounded remote preview. Use test accounts and keep sensitive data off screen.'],

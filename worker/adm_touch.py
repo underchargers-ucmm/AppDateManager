@@ -1,0 +1,429 @@
+"""The live screen of an assigned test device: display, touch, keyboard, rotation, recording and logs.
+
+Android is driven with ADB. iPhone simulators are driven through a private Appium server that ADM starts and stops.
+Nothing here resets a device, clears an app or signs anyone out.
+"""
+import contextlib
+import json
+import os
+import pathlib
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+import xml.etree.ElementTree as ET
+
+import adm_devices as devices
+import adm_host as host
+import adm_live
+from adm_device_lab import screen_size
+from adm_store import ACTIVE, ROOT, database, integer, project_row
+
+POINT = ("x", "y")
+OPERATIONS = {"status": (), "open": (), "close": (), "click": POINT, "drag": (*POINT, "x2", "y2"), "scroll": (*POINT, "dx", "dy"), "type": ("text",),
+              "key": ("key",), "button": ("name",), "rotate": ("orientation",), "screenshot": (), "record": ("on",), "logs": ()}
+OWNER_ONLY = {"close", "record"}
+KEYS = {"Enter": 66, "Tab": 61, "Backspace": 67, "Delete": 112, "Escape": 111, "ArrowLeft": 21, "ArrowUp": 19, "ArrowRight": 22, "ArrowDown": 20,
+        "Home": 122, "End": 123, "PageUp": 92, "PageDown": 93}
+BUTTONS = {"home": 3, "back": 4, "recents": 187}
+WATCHED = 5
+RECORDING = 180
+PRIVATE = "The owner must finish this step on the device: it shows a password field, another app or a system screen. Work on something else."
+
+
+class Android:
+    input = "ready"
+
+    def __init__(self, env, device, app):
+        self.env, self.serial, self.app, self.size, self.rotation = env, device["serial"], app, (0, 0), None
+
+    def shell(self, *args, **extra):
+        return devices.adb(self.env, self.serial, "shell", *args, **extra)
+
+    def picture(self):
+        raw = devices.adb(self.env, self.serial, "exec-out", "screencap", "-p", timeout=10)
+        self.size = screen_size(raw)
+        return raw
+
+    def drag(self, x, y, x2, y2):
+        self.shell("input", "swipe", *map(str, (x, y, x2, y2, 300)))
+
+    def click(self, x, y):
+        self.shell("input", "tap", str(x), str(y))
+
+    def type(self, text):
+        if not re.fullmatch(r"[ -~]+", text):
+            raise ValueError("Android accepts only basic letters, numbers and symbols this way. Use the on-screen keyboard for the rest.")
+        self.shell("input", "text", shlex.quote(text.replace(" ", "%s")))  # The device runs this through its own shell.
+
+    def key(self, name):
+        if name not in KEYS:
+            raise ValueError("This key is not available on Android")
+        self.shell("input", "keyevent", str(KEYS[name]))
+
+    def button(self, name):
+        self.shell("input", "keyevent", str(BUTTONS[name]))
+
+    def rotate(self, orientation):
+        names = ("accelerometer_rotation", "user_rotation")
+        if self.rotation is None:
+            self.rotation = [self.shell("settings", "get", "system", name).decode().strip() for name in names]
+        for name, value in zip(names, ("0", "1" if orientation == "landscape" else "0")):
+            self.shell("settings", "put", "system", name, value)
+
+    def private(self):
+        import adm_standalone_qa
+        try:
+            adm_standalone_qa.foreground(self.env, ["-s", self.serial], self.app)
+        except ValueError:
+            return True
+        remote = f"/sdcard/adm-{uuid.uuid4().hex}.xml"
+        try:
+            self.shell("uiautomator", "dump", remote)
+            tree = ET.fromstring(devices.adb(self.env, self.serial, "exec-out", "cat", remote))
+        except (ValueError, ET.ParseError):  # A screen ADM cannot read counts as private.
+            return True
+        finally:
+            with contextlib.suppress(ValueError):
+                self.shell("rm", "-f", remote)
+        return any(node.get("password") == "true" for node in tree.iter("node"))
+
+    def record(self, path):
+        remote = f"/sdcard/adm-{uuid.uuid4().hex}.mp4"
+        process = subprocess.Popen([devices.tool(self.env, "adb"), "-s", self.serial, "shell", f"echo $$; exec screenrecord --time-limit {RECORDING} {remote}"],
+                                   env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        pid = process.stdout.readline().decode().strip()
+
+        def stop():
+            if process.poll() is None and pid.isdigit():
+                self.shell("kill", "-INT", pid)  # Only this recording, never another session's.
+            process.wait(timeout=20)
+            devices.adb(self.env, self.serial, "pull", remote, str(path), timeout=120)
+            self.shell("rm", "-f", remote)
+        return stop
+
+    def logs(self):
+        pid = self.shell("pidof", self.app, problem="Open the app first").decode().split()
+        return self.shell("logcat", "-d", "-t", "400", "--pid=" + pid[0]).decode(errors="replace")
+
+    def close(self):
+        if self.rotation:
+            for name, value in zip(("accelerometer_rotation", "user_rotation"), self.rotation):
+                with contextlib.suppress(ValueError):
+                    self.shell("settings", *(("put", "system", name, value) if value.isdigit() else ("delete", "system", name)))
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def appium(env):
+    """Appium usually lives beside the Node version that installed it."""
+    found = shutil.which("appium", path=env["PATH"]) or next((str(p) for p in sorted(
+        (pathlib.Path.home() / ".nvm/versions/node").glob("*/bin/appium"), reverse=True)), None)
+    if not found:
+        raise ValueError("Install Appium with its XCUITest driver to touch and type on simulators. The screen works without it.")
+    return found
+
+
+class Iphone:
+    def __init__(self, env, device, app):
+        self.env, self.udid, self.app, self.size = env, device["id"], app, (0, 0)
+        self.input, self.server, self.session, self.stream = "starting", None, None, None
+        self.stopped = threading.Event()
+        threading.Thread(target=self.start, daemon=True).start()
+
+    def start(self):
+        try:
+            program, port, video = appium(self.env), free_port(), free_port()
+            self.server = subprocess.Popen([program, "--address", "127.0.0.1", "--port", str(port), "--log-level", "error"], stdin=subprocess.DEVNULL,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                                           env={**self.env, "PATH": f"{pathlib.Path(program).parent}{os.pathsep}{self.env['PATH']}"})
+            self.url = f"http://127.0.0.1:{port}"
+            for _ in range(120):
+                with contextlib.suppress(OSError, ValueError):
+                    self.call("GET", "/status")
+                    break
+                if self.server.poll() is not None or self.stopped.wait(.5):
+                    raise ValueError("Appium did not start")
+            # noReset keeps the app's data. Without an app name Appium starts and closes nothing.
+            wanted = {"platformName": "iOS", "appium:automationName": "XCUITest", "appium:udid": self.udid, "appium:noReset": True,
+                      "appium:wdaLocalPort": free_port(), "appium:mjpegServerPort": video, "appium:newCommandTimeout": 0,
+                      "appium:skipLogCapture": True, "appium:shutdownOtherSimulators": False}
+            session = self.call("POST", "/session", {"capabilities": {"alwaysMatch": wanted, "firstMatch": [{}]}}, timeout=600)["sessionId"]
+            self.session = "/session/" + session
+            self.measure()
+            self.stream = f"http://127.0.0.1:{video}"
+            self.input = "ready"
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            self.input = str(error) if type(error) is ValueError else "Appium could not control this simulator"
+        if self.stopped.is_set():
+            self.close()
+
+    def call(self, method, path, body=None, timeout=30):
+        request = urllib.request.Request(self.url + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                         headers={"Content-Type": "application/json"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                return json.loads(response.read(32 << 20))["value"]
+        except urllib.error.HTTPError as error:
+            raise ValueError("The simulator did not accept this action") from error
+
+    def ask(self, method, path, body=None):
+        if self.input != "ready":
+            raise ValueError("Touch is still starting on this simulator. The first start can take a few minutes." if self.input == "starting" else self.input)
+        return self.call(method, self.session + path, body)
+
+    def measure(self):
+        area = self.call("GET", self.session + "/window/rect")
+        self.size = (round(area["width"]), round(area["height"]))  # Appium works in points, not pixels.
+
+    def picture(self):
+        shot = devices.capture(self.env, {"platform": "ios", "id": self.udid})
+        if self.input != "ready":
+            self.size = (shot["width"], shot["height"])
+        return devices.base64.b64decode(shot["png"])
+
+    def gesture(self, points, duration):
+        moves = [{"type": "pointerMove", "duration": 0, "x": points[0][0], "y": points[0][1]}, {"type": "pointerDown", "button": 0}, {"type": "pause", "duration": 60},
+                 *({"type": "pointerMove", "duration": duration, "x": x, "y": y} for x, y in points[1:]), {"type": "pointerUp", "button": 0}]
+        self.ask("POST", "/actions", {"actions": [{"type": "pointer", "id": "finger", "parameters": {"pointerType": "touch"}, "actions": moves}]})
+
+    def click(self, x, y):
+        self.gesture([(x, y)], 0)
+
+    def drag(self, x, y, x2, y2):
+        self.gesture([(x, y), (x2, y2)], 300)
+
+    def type(self, text):
+        try:
+            field = self.ask("GET", "/element/active")
+        except ValueError as error:
+            raise ValueError("Tap a text field first" if self.input == "ready" else str(error)) from None
+        self.ask("POST", f"/element/{next(iter(field.values()))}/value", {"text": text})
+
+    def key(self, name):
+        if name not in ("Enter", "Backspace"):
+            raise ValueError("This key is not available on iPhone")
+        self.type({"Enter": "\n", "Backspace": "\b"}[name])
+
+    def button(self, name):
+        if name != "home":
+            raise ValueError("iPhone has only the Home action. Swipe from the left edge to go back.")
+        self.ask("POST", "/execute/sync", {"script": "mobile: pressButton", "args": [{"name": "home"}]})
+
+    def rotate(self, orientation):
+        self.ask("POST", "/orientation", {"orientation": orientation.upper()})
+        self.measure()
+
+    def private(self):
+        try:
+            front = self.ask("POST", "/execute/sync", {"script": "mobile: activeAppInfo", "args": []})
+            return front.get("bundleId") != self.app or bool(self.ask("POST", "/elements", {"using": "class name", "value": "XCUIElementTypeSecureTextField"}))
+        except ValueError:
+            if self.input != "ready":
+                raise
+            return True
+
+    def record(self, path):
+        process = subprocess.Popen([shutil.which("xcrun", path=self.env["PATH"]), "simctl", "io", self.udid, "recordVideo", "--codec=h264", "--force", str(path)],
+                                   env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def stop():
+            process.send_signal(signal.SIGINT)  # simctl finishes the file on an interrupt.
+            process.wait(timeout=30)
+        return stop
+
+    def logs(self):
+        place = devices.simctl(self.env, "get_app_container", self.udid, self.app, "app").decode().strip()
+        name = pathlib.Path(place).name.replace('"', "")
+        return devices.simctl(self.env, "spawn", self.udid, "log", "show", "--last", "3m", "--style", "compact", "--predicate",
+                              f'processImagePath CONTAINS "/{name}/"', timeout=60).decode(errors="replace")
+
+    def close(self):
+        self.stopped.set()
+        if self.session:
+            with contextlib.suppress(ValueError, OSError):
+                self.call("DELETE", self.session, timeout=15)
+            self.session = None
+        if self.server and self.server.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self.server.pid, signal.SIGTERM)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.server.wait(timeout=10)
+
+
+class Screen:
+    def __init__(self, project, device, driver):
+        self.project, self.device, self.driver, self.frames, self.watched = project, device, driver, adm_live.Frames(), 0
+        self.lock, self.problem, self.recording = threading.Lock(), None, None
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def running(self):
+        return not self.frames.stop_event.is_set()
+
+    def watch(self):
+        """Pictures are taken only while someone looks."""
+        while self.running():
+            if time.monotonic() - self.frames.viewed > WATCHED:
+                self.frames.stop_event.wait(.2)
+                continue
+            try:
+                stream = getattr(self.driver, "stream", None)
+                if stream:
+                    self.follow(stream)
+                else:
+                    self.frames.put(self.driver.picture())
+                self.problem = None
+            except (ValueError, OSError) as error:
+                self.problem = str(error) if type(error) is ValueError else "The screen stopped. Trying again."
+                self.driver.stream = None if stream else getattr(self.driver, "stream", None)  # Pictures still work without it.
+                self.frames.stop_event.wait(1)
+
+    def follow(self, url):
+        import adm_video
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=10) as response:
+            for frame in adm_video.jpeg_frames(iter(lambda: response.read1(65536), b"")):
+                self.frames.put(frame)
+                if not self.running() or time.monotonic() - self.frames.viewed > WATCHED:
+                    return
+
+    def record(self, on):
+        if on == bool(self.recording):
+            return
+        if on:
+            folder = pathlib.Path.home() / "Movies/ADM"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"{re.sub(r'[^A-Za-z0-9]+', '-', self.device['name'])}-{time.strftime('%Y%m%d-%H%M%S')}.mp4"
+            self.recording = (self.driver.record(path), path, time.monotonic())
+        else:
+            stop, path, _ = self.recording
+            self.recording = None
+            stop()
+            self.saved = str(path)
+
+    def quit(self):
+        if self.recording:
+            with contextlib.suppress(ValueError, OSError, subprocess.TimeoutExpired):
+                self.record(False)
+        self.frames.stop_event.set()
+        self.driver.close()
+
+
+def validate(operation, fields):
+    if operation not in OPERATIONS or not isinstance(fields, dict) or set(fields) != {"device", *OPERATIONS[operation]} or not isinstance(fields["device"], str):
+        raise ValueError("Choose a supported device action with exact fields")
+    for name in {"x", "y", "x2", "y2"} & set(fields):
+        integer(fields[name], 0, 8191, "Position")
+    for name in {"dx", "dy"} & set(fields):
+        integer(fields[name], -5000, 5000, "Scroll distance")
+    if "text" in fields and not (isinstance(fields["text"], str) and 1 <= len(fields["text"]) <= 1000):
+        raise ValueError("Enter up to 1,000 characters")
+    if (operation == "button" and fields["name"] not in BUTTONS or operation == "rotate" and fields["orientation"] not in ("portrait", "landscape")
+            or operation == "key" and fields["key"] not in {*KEYS, "SelectAll"} or operation == "record" and type(fields["on"]) is not bool):
+        raise ValueError("Choose a supported key, button or orientation")
+
+
+class Screens:
+    """Open device screens, one per project and device."""
+    def __init__(self):
+        self.items, self.guard = {}, threading.Lock()
+
+    @staticmethod
+    def key(project, fields):
+        return f"{project}-{fields['device']}"
+
+    def frames(self, key):
+        screen = self.items.get(key)
+        return screen.frames if screen and screen.running() else None
+
+    def busy(self):
+        for screen in list(self.items.values()):
+            if screen.running() and screen.recording and time.monotonic() - screen.recording[2] > RECORDING:
+                with contextlib.suppress(ValueError, OSError, subprocess.TimeoutExpired):
+                    screen.record(False)
+            if screen.running() and screen.frames.unused():
+                screen.quit()
+        return any(screen.running() for screen in list(self.items.values()))
+
+    def close(self):
+        for screen in list(self.items.values()):
+            screen.quit()
+
+    def status(self, screen):
+        if not screen or not screen.running():
+            return {"state": "closed"}
+        return {"state": "open", "size": screen.driver.size, "input": screen.driver.input, "problem": screen.problem, "recording": bool(screen.recording),
+                "saved": getattr(screen, "saved", None)}
+
+    def operate(self, project, operation, fields, agent=True):
+        validate(operation, fields)
+        identifier, key = fields["device"], self.key(project, fields)
+        row = devices.allowed(project, identifier, agent, None)
+        if agent and operation in OWNER_ONLY:
+            raise ValueError(f"Only the owner can use {operation}.")
+        with self.guard:
+            screen = self.items.get(key)
+            if operation == "open" and not (screen and screen.running()):
+                from adm_worker import configured_env
+                env = configured_env()
+                device = devices.find(env, identifier)
+                if not device["booted"]:
+                    raise ValueError("Start the simulator first")
+                driver = (Android if device["platform"] == "android" else Iphone)(env, device, devices.app_id(row, device["platform"]))
+                screen = self.items[key] = Screen(project, device, driver)
+        if operation in ("open", "status"):
+            return self.status(screen)
+        if not screen or not screen.running():
+            raise ValueError("Open the device screen first")
+        screen.frames.used = time.monotonic()
+        with screen.lock:
+            if operation == "close":
+                screen.quit()
+                return self.status(screen)
+            with database() as db:
+                if operation not in ("screenshot", "logs") and db.execute(
+                        f"SELECT 1 FROM jobs WHERE project=? AND kind='device_lab' AND state IN {ACTIVE}", (project,)).fetchone():
+                    raise ValueError("A Device Lab job is using the devices. Wait for it to finish.")
+            if agent:
+                if screen.driver.private():
+                    raise ValueError(PRIVATE)
+                host.audit(project, "device_" + operation, device=identifier, by="agent")
+            result = self.act(screen, operation, fields)
+            if agent and result is not None:
+                devices.allowed(project, identifier, agent, None)  # The owner may have taken over meanwhile.
+                if screen.driver.private():
+                    raise ValueError(PRIVATE)
+            return self.status(screen) if result is None else result
+
+    def act(self, screen, operation, fields):
+        driver, point = screen.driver, [fields.get(name) for name in ("x", "y", "x2", "y2")]
+        if operation == "screenshot":
+            shot = devices.capture(driver.env, screen.device)
+            return {**shot, "coordinates": list(driver.size if driver.input == "ready" and driver.size[0] else (shot["width"], shot["height"]))}
+        if operation == "logs":
+            return {"lines": [adm_live.clean(line)[:400] for line in driver.logs().splitlines()[-200:]]}
+        if operation == "record":
+            screen.record(fields["on"])
+        elif operation == "scroll":  # The content follows the finger, so a scroll down is a swipe up.
+            if not driver.size[0]:
+                raise ValueError("Wait for the screen to appear")
+            ends = [max(1, min(limit - 2, start - distance)) for start, distance, limit in zip(point[:2], (fields["dx"], fields["dy"]), driver.size)]
+            driver.drag(*point[:2], *ends)
+        elif operation == "drag":
+            driver.drag(*point)
+        elif operation == "click":
+            driver.click(*point[:2])
+        else:
+            getattr(driver, operation)(fields[OPERATIONS[operation][0]])
+        return None
