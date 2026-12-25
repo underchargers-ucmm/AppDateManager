@@ -77,8 +77,10 @@ class BrowserTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(prefix="adm-", ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         self.root = pathlib.Path(folder.name).resolve()
-        chrome = self.root / "chrome"  # Chrome refuses its own sandbox when the tests run as root.
-        chrome.write_text(f"#!/bin/bash\nexec '{CHROME}' {'--no-sandbox' if os.getuid() == 0 else ''} \"$@\"\n")
+        # Chrome's own sandbox does not start as root, or inside ADM's approved terminal, which already contains it.
+        flags = "--no-sandbox --use-mock-keychain" if os.getuid() == 0 or os.environ.get("ADM_TEST_INSIDE_SANDBOX") else ""
+        chrome = self.root / "chrome"
+        chrome.write_text(f"#!/bin/bash\nexec '{CHROME}' {flags} \"$@\"\n")
         chrome.chmod(0o755)
         for module in (store, host, web, live):
             handle = patch.object(module, "ROOT", self.root, create=True)

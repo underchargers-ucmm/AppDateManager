@@ -1,6 +1,7 @@
 """Builds wait for disk space instead of failing, and resume without the owner."""
 import collections
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 import adm_host as host
 import adm_resources as resources
+import adm_sandbox
 import adm_store as store
 import adm_worker as worker
 
@@ -33,6 +35,10 @@ class ResourceTests(unittest.TestCase):
         handle = patch.object(resources.shutil, "disk_usage", lambda path: Usage(500 * GIB, 0, self.free))
         handle.start()
         self.addCleanup(handle.stop)
+        if os.environ.get("ADM_TEST_INSIDE_SANDBOX"):  # macOS does not nest sandboxes. ADM's approved terminal already contains these commands.
+            handle = patch.object(adm_sandbox, "guarded", lambda argv, *a, **k: list(argv))
+            handle.start()
+            self.addCleanup(handle.stop)
         with store.database() as db:
             self.project = store.save_project(db, {"name": "TSKR", "repo": folder.name, "adapter": "expo", "min_free_gib": 8})
 
