@@ -39,6 +39,9 @@ RUNNER = "Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"
 RECORDING = 180
 PRIVATE = "The owner must finish this step on the device: it shows a password field, another app or a system screen. Work on something else."
 
+MOVING = "This screen is still moving, so ADM could not check it for private fields. Wait a moment, then try again."
+ARRIVES = 4  # Seconds until typed text must show in its field.
+
 
 def ffmpeg():
     import adm_video
@@ -138,16 +141,40 @@ class Android:
             adm_standalone_qa.foreground(self.env, ["-s", self.serial], self.app)
         except ValueError:
             return True
+        root = self.tree()
+        return MOVING if root is None else any(node.get("password") == "true" for node in root.iter("node"))
+
+    def tree(self):
+        """What is on the screen. Android reads it only while nothing moves, so one failure says little. None after three."""
         remote = f"/sdcard/adm-{uuid.uuid4().hex}.xml"
         try:
-            self.shell("uiautomator", "dump", remote)
-            tree = ET.fromstring(devices.adb(self.env, self.serial, "exec-out", "cat", remote))
-        except (ValueError, ET.ParseError):  # A screen ADM cannot read counts as private.
-            return True
+            for _ in range(3):
+                with contextlib.suppress(ValueError, ET.ParseError):
+                    self.shell("uiautomator", "dump", remote)
+                    return ET.fromstring(devices.adb(self.env, self.serial, "exec-out", "cat", remote))
+                time.sleep(.3)
+            return None
         finally:
             with contextlib.suppress(ValueError):
                 self.shell("rm", "-f", remote)
-        return any(node.get("password") == "true" for node in tree.iter("node"))
+
+    def field(self):
+        root = self.tree()
+        if root is None:
+            raise ValueError(MOVING)
+        return next((node.get("text", "") for node in root.iter("node") if node.get("focused") == "true" and node.get("class", "").endswith("EditText")), None)
+
+    def type_checked(self, text):
+        """For agents, who do not watch the screen: say so when the text went nowhere."""
+        before = self.field()
+        if before is None:
+            raise ValueError("Tap a text field first")
+        self.type(text)
+        deadline = time.monotonic() + ARRIVES
+        while self.field() == before:
+            if time.monotonic() > deadline:
+                raise ValueError("The text did not arrive in the field. Look at the screen, tap the field and type it again.")
+            time.sleep(.2)
 
     def record(self, path):
         remote = f"/sdcard/adm-{uuid.uuid4().hex}.mp4"
@@ -484,15 +511,22 @@ class Screens:
                         f"SELECT 1 FROM jobs WHERE project=? AND kind='device_lab' AND state IN {ACTIVE}", (project,)).fetchone():
                     raise ValueError("A Device Lab job is using the devices. Wait for it to finish.")
             if agent:
-                if screen.driver.private():
-                    raise ValueError(PRIVATE)
+                self.look(screen.driver)
                 host.audit(project, "device_" + operation, device=identifier, by="agent")
+            if agent and operation == "type" and isinstance(screen.driver, Android):
+                screen.driver.type_checked(fields["text"])  # Appium checks this itself on iPhone.
+                return self.status(screen)
             result = self.act(screen, operation, fields)
             if agent and result is not None:
                 devices.allowed(project, identifier, agent, None)  # The owner may have taken over meanwhile.
-                if screen.driver.private():
-                    raise ValueError(PRIVATE)
+                self.look(screen.driver)
             return self.status(screen) if result is None else result
+
+    @staticmethod
+    def look(driver):
+        """Stop an agent on anything private, and tell it when ADM could not find out."""
+        if found := driver.private():
+            raise ValueError(found if isinstance(found, str) else PRIVATE)
 
     def act(self, screen, operation, fields):
         driver, point = screen.driver, [fields.get(name) for name in ("x", "y", "x2", "y2")]

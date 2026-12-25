@@ -34,7 +34,14 @@ elif "getprop" in text: print("15")
 elif "screencap" in text: sys.stdout.buffer.write(bytes.fromhex(state["png"]))
 elif "dumpsys activity" in text: print("topResumedActivity=ActivityRecord{{1 u0 " + state["front"] + "/.Main t1}}")
 elif "dumpsys window" in text: print("mCurrentFocus=Window{{1 u0 " + state["front"] + "/.Main}}")
-elif "exec-out cat" in text: print('<hierarchy><node password="' + state["password"] + '"/></hierarchy>')
+elif "uiautomator dump" in text:
+    if state.get("restless", 0) > 0: (home / "adb.json").write_text(json.dumps(dict(state, restless=state["restless"] - 1))); print("ERROR: could not get idle state."); (home / "dumped").unlink(missing_ok=True)
+    else: (home / "dumped").touch()
+elif "exec-out cat" in text:
+    if not (home / "dumped").exists(): print("cat: no such file"); sys.exit(1)
+    print('<hierarchy><node password="' + state["password"] + '"/><node class="android.widget.EditText" focused="' + state.get("focus", "true") + '" text="' + state.get("typed", "Name") + '" bounds="[0,10][100,30]"/></hierarchy>')
+elif "input text" in text and not state.get("lost"): (home / "adb.json").write_text(json.dumps(dict(state, typed=args[-1].strip("'"))))
+elif "wait-for-broadcast-idle" in text: print("All broadcast queues are idle!")
 elif "settings get system accelerometer_rotation" in text: print("1")
 elif "settings get" in text: print("null")
 elif "resolve-activity" in text: print("priority=0\\n" + args[-1] + "/.Main" if state.get("installed", True) else "No activity found")
@@ -246,6 +253,27 @@ class AndroidTests(Case):
         self.android(png=turned.hex())
         self.assertEqual(self.do("screenshot", agent=True)["coordinates"], [2622, 1206])
         self.assertEqual(self.do("status", agent=True)["size"], (2622, 1206))
+
+    def test_an_agent_learns_whether_its_text_arrived(self):
+        self.do("open")
+        devices.set_agents(self.shop, True)
+        self.do("type", agent=True, text="Ana")
+        self.android(lost=True)
+        with patch.object(touch, "ARRIVES", .5), self.assertRaisesRegex(ValueError, "did not arrive"):
+            self.do("type", agent=True, text="Cruz")
+        self.android(lost=False, focus="false")
+        with self.assertRaisesRegex(ValueError, "Tap a text field first"):
+            self.do("type", agent=True, text="Cruz")
+        self.do("type", text="x")  # The owner sees the screen.
+
+    def test_a_moving_screen_is_read_again_and_never_called_private(self):
+        self.do("open")
+        devices.set_agents(self.shop, True)
+        self.android(restless=2)
+        self.assertTrue(self.do("screenshot", agent=True)["png"])
+        self.android(restless=99)
+        with self.assertRaisesRegex(ValueError, "still moving"):
+            self.do("screenshot", agent=True)
 
     def test_rotation_is_put_back_when_the_screen_closes(self):
         self.do("open")
