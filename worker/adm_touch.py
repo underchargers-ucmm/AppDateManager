@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -56,20 +57,40 @@ class Android:
 
     def pictures(self):
         """Video instead of single pictures. The device sends it only while the screen changes."""
-        import adm_video
         program = ffmpeg()
-        if not program:
-            return None
-        self.picture()  # The exact size. The video is smaller.
+        return self.watch(program) if program else None
+
+    def watch(self, program):
+        import adm_video
+        yield self.picture()  # Shown at once, and the exact size. The video is smaller.
         source = subprocess.Popen([devices.tool(self.env, "adb"), "-s", self.serial, "exec-out", "screenrecord", "--output-format=h264", "--bit-rate", "6000000",
                                    "--time-limit", str(RECORDING), "-"], env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        decoder = subprocess.Popen([program, "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32768",
-                                    "-analyzeduration", "0", "-f", "h264", "-i", "pipe:0", "-an", "-vf",
-                                    "scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2", "-fps_mode", "passthrough", "-c:v", "mjpeg",
-                                    "-q:v", "5", "-f", "image2pipe", "pipe:1"], env=self.env, stdin=source.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        # Never "-fflags nobuffer": it drops the only key frame. More threads hold back more frames.
+        decoder = subprocess.Popen([program, "-hide_banner", "-loglevel", "error", "-probesize", "32768", "-analyzeduration", "0", "-threads", "1",
+                                    "-f", "h264", "-i", "pipe:0", "-an", "-vf",
+                                    "scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2", "-fps_mode", "passthrough", "-threads", "1",
+                                    "-c:v", "mjpeg", "-q:v", "5", "-flush_packets", "1", "-f", "image2pipe", "pipe:1"],
+                                   env=self.env, stdin=source.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         source.stdout.close()
-        self.video = [source, decoder]
-        return adm_video.jpeg_frames(iter(lambda: decoder.stdout.read1(65536), b""))
+        self.video, started, still, moving = [source, decoder], time.monotonic(), time.monotonic(), False
+        output = decoder.stdout
+        parts = adm_video.jpeg_frames(iter(lambda: os.read(output.fileno(), 65536), b""))
+        while True:
+            # The decoder holds the newest frame until the next one, so a pause is followed by an exact picture. It also shows whether the screen turned.
+            quiet = moving and not select.select([output], [], [], .5)[0]
+            if quiet or moving and time.monotonic() - still > 5:
+                before, still, moving = self.pixels, time.monotonic(), not quiet
+                yield self.picture()
+                if (before[0] > before[1]) != (self.pixels[0] > self.pixels[1]):
+                    return
+                continue
+            frame = next(parts, None)
+            if frame is None:
+                if self.video and not moving and time.monotonic() - started < 5:
+                    raise OSError("No video")
+                return
+            moving = True
+            yield frame
 
     def rest(self):
         video, self.video = self.video, []
@@ -352,7 +373,8 @@ class Screen:
                     self.frames.put(self.driver.picture())
                 for frame in pictures or ():
                     self.frames.put(frame)
-                    self.failures = 0
+                    if frame.startswith(b"\xff\xd8"):
+                        self.failures = 0  # Video works. A single picture proves nothing.
                     if not self.running() or time.monotonic() - self.frames.viewed > WATCHED:
                         break
                 self.problem = None
@@ -360,16 +382,6 @@ class Screen:
                 self.problem, self.failures = str(error) if type(error) is ValueError else "The screen stopped. Trying again.", self.failures + 1
                 self.frames.stop_event.wait(1)
             finally:
-                self.driver.rest()
-
-    def settle(self):
-        """After an action, show the result even if the video sends nothing more, and start it again if the screen turned."""
-        with contextlib.suppress(ValueError, OSError):
-            before = self.driver.pixels
-            picture = self.driver.picture()
-            if self.running() and time.monotonic() - self.frames.viewed < WATCHED:
-                self.frames.put(picture)
-            if (before[0] > before[1]) != (self.driver.pixels[0] > self.driver.pixels[1]):
                 self.driver.rest()
 
     def record(self, on):
@@ -503,6 +515,4 @@ class Screens:
             driver.click(*point[:2])
         else:
             getattr(driver, operation)(fields[OPERATIONS[operation][0]])
-        if operation != "record" and isinstance(driver, Android):
-            threading.Timer(.8, screen.settle).start()
         return None

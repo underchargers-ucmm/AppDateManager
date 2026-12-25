@@ -3,6 +3,8 @@ import json
 import os
 import pathlib
 import plistlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -38,7 +40,10 @@ elif "settings get" in text: print("null")
 elif "resolve-activity" in text: print("priority=0\\n" + args[-1] + "/.Main" if state.get("installed", True) else "No activity found")
 elif "pidof" in text: print("4242")
 elif "logcat" in text: print("I App: ready\\nI App: GET https://api.example.com/me?token=abc\\nI App: SECRET_KEY=hunter2hunter2")
-elif "--output-format=h264" in text: time.sleep(30)
+elif "--output-format=h264" in text:
+    video = home / "video.h264"; raw = video.read_bytes() if video.exists() else b""
+    for at in range(0, len(raw), 20000): sys.stdout.buffer.write(raw[at:at + 20000]); sys.stdout.buffer.flush(); time.sleep(.15)
+    time.sleep(30)
 elif "screenrecord" in text:
     print(os.getpid(), flush=True)
     signal.signal(signal.SIGINT, lambda *_: sys.exit())
@@ -199,6 +204,37 @@ class AndroidTests(Case):
             self.screens.busy()
             time.sleep(.5)
             self.assertFalse(screen.driver.video)  # Nobody watches, so the device stops encoding.
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_the_real_decoder_shows_a_video_with_a_single_key_frame(self):
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=540x1200:rate=30", "-frames:v", "40", "-c:v", "libx264", "-bf", "0",
+                        "-preset", "ultrafast", "-g", "999", "-f", "h264", str(self.root / "video.h264")], check=True)
+        with patch.object(touch, "ffmpeg", lambda: shutil.which("ffmpeg")):
+            self.do("open")
+            self.assertTrue(self.frame(AVD, starts=b"\xff\xd8"))
+
+    def test_a_still_screen_shows_at_once_and_its_last_change_is_never_held_back(self):
+        go = self.root / "go"
+        (self.root / "bin/ffmpeg").write_text(f"#!/bin/bash\nwhile [ ! -e {go} ]; do sleep .05; done\nprintf '\\xff\\xd8old\\xff\\xd9'; sleep 30\n")
+        (self.root / "bin/ffmpeg").chmod(0o755)
+        with patch.object(touch, "ffmpeg", lambda: str(self.root / "bin/ffmpeg")):
+            self.do("open")
+            self.assertEqual(self.frame(AVD, starts=b"\x89PNG"), fake.PNG)
+            changed = fake.PNG + b"changed"
+            self.android(png=changed.hex())
+            go.touch()
+            self.assertEqual(self.frame(AVD, starts=changed), changed)
+
+    def test_a_decoder_that_cannot_start_gives_way_to_single_pictures(self):
+        (self.root / "bin/ffmpeg").write_text("#!/bin/bash\nexit 1\n")
+        (self.root / "bin/ffmpeg").chmod(0o755)
+        with patch.object(touch, "ffmpeg", lambda: str(self.root / "bin/ffmpeg")):
+            self.do("open")
+            screen = next(iter(self.screens.items.values()))
+            deadline = time.monotonic() + 10
+            while screen.failures < 2 and time.monotonic() < deadline:
+                self.frame(AVD)
+            self.assertEqual((screen.failures, self.frame(AVD)), (2, fake.PNG))
 
     def test_an_agent_gets_the_current_size_when_nobody_watches(self):
         self.do("open")
