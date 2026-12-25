@@ -494,3 +494,4 @@ dialog.panel { max-height: 85vh; overflow-y: auto; }
 .browser-bar button[aria-label="Back"] svg { transform: scaleX(-1); }
 .device-screen { margin: 12px 0 20px; }
 .device-screen .live-screen { margin-top: 10px; }
+.held-change { min-width: 0; overflow-wrap: anywhere; }

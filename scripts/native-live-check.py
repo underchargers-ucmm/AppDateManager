@@ -110,11 +110,19 @@ def browser(live, project, web):
         call("sign_in_done")
         call("open", url=url + "/cookie")
         check("The session is kept after signing in", title("kept"))
+        found = None
         for name, address in (("Supabase", "https://supabase.com/dashboard/sign-in"), ("GitHub", "https://github.com"), ("Vercel", "https://vercel.com"),
                               ("Expo", "https://expo.dev"), ("Google Cloud", "https://console.cloud.google.com")):
             call("open", url=address)
-            found = until(lambda: next((t for t in call("status")["tabs"] if t["active"] and t["title"] and "://" not in t["title"] and "." not in t["title"][:12]), None), 25, 1)
-            check(f"{name} loads", found, title=(found or {}).get("title", "")[:80])
+            host = urllib.parse.urlsplit(address).hostname.split(".")[-2]
+
+            def arrived():
+                tab = next((t for t in call("status")["tabs"] if t["active"]), None)
+                place = urllib.parse.urlsplit(tab["url"]).hostname or "" if tab else ""
+                return tab if tab and host in place and tab["title"] and place not in tab["title"] and tab["title"] != before else None
+            before, found = (found or {}).get("title"), until(arrived, 30, 1)
+            shot = call("screenshot")
+            check(f"{name} loads", found, title=(found or {}).get("title", "")[:80], host=urllib.parse.urlsplit((found or {}).get("url", "")).hostname, picture_kib=len(shot["png"]) * 3 // 4096)
     call("close")
     site.shutdown()
 
@@ -130,6 +138,9 @@ def device(live, project, devices, identifier, platform):
     ready = until(lambda: call("status")["input"] != "starting", 600, 1)
     state = call("status")
     check(f"{platform}: touch is ready", ready and state["input"] == "ready", seconds=round(time.monotonic() - began, 1), input=state["input"], size=state["size"])
+    if state["input"] != "ready":
+        call("close")
+        return
     time.sleep(2)
     width, height = call("status")["size"]
     speed = {}
@@ -173,7 +184,7 @@ def device(live, project, devices, identifier, platform):
 def existing():
     """What must be the same afterwards."""
     sims = {d["udid"]: d["state"] for rows in json.loads(run("xcrun", "simctl", "list", "-j", "devices").stdout or '{"devices":{}}')["devices"].values()
-            for d in rows if not d["name"].startswith(NAME)} if shutil.which("xcrun") else {}
+            for d in rows if not d["name"].startswith("ADM-check-")} if shutil.which("xcrun") else {}
     adb = shutil.which("adb") or str(pathlib.Path.home() / "Library/Android/sdk/platform-tools/adb")
     phones = sorted(line.split()[0] for line in run(adb, "devices").stdout.splitlines()[1:] if line.strip()) if os.access(adb, os.X_OK) else []
     return {"simulators": sims, "android": [serial for serial in phones if serial != "emulator-5600"]}
@@ -183,6 +194,10 @@ def main():
     report, wanted = pathlib.Path(sys.argv[1]).resolve(), sys.argv[2:] or ["browser", "ios", "android"]
     before, home = existing(), pathlib.Path.home()
     with tempfile.TemporaryDirectory(prefix="adm-lc-", dir="/tmp", ignore_cleanup_errors=True) as folder:
+        kept = pathlib.Path("/tmp/adm-live-helper")  # Appium's helper takes minutes to build. Shared only between runs of this check.
+        kept.mkdir(mode=0o700, exist_ok=True)
+        pathlib.Path(folder, "s").mkdir(mode=0o700)
+        pathlib.Path(folder, "s/appium-helper").symlink_to(kept)
         os.environ.update(ADM_DATA_DIR=folder + "/s", PYTHONDONTWRITEBYTECODE="1", ADM_NATIVE_TERMINAL="off")
         sys.path[:0] = [str(ROOT / "worker"), str(ROOT / "worker/tests")]
         import adm_android

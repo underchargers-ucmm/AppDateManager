@@ -1880,7 +1880,7 @@ def call(action, data):
     if action in ("web_browser", "web_browser_agents", "device_screen"):
         if action == "web_browser_agents":
             import adm_web
-            return adm_web.set_agents(data["project"], data["sites"])
+            return adm_web.set_agents(data["project"], data["sites"], data.get("changes", "ask"))
         import adm_live
         with database() as db:
             project_row(db, data["project"])

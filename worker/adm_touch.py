@@ -158,8 +158,11 @@ class Iphone:
             # noReset keeps the app's data. Without an app name Appium starts and closes nothing.
             wanted = {"platformName": "iOS", "appium:automationName": "XCUITest", "appium:udid": self.udid, "appium:noReset": True,
                       "appium:wdaLocalPort": free_port(), "appium:mjpegServerPort": video, "appium:newCommandTimeout": 0,
-                      "appium:skipLogCapture": True, "appium:shutdownOtherSimulators": False}
-            session = self.call("POST", "/session", {"capabilities": {"alwaysMatch": wanted, "firstMatch": [{}]}}, timeout=600)["sessionId"]
+                      "appium:skipLogCapture": True, "appium:derivedDataPath": str(ROOT / "appium-helper"), "appium:shutdownOtherSimulators": False}
+            try:
+                session = self.call("POST", "/session", {"capabilities": {"alwaysMatch": wanted, "firstMatch": [{}]}}, timeout=600)["sessionId"]
+            except ValueError as error:
+                raise ValueError(f"Touch is not available. Appium says: {self.reason(error)}") from None
             self.session = "/session/" + session
             self.measure()
             self.stream = f"http://127.0.0.1:{video}"
@@ -178,6 +181,12 @@ class Iphone:
                 return json.loads(response.read(32 << 20))["value"]
         except urllib.error.HTTPError as error:
             raise ValueError("The simulator did not accept this action") from error
+
+    @staticmethod
+    def reason(error):
+        with contextlib.suppress(AttributeError, OSError, ValueError, KeyError, TypeError):
+            return adm_live.clean(json.loads(error.__cause__.read(65536))["value"]["message"].splitlines()[0])[:300]
+        return str(error)
 
     def ask(self, method, path, body=None):
         if self.input != "ready":

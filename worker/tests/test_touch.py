@@ -63,6 +63,7 @@ class Api(http.server.BaseHTTPRequestHandler):
         with open(home / "appium.calls", "a") as log: log.write(json.dumps([self.command, self.path, body]) + "\\n")
         path = self.path.removeprefix("/session/s1")
         if self.path == "/status": return self.reply({{}})
+        if self.path == "/session" and state.get("refuse"): return self.reply({{"message": state["refuse"]}}, 500)
         if self.path == "/session":
             video = http.server.ThreadingHTTPServer(("127.0.0.1", body["capabilities"]["alwaysMatch"]["appium:mjpegServerPort"]), Video)
             threading.Thread(target=video.serve_forever, daemon=True).start(); return self.reply({{"sessionId": "s1"}})
@@ -242,6 +243,8 @@ class IphoneTests(Case):
         calls = self.calls("appium")
         caps = next(b for m, p, b in calls if p == "/session")["capabilities"]["alwaysMatch"]
         self.assertEqual((caps["appium:udid"], caps["appium:noReset"], caps["appium:shutdownOtherSimulators"]), (fake.TWO, True, False))
+        # Another project's Appium builds its helper in Xcode's shared folder. ADM never rebuilds it there.
+        self.assertEqual(caps["appium:derivedDataPath"], str(self.root / "appium-helper"))
         self.assertFalse({"appium:app", "appium:bundleId", "appium:fullReset"} & set(caps))
         gestures = [b["actions"][0]["actions"] for m, p, b in calls if p.endswith("/actions")]
         self.assertEqual([(g[0]["x"], g[0]["y"]) for g in gestures], [(200, 400), (200, 400)])
@@ -260,6 +263,15 @@ class IphoneTests(Case):
         self.assertIn("Install Appium", self.do("status", fake.TWO)["input"])
         with self.assertRaisesRegex(ValueError, "Install Appium"):
             self.do("click", fake.TWO, x=1, y=1)
+
+    def test_appiums_own_reason_is_shown_when_touch_cannot_start(self):
+        self.iphone(refuse="xcodebuild failed with code 65\nstack trace")
+        self.do("open", fake.TWO)
+        deadline = time.monotonic() + 15
+        while (state := self.do("status", fake.TWO)["input"]) == "starting" and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertIn("xcodebuild failed with code 65", state)
+        self.assertNotIn("stack trace", state)
 
     def test_agents_are_blind_on_password_fields_and_outside_the_app(self):
         self.ready()
