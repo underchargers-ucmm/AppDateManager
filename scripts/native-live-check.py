@@ -306,7 +306,7 @@ def reasons(devices):
         except subprocess.TimeoutExpired:
             found.append(f"no answer in {timeout} s: {' '.join(map(str, argv[1:7]))}")
             raise ValueError("The device did not respond. Check it, then try again.") from None
-        if re.fullmatch(rb"(adb: |error: )+(device ('[^']+' not found|offline)|closed)", result.stderr.strip()):
+        if re.fullmatch(rb"(adb: |error: )+(device ('[^']+' not found|offline|still authorizing)|closed)", result.stderr.strip()):
             found.append(f"off ADB for a moment: {' '.join(map(str, argv[1:7]))}")
             raise devices.Offline(problem)
         if result.returncode:

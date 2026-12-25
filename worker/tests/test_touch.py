@@ -261,8 +261,9 @@ class AndroidTests(Case):
         self.android(offline=2)
         self.do("click", x=50, y=20)
         self.assertEqual(len([c for c in self.calls("adb") if "tap" in c]), 3)
-        self.android(offline=1, said="error: closed")
-        self.do("click", x=50, y=20)
+        for said in ("error: closed", "error: device still authorizing", "adb: device 'emulator-5584' not found"):
+            self.android(offline=1, said=said)
+            self.do("click", x=50, y=20)
         self.android(offline=99)
         with patch.object(devices, "OFFLINE", .5), self.assertRaisesRegex(ValueError, "did not accept"):
             self.do("click", x=50, y=20)

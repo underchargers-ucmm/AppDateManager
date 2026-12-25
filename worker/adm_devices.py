@@ -24,7 +24,7 @@ ACTIONS = {"boot": (), "shutdown": (), "launch": (), "terminate": (), "screensho
 RUNTIME = re.compile(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+-\d+)(?:-.+)?")
 BUNDLE = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 IOS_ONLY = ("boot", "shutdown", "appearance", "install")  # Device Lab already starts, stops and installs verified APKs on Android.
-OFFLINE = 8  # Seconds to wait for a device that drops off ADB, which emulators do for a moment, most of all on ports above 5586.
+OFFLINE = 15  # Seconds to wait for a device that drops off ADB, which emulators do for a moment, most of all on ports above 5586.
 MAX_SCREEN = 16 * 1024 * 1024
 FAILED = {"launch": "The app did not start. Install the app on this device first, then launch it.",
           "install": "The simulator did not accept this app.",
@@ -59,7 +59,7 @@ def output(argv, env, problem, timeout):
     except subprocess.TimeoutExpired:
         raise ValueError("The device did not respond. Check it, then try again.") from None
     # "closed": Android restarts its ADB service soon after booting and turns new commands away.
-    if result.returncode and re.fullmatch(rb"(adb: |error: )+(device ('[^']+' not found|offline)|closed)", result.stderr.strip()):
+    if result.returncode and re.fullmatch(rb"(adb: |error: )+(device ('[^']+' not found|offline|still authorizing)|closed)", result.stderr.strip()):
         raise Offline(problem)
     if result.returncode:  # The raw message can contain app output.
         raise ValueError(problem)
