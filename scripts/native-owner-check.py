@@ -148,7 +148,7 @@ def part(name, *argv):
         process = subprocess.Popen(argv, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, "ADM_OUTSIDE_SANDBOX": "1"})
         for line in process.stdout:
             log.write(line)
-            if re.match(r"(PASS|FAIL|RESULT)", line):
+            if re.match(r"(PASS|FAIL|NOTE|RESULT)", line):
                 print("  ", line.rstrip()[:200], flush=True)
         check(name, process.wait() == 0)
 

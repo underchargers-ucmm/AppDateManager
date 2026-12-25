@@ -1,6 +1,6 @@
 # Shared tasks for Claude and ChatGPT
 
-**Status, 2026-12-25.** Tested on Linux, not installed.
+**Status, 2026-12-25.** Its tests passed on Linux and on the owner's Mac. Not installed, so not yet used by two AIs at once.
 
 One list of tasks per project, under AI Workspace. Agents read it with `get_project_handoff` and change it with `update_project_tasks`.
 

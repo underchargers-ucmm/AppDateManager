@@ -14,7 +14,7 @@ A general browser inside ADM: real Google Chrome, shown in the Browser page, wit
 | A page address with a value ADM does not know, such as `?do=x` or `?token=...` | By its names |
 | Every page load | Only with "Also before every page" |
 
-Chrome itself refuses live connections, through a small extension that ADM loads into this profile and removes when the browser closes. Service and shared workers are outside its reach, so ADM starts them without the means to connect. Pages with a live connection reload at the hand-over. If Chrome cannot load the extension, agents get no access in this mode.
+Chrome itself refuses live connections, through a small extension that ADM loads into this profile and removes when the browser closes. Chrome brings some extensions of its own, so ADM knows its extension by its exact id. Service and shared workers are outside its reach, so ADM starts them without the means to connect. Pages with a live connection reload at the hand-over. If Chrome cannot load the extension, agents get no access in this mode.
 
 **Limits.** A site that changes data when a plain address such as `/go/7` is loaded can only be stopped with "Also before every page", and not at all when a script loads that address in the background. WebRTC is not covered; it needs a server to set it up, and that request is.
 

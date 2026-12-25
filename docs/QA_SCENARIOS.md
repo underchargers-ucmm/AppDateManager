@@ -1,6 +1,6 @@
 # QA scenarios
 
-**Status, 2026-12-25.** Tested on Linux: the browser in real Chrome, devices against a stand-in ADB. Not run on a Mac yet, not installed.
+**Status, 2026-12-25.** Not installed. Run on the owner's Mac in real Chrome, on a new iPhone simulator and on new Android emulators: recording, replay from a closed app, checks, and a failing run with its evidence.
 
 Record what you or an agent does in the live browser or on an assigned device, replay it, and keep what the replay saw.
 

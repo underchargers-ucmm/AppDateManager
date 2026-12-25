@@ -124,7 +124,7 @@ def main():
             except Exception as error:  # noqa: BLE001 - every failure belongs in the report
                 detail, passed = f"{type(error).__name__}: {error}"[-1500:], False
             results.append({"step": name, "passed": passed, "required": required, "seconds": round(time.time() - started, 1), "detail": detail})
-            print(("PASS " if passed else "FAIL ") + name + ("" if passed else f"\n     {detail}"), flush=True)
+            print(("PASS " if passed else "FAIL " if required else "NOTE, not required: ") + name + ("" if passed else f"\n     {detail}"), flush=True)
             return passed
 
         def command(*argv, timeout=1800, **options):

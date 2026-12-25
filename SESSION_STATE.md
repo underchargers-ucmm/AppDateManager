@@ -7,8 +7,10 @@
 - Devices: docs/DEVICE_LAB_UNIFIED.md. Browser: docs/ADM_BROWSER_WORKSPACE.md. Build slot and boundary proposals: docs/SMART_PERMISSIONS.md.
 - New grants, given to nobody by upgrading: `control_device`, `control_browser`. New tools: `get_devices`, `control_device`, `control_browser`.
 - Hashes in the native results below are from before the unpushed commits were rewritten on Dec 25, to remove a Stripe-shaped test value. Nothing else changed: 850432f is fce1322, a47846a is 553f1f2, 836851d is 2d22506, 6c5776f is 56d82ef, f4e003b is 5d11805.
-- Later on Dec 25: wider browser gate (docs/ADM_BROWSER_WORKSPACE.md), checked typing and repeated screen reading on Android, docs/QA_SCENARIOS.md, docs/AI_COORDINATION.md. On Linux, 522 worker tests passed, 6 skipped. Not yet run on the Mac.
-- Next on the Mac: scripts/native-owner-check.py in the owner's own Terminal: outside builds, the helper as its own process, Android three times, iPhone, browser, native acceptance.
+- Later on Dec 25, on the Mac: pushed up to fd493a1. In the owner's Terminal: outside Rust and Xcode builds are seen and hold the queue, the helper runs as its own process, both sandboxes hold, the app builds and its signature is valid. Four worker tests failed because they saw the Mac's real emulators; fixed.
+- In the approved terminal at b1e53ed: iPhone and browser 27 of 27, Android 15 of 15 twice after one failed run. See docs/DEVICE_LAB_UNIFIED.md.
+- On Linux: 527 worker tests passed, 6 skipped, at b1e53ed.
+- Next: the owner pushes and runs scripts/native-owner-check.py once more on the last commit. Ask for installation approval only if all of it passes.
 - **Linux:** 494 worker tests passed, 6 skipped, at 836851d; TypeScript and the rendered checks passed.
 - **Mac, Dec 25:** iPhone 12 of 12, browser 11 of 11 plus 20 of 21 tests, build queue 12 of 12 tests. Android: each check passed at least once, no single run passed all. Details in the two documents. Queue tests ran without ADM's inner sandbox, because macOS does not nest sandboxes; the outer one stayed on.
 - Not proven on the Mac: the live helper as a separate process, detection of builds outside ADM (the terminal cannot run ps), physical phones, native acceptance on the final commit.
