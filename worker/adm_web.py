@@ -24,14 +24,16 @@ from adm_store import ROOT, database, integer, project_row, put_setting, setting
 KEY = "browser_workspace:"
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 HANDOVER = 4 * 3600
+READS = {"GET", "HEAD", "OPTIONS"}
+HOLD = 180  # Seconds a change waits for the owner before it is blocked.
 KEYS = {"Enter": 13, "Tab": 9, "Backspace": 8, "Delete": 46, "Escape": 27, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39,
         "ArrowDown": 40, "Home": 36, "End": 35, "PageUp": 33, "PageDown": 34, "SelectAll": 65}
 POINT, TEXT, URL = ("x", "y"), ("text",), ("url",)
 OPERATIONS = {"status": (), "open": URL, "close": (), "navigate": URL, "new_tab": URL, "select_tab": ("tab",), "close_tab": ("tab",),
               "back": (), "forward": (), "reload": (), "click": POINT, "drag": (*POINT, "x2", "y2"), "scroll": (*POINT, "dx", "dy"),
               "type": TEXT, "key": ("key",), "resize": ("width", "height"), "dialog": ("accept",), "screenshot": (), "inspect": (),
-              "click_element": ("ref",), "fill": ("ref", "text"), "console": (), "network": (), "sign_in": (), "sign_in_done": ()}
-OWNER_ONLY = {"sign_in", "sign_in_done", "resize", "dialog", "close"}
+              "click_element": ("ref",), "fill": ("ref", "text"), "console": (), "network": (), "sign_in": (), "sign_in_done": (), "decide": ("request", "allow")}
+OWNER_ONLY = {"sign_in", "sign_in_done", "resize", "dialog", "close", "decide"}
 LEAVING = {"open", "navigate", "new_tab", "back", "status"}  # An agent may always walk away from a page it cannot use.
 # Known sign-in pages, for the steps that show no password field.
 SIGN_IN = {"accounts.google.com": "/", "accounts.youtube.com": "/", "appleid.apple.com": "/", "idmsa.apple.com": "/", "login.microsoftonline.com": "/",
@@ -128,16 +130,19 @@ def control(project):
     return saved if saved.get("until", 0) > time.time() else {"sites": [], "until": 0}
 
 
-def set_agents(project, sites):
-    """The owner lets agents use the named sites, or takes control back with an empty list."""
+def set_agents(project, sites, changes="ask"):
+    """The owner lets agents use the named sites, or takes control back with an empty list.
+    With "ask", every request that could change something waits for the owner."""
+    if changes not in ("ask", "allow"):
+        raise ValueError("Choose whether changes need your approval")
     if not isinstance(sites, list) or len(sites) > 20:
         raise ValueError("Name up to 20 sites")
-    value = {"sites": sorted({site(address(item)) for item in sites}), "until": time.time() + HANDOVER}
+    value = {"sites": sorted({site(address(item)) for item in sites}), "until": time.time() + HANDOVER, "changes": changes}
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         project_row(db, project)
         put_setting(db, KEY + project, value if sites else None)
-    host.audit(project, "browser_agents", sites=", ".join(value["sites"]) or "none")
+    host.audit(project, "browser_agents", sites=", ".join(value["sites"]) or "none", changes=changes)
     return control(project)
 
 
@@ -152,6 +157,7 @@ class Browser:
         self.frames = adm_live.Frames()
         self.replies, self.changed, self.numbers = {}, threading.Condition(), itertools.count(1)
         self.tabs, self.active, self.dialogs, self.size = {}, None, {}, (1280, 800)
+        self.held, self.gated = collections.OrderedDict(), False
         self.console, self.requests, self.last_click = collections.deque(maxlen=200), collections.OrderedDict(), (0, 0, 0, 0)
         ours, theirs = os.pipe(), os.pipe()  # Chrome reads commands on 3 and answers on 4.
         self.process = launch(["/bin/bash", "-c", f'exec "$0" "$@" 3<&{ours[0]} 4>&{theirs[1]}', binary(), f"--user-data-dir={folder(project)}",
@@ -161,6 +167,8 @@ class Browser:
         self.out, self.answers = os.fdopen(ours[1], "wb", buffering=0), os.fdopen(theirs[0], "rb", buffering=0)
         threading.Thread(target=self.read, daemon=True).start()
         self.send("Browser.setDownloadBehavior", behavior="deny")
+        # From the start: Chrome does not intercept pages that were open before this. gate() only changes the answer.
+        self.send("Fetch.enable", patterns=[{"urlPattern": "*"}])
         self.send("Target.setDiscoverTargets", discover=True)
         self.send("Target.setAutoAttach", autoAttach=True, waitForDebuggerOnStart=False, flatten=True)
         self.wait(lambda: self.active, "Chrome did not open. Close other windows that use this project's browser profile, then try again.")
@@ -233,6 +241,13 @@ class Browser:
             self.post("Page.screencastFrameAck", session, sessionId=data["sessionId"])
             if session == self.active:
                 self.frames.put(base64.b64decode(data["data"]))
+        elif name == "Fetch.requestPaused":
+            request = data["request"]
+            if self.gated and request["method"].upper() not in READS:
+                self.held[data["requestId"]] = {"id": data["requestId"], "method": request["method"], "url": shown(request["url"]), "at": time.monotonic(),
+                                                "body": adm_live.clean(request.get("postData", ""))[:300]}
+            else:
+                self.post("Fetch.continueRequest", requestId=data["requestId"])
         elif name == "Page.javascriptDialogOpening":
             self.dialogs[session] = data["message"][:300] or data["type"]
         elif name == "Page.javascriptDialogClosed":
@@ -254,6 +269,22 @@ class Browser:
             row.update(status=data["response"]["status"], ms=round((data["timestamp"] - row["started"]) * 1000))
         elif name == "Network.loadingFailed" and data["requestId"] in self.requests:
             self.requests[data["requestId"]].update(status="failed", error=data["errorText"][:120])
+
+    def gate(self, on):
+        """Hold what a page sends, not what a button says. On the browser itself, so frames, workers and beacons are covered too."""
+        with self.changed:
+            self.gated = on
+            late = [ident for ident, row in self.held.items() if not on or time.monotonic() - row["at"] > HOLD]
+        for ident in late:
+            self.decide(ident, False)
+
+    def decide(self, ident, allow):
+        with self.changed:
+            row = self.held.pop(ident, None)
+        if row is None:
+            raise ValueError("This request is no longer waiting")
+        self.post("Fetch.continueRequest" if allow else "Fetch.failRequest", requestId=ident, **({} if allow else {"errorReason": "BlockedByClient"}))
+        return row
 
     def note(self, session, level, text):
         self.console.append({"tab": session, "level": level, "text": adm_live.clean(text)[:500]})
@@ -329,6 +360,8 @@ def validate(operation, fields):
         integer(fields["ref"], 0, 9999, "Element")
     if "text" in fields and not (isinstance(fields["text"], str) and 1 <= len(fields["text"]) <= 10000):
         raise ValueError("Enter up to 10,000 characters")
+    if operation == "decide" and (not isinstance(fields["request"], str) or type(fields["allow"]) is not bool):
+        raise ValueError("Allow or block one waiting request")
     if operation == "key" and fields["key"] not in KEYS or operation == "dialog" and type(fields["accept"]) is not bool:
         raise ValueError("Choose a supported key or answer")
 
@@ -359,16 +392,18 @@ class Sessions:
     def status(self, project, agent):
         browser, window, given = self.items.get(project), self.windows.get(project), control(project)
         if window and window.poll() is None:
-            return {"state": "owner_window", "tabs": [], "dialog": None, "control": given}
+            return {"state": "owner_window", "tabs": [], "dialog": None, "control": given, "held": 0 if agent else []}
         if not browser or not browser.running():
-            return {"state": "closed", "tabs": [], "dialog": None, "control": given}
+            return {"state": "closed", "tabs": [], "dialog": None, "control": given, "held": 0 if agent else []}
+        browser.gate(bool(given["sites"]) and given.get("changes") != "allow")
         browser.refresh()
         with browser.changed:
+            held = [{k: v for k, v in row.items() if k != "at"} for row in browser.held.values()]
             tabs = [{**tab, "active": session == browser.active} for session, tab in browser.tabs.items()]
             dialog = browser.dialogs.get(browser.active)
         if agent:
             tabs = [{**tab, "url": shown(tab["url"])} for tab in tabs if site(tab["url"]) in given["sites"]]
-        return {"state": "open", "tabs": tabs, "dialog": dialog, "control": given, "size": browser.size}
+        return {"state": "open", "tabs": tabs, "dialog": dialog, "control": given, "size": browser.size, "held": len(held) if agent else held}
 
     def allow(self, project, browser, operation, fields):
         """Everything an agent does passes here before it starts, and again before it gets an answer."""
@@ -382,6 +417,8 @@ class Sessions:
             raise ValueError(f"Only the owner can use {operation}.")
         if "url" in fields and site(address(fields["url"])) not in sites:
             raise ValueError("This site is not on the list the owner gave you. Ask the owner to add it.")
+        if browser and browser.running():
+            browser.gate(control(project).get("changes") != "allow")  # Before the agent can cause anything.
         if operation in LEAVING:
             return
         if not browser or not browser.running():
@@ -444,6 +481,10 @@ class Sessions:
             self.windows[project] = launch([binary(), f"--user-data-dir={folder(project)}", "--no-first-run", "--no-default-browser-check",
                                             url if url.startswith("http") else "about:blank"])
             return None
+        if operation == "decide":
+            row = browser.decide(fields["request"], fields["allow"])
+            host.audit(project, "browser_change", by="owner", allowed=fields["allow"], method=row["method"], url=row["url"])
+            return None
         if not browser.active:
             raise ValueError("Open the browser again")
         return self.page(browser, operation, fields, agent)
@@ -452,6 +493,8 @@ class Sessions:
         browser = self.items.get(project)
         if not browser or not browser.running():
             browser = self.items[project] = Browser(project)
+            given = control(project)
+            browser.gate(bool(given["sites"]) and given.get("changes") != "allow")
         if url != "about:blank":
             browser.send("Page.navigate", browser.active, url=url)
         return None

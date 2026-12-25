@@ -28,6 +28,16 @@ PAGES = {
     "/captcha": "<title>Check</title><iframe src='https://www.google.com/recaptcha/api2/bframe' width=400 height=500></iframe>",
     "/ask": "<title>Ask</title><button onclick=\"document.title=confirm('Sure?')?'yes':'no'\">Ask me</button>",
     "/cookie": "<title>Cookie</title><script>document.title=document.cookie.includes('kept=1')?'kept':'new';document.cookie='kept=1;max-age=9999'</script>",
+    # Harmless names on purpose: what a page sends decides, not what its button says.
+    "/act": """<title>Act</title><button onclick="fetch('/change?by=button',{method:'DELETE'})">Continue</button>
+        <button onclick="navigator.sendBeacon('/change?by=beacon','x')">Next</button>
+        <button onclick="new Worker(window.URL.createObjectURL(new Blob(['fetch(\\''+location.origin+'/change?by=worker\\',{method:\\'POST\\',mode:\\'no-cors\\'})'])))">Proceed</button>
+        <button onclick="const f=document.createElement('iframe');f.src=location.origin.replace('127.0.0.1','localhost')+'/inner';document.body.append(f)">More</button>
+        <form method=post action="/change?by=form"><button>OK</button></form>
+        <button onclick="navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(r=>r.active.postMessage('go'))">Sync</button>
+        <button onclick="fetch('/next').then(()=>document.title='Read')">Look</button>""",
+    "/inner": "<script>fetch('/change?by=frame',{method:'PUT'})</script>",
+    "/sw.js": "onmessage=()=>fetch('/change?by=service',{method:'POST'})",
 }
 
 
@@ -38,9 +48,19 @@ class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = PAGES.get(self.path.split("?")[0])
         self.send_response(200 if body else 404)
-        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Type", "text/javascript" if self.path.endswith(".js") else "text/html")
         self.end_headers()
         self.wfile.write((body or "missing").encode())
+
+    changes = []
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.changes.append(self.path.split("by=")[-1])
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"<title>Changed</title>")
+    do_PUT = do_DELETE = do_PATCH = do_POST
 
 
 @unittest.skipUnless(CHROME, "Google Chrome is not installed")
@@ -87,8 +107,16 @@ class BrowserTests(unittest.TestCase):
             time.sleep(.05)
         self.fail(f"expected {expected!r}, got {self.owner('status')['tabs']}")
 
-    def hand_over(self, *sites):
-        web.set_agents(self.project, list(sites or [self.url]))
+    def hand_over(self, *sites, changes="allow"):
+        web.set_agents(self.project, list(sites or [self.url]), changes)
+
+    def held(self):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if rows := self.owner("status")["held"]:
+                return rows
+            time.sleep(.05)
+        self.fail("nothing was held")
 
     def element(self, name):
         return next(e["ref"] for e in self.agent("inspect")["elements"] if e["name"] == name)
@@ -249,6 +277,58 @@ class BrowserTests(unittest.TestCase):
         self.assertNotIn("SYNTHETIC-FIXTURE-NOT-A-SECRET", logs)
         self.assertNotIn("secret", json.dumps(requests))
         self.assertTrue(any(r["url"].endswith("/missing") and r["status"] == 404 for r in requests), requests)
+
+    def test_changes_are_held_for_the_owner_whatever_the_button_is_called(self):
+        Site.changes.clear()
+        self.owner("open", url=self.url + "/act")
+        self.title("Act")
+        self.hand_over(changes="ask")
+        self.agent("click_element", ref=self.element("Look"))
+        self.title("Read")  # Reading is not held.
+        for name, method, way in (("Continue", "DELETE", "button"), ("Next", "POST", "beacon"), ("Proceed", "POST", "worker"), ("More", "PUT", "frame"),
+                                  ("Sync", "POST", "service"), ("OK", "POST", "form")):
+            with self.subTest(way):
+                self.agent("click_element", ref=self.element(name))
+                row = self.held()[0]
+                self.assertEqual((row["method"], row["url"].endswith("/change")), (method, True), row)
+                self.assertEqual(self.agent("status")["held"], 1)  # An agent learns that something waits, not what.
+                time.sleep(.3)
+                self.assertNotIn(way, Site.changes)
+                self.owner("decide", request=row["id"], allow=False)
+                self.assertEqual(self.owner("status")["held"], [])
+                time.sleep(.3)
+                self.assertNotIn(way, Site.changes)
+        with self.assertRaisesRegex(ValueError, "Only the owner"):
+            self.agent("decide", request="x", allow=True)
+
+    def test_an_allowed_change_goes_through_once(self):
+        Site.changes.clear()
+        self.owner("open", url=self.url + "/act")
+        self.title("Act")
+        self.hand_over(changes="ask")
+        for expected in (["button"], ["button", "button"]):
+            self.agent("click_element", ref=self.element("Continue"))
+            self.owner("decide", request=self.held()[0]["id"], allow=True)
+            deadline = time.monotonic() + 5
+            while Site.changes != expected and time.monotonic() < deadline:
+                time.sleep(.05)
+            self.assertEqual(Site.changes, expected)
+
+    def test_taking_control_back_blocks_what_is_held_and_frees_the_owner(self):
+        Site.changes.clear()
+        self.owner("open", url=self.url + "/act")
+        self.title("Act")
+        self.hand_over(changes="ask")
+        self.agent("click_element", ref=self.element("Continue"))
+        self.held()
+        web.set_agents(self.project, [])
+        self.assertEqual(self.owner("status")["held"], [])
+        time.sleep(.3)
+        self.assertEqual(Site.changes, [])
+        box = {e["name"]: e["box"] for e in self.owner("inspect")["elements"]}["Continue"]
+        self.owner("click", x=box[0] + 5, y=box[1] + 5)
+        time.sleep(.5)
+        self.assertEqual(Site.changes, ["button"])
 
     def test_page_dialogs_never_freeze_the_browser(self):
         self.owner("open", url=self.url + "/ask")
