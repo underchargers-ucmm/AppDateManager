@@ -329,7 +329,7 @@ def android_typing(live, project, devices, identifier, env, store):
     adb = lambda *args: run(devices.tool(env, "adb"), "-s", driver.serial, "shell", *args).stdout
     adb("am", "start", "-a", "android.intent.action.INSERT", "-t", "vnd.android.cursor.dir/contact")
     devices.set_agents(project, True)
-    arrived, problems, wanted = 0, [], (("First name", "Ana Maria"), ("Last name", "Dela Cruz"), ("Company", "Shop 24/7"), ("Email", "ana@example.com"))
+    arrived, problems, wanted = 0, [], (("First name", "Ana Maria"), ("Last name", "Dela Cruz"), ("Company", "Shop 24/7"))  # What shows above the keyboard.
     until(lambda: any(node.get("text") == "First name" for node in driver.tree().iter("node")), 30, 1)
     for name, text in wanted:
         for attempt in range(2):  # What an agent does when ADM says that the text did not arrive.
