@@ -414,6 +414,8 @@ def main():
                     made = run(adm_android.tool(env, "avdmanager"), "create", "avd", "-n", NAME, "-k", image, "-d", "pixel_6", input="no\n", env=env)
                     if made.returncode:
                         raise ValueError(made.stderr[-300:])
+                    config = pathlib.Path.home() / f".android/avd/{NAME}.avd/config.ini"  # The usual 6 GB data disk needs 12 GB free to start.
+                    config.write_text(re.sub(r"(?m)^disk\.dataPartition\.size.*\n?", "", config.read_text()) + "\ndisk.dataPartition.size=3G\n")
                     spoken = tempfile.TemporaryFile("w+", errors="replace")
                     emulator = subprocess.Popen([adm_android.tool(env, "emulator"), "-avd", NAME, "-port", "5570", "-no-snapshot", "-no-boot-anim", "-no-audio",
                                                  "-no-window", "-memory", "2048"], env=env, stdout=spoken, stderr=subprocess.STDOUT)
