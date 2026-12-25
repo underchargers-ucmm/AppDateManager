@@ -172,6 +172,8 @@ class Iphone:
                         raise ValueError(problem) from None
             self.session = "/session/" + session
             self.measure()
+            with contextlib.suppress(ValueError):  # Only the picture's speed and size.
+                self.call("POST", self.session + "/appium/settings", {"settings": {"mjpegServerFramerate": 24, "mjpegServerScreenshotQuality": 50}})
             self.stream = f"http://127.0.0.1:{video}"
             self.input = "ready"
         except (ValueError, OSError, KeyError, TypeError) as error:
@@ -239,7 +241,10 @@ class Iphone:
         self.ask("POST", "/execute/sync", {"script": "mobile: pressButton", "args": [{"name": "home"}]})
 
     def rotate(self, orientation):
-        self.ask("POST", "/orientation", {"orientation": orientation.upper()})
+        try:
+            self.ask("POST", "/orientation", {"orientation": orientation.upper()})
+        except ValueError as error:
+            raise ValueError("The app on screen does not turn this way." if self.input == "ready" else str(error)) from None
         self.measure()
 
     def private(self):

@@ -146,6 +146,7 @@ def device(live, project, devices, identifier, platform):
     speed = {}
     watcher = threading.Thread(target=lambda: speed.update(frames(view, 8)))
     watcher.start()
+    time.sleep(1)
     began = time.monotonic()
     call("drag", x=width // 2, y=height * 3 // 4, x2=width // 2, y2=height // 3)
     gesture = time.monotonic() - began
@@ -153,11 +154,38 @@ def device(live, project, devices, identifier, platform):
         call("scroll", x=width // 2, y=height // 2, dx=0, dy=step * height // 3)
     watcher.join()
     check(f"{platform}: swipes move the live picture", speed.get("different", 0) > 2, gesture_ms=round(gesture * 1000), **speed)
+    driver = live.managers["device"].items[f"{project}-{identifier}"].driver
+    print("     picture source", getattr(driver, "stream", None) and "Appium stream" or "single pictures", flush=True)
+    if platform == "iOS":
+        field = until(lambda: driver.ask("POST", "/elements", {"using": "class name", "value": "XCUIElementTypeSearchField"}), 10, 1)
+        if field:
+            ident = next(iter(field[0].values()))
+            place = driver.ask("GET", f"/element/{ident}/rect")
+            call("click", x=round(place["x"] + place["width"] / 2), y=round(place["y"] + place["height"] / 2))
+            time.sleep(1.5)
+            began = time.monotonic()
+            call("type", text="Displayy")
+            call("key", key="Backspace")
+            typed = time.monotonic() - began
+            field = driver.ask("POST", "/elements", {"using": "class name", "value": "XCUIElementTypeSearchField"})
+            value = driver.ask("GET", f"/element/{next(iter(field[0].values()))}/attribute/value") if field else None
+            check("iOS: typing reaches the field", value == "Display", value=value, typing_ms=round(typed * 1000))
+        else:
+            check("iOS: typing reaches the field", False, reason="no search field found")
+        run("xcrun", "simctl", "launch", identifier, "com.apple.mobilesafari")  # Settings does not rotate on iPhone.
+        time.sleep(4)
+    else:
+        call("button", name="home")
+        devices.operate(project, "launch", identifier, {}, env)
+        run(devices.tool(env, "adb"), "-s", driver.serial, "shell", "am", "start", "-a", "android.settings.SETTINGS")
+        time.sleep(2)
     call("rotate", orientation="landscape")
-    time.sleep(2)
+    time.sleep(3)
     turned = call("screenshot")
     call("rotate", orientation="portrait")
-    check(f"{platform}: rotates", turned["width"] > turned["height"] or platform == "iOS", width=turned["width"], height=turned["height"])
+    check(f"{platform}: rotates", turned["width"] > turned["height"] or turned["coordinates"][0] > turned["coordinates"][1], picture=[turned["width"], turned["height"]], coordinates=turned["coordinates"])
+    devices.operate(project, "launch", identifier, {}, env)
+    time.sleep(3)
     devices.set_agents(project, True)
     shot = until(lambda: call("screenshot", agent=True), 20, 1)
     check(f"{platform}: an agent sees the project's app after hand-over", shot, coordinates=(shot or {}).get("coordinates"))
