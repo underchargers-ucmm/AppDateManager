@@ -1,0 +1,317 @@
+"""The browser workspace, driven in real Chrome against a local site."""
+import http.server
+import json
+import os
+import pathlib
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from unittest.mock import patch
+
+import adm_host as host
+import adm_live as live
+import adm_permissions as permissions
+import adm_store as store
+import adm_web as web
+
+CHROME = shutil.which("google-chrome") or (web.MAC_CHROME if os.path.exists(web.MAC_CHROME) else None)
+PAGES = {
+    "/": """<title>Shop</title><button onclick="document.title='Clicked';console.log('clicked');console.log('token=SYNTHETIC-FIXTURE-NOT-A-SECRET')">Order</button>
+        <input aria-label="Name" oninput="document.title='Name '+this.value"><a href="/next" target="_blank">Details</a>
+        <button onclick="document.title='gone'">Delete project</button><div style="height:3000px"></div>""",
+    "/next": "<title>Next</title><p>Second page</p>",
+    "/login": "<title>Sign in</title><input type=password aria-label=Password><button>Go</button>",
+    "/captcha": "<title>Check</title><iframe src='https://www.google.com/recaptcha/api2/bframe' width=400 height=500></iframe>",
+    "/ask": "<title>Ask</title><button onclick=\"document.title=confirm('Sure?')?'yes':'no'\">Ask me</button>",
+    "/cookie": "<title>Cookie</title><script>document.title=document.cookie.includes('kept=1')?'kept':'new';document.cookie='kept=1;max-age=9999'</script>",
+}
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        body = PAGES.get(self.path.split("?")[0])
+        self.send_response(200 if body else 404)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write((body or "missing").encode())
+
+
+@unittest.skipUnless(CHROME, "Google Chrome is not installed")
+class BrowserTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=cls.site.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.site.server_port}"
+        cls.addClassCleanup(cls.site.server_close)
+        cls.addClassCleanup(cls.site.shutdown)
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="adm-", ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.root = pathlib.Path(folder.name).resolve()
+        chrome = self.root / "chrome"  # Chrome refuses its own sandbox when the tests run as root.
+        chrome.write_text(f"#!/bin/bash\nexec '{CHROME}' {'--no-sandbox' if os.getuid() == 0 else ''} \"$@\"\n")
+        chrome.chmod(0o755)
+        for module in (store, host, web, live):
+            handle = patch.object(module, "ROOT", self.root, create=True)
+            handle.start()
+            self.addCleanup(handle.stop)
+        handle = patch.object(web, "binary", lambda: str(chrome))
+        handle.start()
+        self.addCleanup(handle.stop)
+        with store.database() as db:
+            self.project = store.save_project(db, {"name": "Shop", "repo": folder.name, "adapter": "web"})["id"]
+        self.sessions = web.Sessions()
+        self.addCleanup(self.sessions.close)
+
+    def owner(self, operation, **fields):
+        return self.sessions.operate(self.project, operation, fields, agent=False)
+
+    def agent(self, operation, **fields):
+        return self.sessions.operate(self.project, operation, fields, agent=True)
+
+    def title(self, expected):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            tab = next((t for t in self.owner("status")["tabs"] if t["active"]), None)
+            if tab and tab["title"] == expected:
+                return tab
+            time.sleep(.05)
+        self.fail(f"expected {expected!r}, got {self.owner('status')['tabs']}")
+
+    def hand_over(self, *sites):
+        web.set_agents(self.project, list(sites or [self.url]))
+
+    def element(self, name):
+        return next(e["ref"] for e in self.agent("inspect")["elements"] if e["name"] == name)
+
+    def test_owner_browses_with_mouse_keyboard_tabs_and_history(self):
+        self.owner("open", url=self.url)
+        self.title("Shop")
+        box = {e["name"]: e["box"] for e in self.owner("inspect")["elements"]}
+        center = lambda name: {"x": box[name][0] + box[name][2] // 2, "y": box[name][1] + box[name][3] // 2}
+        self.owner("click", **center("Order"))
+        self.title("Clicked")
+        self.owner("click", **center("Name"))
+        self.owner("type", text="Añá")
+        self.owner("key", key="Backspace")
+        self.title("Name Añ")
+        self.owner("scroll", x=100, y=100, dx=0, dy=500)
+        self.owner("new_tab", url=self.url + "/next")
+        second = self.title("Next")
+        self.assertEqual(len(self.owner("status")["tabs"]), 2)
+        self.owner("close_tab", tab=second["id"])
+        self.title("Name Añ")
+        self.owner("navigate", url=self.url + "/next")
+        self.title("Next")
+        self.owner("back")
+        self.title("Name Añ")  # Chrome restores the page as it was left.
+        self.owner("forward")
+        self.title("Next")
+        self.owner("reload")
+        self.title("Next")
+
+    def test_a_link_that_opens_a_tab_appears_and_becomes_active(self):
+        self.owner("open", url=self.url)
+        self.title("Shop")
+        self.hand_over()
+        self.agent("click_element", ref=self.element("Details"))
+        self.title("Next")
+        self.assertEqual(len(self.owner("status")["tabs"]), 2)
+
+    def test_address_bar_accepts_sites_and_refuses_local_files(self):
+        self.assertEqual(web.address("supabase.com/dashboard"), "https://supabase.com/dashboard")
+        self.assertEqual(web.address("localhost:5173"), "http://localhost:5173")
+        self.assertEqual(web.address("127.0.0.1:3000/a?b=1"), "http://127.0.0.1:3000/a?b=1")
+        for bad in ("file:///etc/passwd", "chrome://settings", "javascript:alert(1)", "data:text/html,x", "view-source:https://a.b", "", "two words",
+                    "https://user:pass@example.com"):
+            with self.assertRaisesRegex(ValueError, "web address"):
+                web.address(bad)
+
+    def test_the_view_streams_real_frames_behind_a_token(self):
+        self.owner("open", url=self.url)
+        self.title("Shop")
+        frame = self.sessions.frames(self.project).get_frame(0, timeout=10)
+        self.assertEqual(frame[1][:2], b"\xff\xd8")
+
+    def test_a_view_repeats_a_still_picture_so_a_closed_viewer_is_noticed(self):
+        frames = live.Frames()
+        self.assertIsNone(frames.get_frame(0, timeout=.01))
+        frames.put(b"one")
+        number, data = frames.get_frame(0, timeout=.01)
+        self.assertEqual(frames.get_frame(number, timeout=.01), (number, data))
+
+    def test_a_browser_nobody_uses_or_watches_closes(self):
+        self.owner("open", url=self.url)
+        self.title("Shop")
+        self.assertTrue(self.sessions.busy())
+        later = time.monotonic() + live.UNUSED + 1
+        with patch.object(web.time, "monotonic", lambda: later):
+            self.sessions.frames(self.project).get_frame(0, timeout=0)  # Someone is watching.
+            self.assertTrue(self.sessions.busy())
+        with patch.object(web.time, "monotonic", lambda: later + live.UNUSED + 1):
+            self.assertFalse(self.sessions.busy())
+        self.assertEqual(self.owner("status")["state"], "closed")
+
+    def test_profiles_persist_and_are_separate_per_project(self):
+        with store.database() as db:
+            other = store.save_project(db, {"name": "Other", "repo": str(self.root), "adapter": "web"})["id"]
+        self.owner("open", url=self.url + "/cookie")
+        self.title("new")
+        self.owner("close")
+        self.owner("open", url=self.url + "/cookie")
+        self.title("kept")
+        self.sessions.operate(other, "open", {"url": self.url + "/cookie"}, agent=False)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and self.sessions.operate(other, "status", {}, agent=False)["tabs"][0]["title"] != "new":
+            time.sleep(.05)
+        self.assertEqual(self.sessions.operate(other, "status", {}, agent=False)["tabs"][0]["title"], "new")
+        self.assertEqual((web.folder(self.project).stat().st_mode & 0o777), 0o700)
+
+    def test_agents_need_the_owner_and_stay_on_the_sites_the_owner_named(self):
+        self.owner("open", url=self.url)
+        self.title("Shop")
+        for operation in ("inspect", "screenshot", "console", "network"):
+            with self.assertRaisesRegex(ValueError, "owner has control"):
+                self.agent(operation)
+        self.hand_over()
+        self.assertTrue(self.agent("screenshot")["png"])
+        with self.assertRaisesRegex(ValueError, "not on the list"):
+            self.agent("navigate", url="https://example.com")
+        self.owner("new_tab", url="about:blank")
+        with self.assertRaisesRegex(ValueError, "not on the list"):
+            self.agent("screenshot")
+        web.set_agents(self.project, [])
+        with self.assertRaisesRegex(ValueError, "owner has control"):
+            self.agent("navigate", url=self.url)
+
+    def test_control_ends_by_itself(self):
+        self.owner("open", url=self.url)
+        self.hand_over()
+        with patch.object(web.time, "time", lambda now=time.time(): now + web.HANDOVER + 1), self.assertRaisesRegex(ValueError, "owner has control"):
+            self.agent("inspect")
+
+    def test_agents_are_blind_on_sign_in_and_captcha_pages(self):
+        self.hand_over()
+        for page in ("/login", "/captcha"):
+            self.owner("open", url=self.url + page)
+            self.title({"/login": "Sign in", "/captcha": "Check"}[page])
+            for operation, fields in (("screenshot", {}), ("inspect", {}), ("type", {"text": "x"}), ("click", {"x": 5, "y": 5}), ("key", {"key": "Enter"})):
+                with self.subTest(page=page, operation=operation), self.assertRaisesRegex(ValueError, "owner must finish"):
+                    self.agent(operation, **fields)
+            self.assertTrue(self.owner("screenshot")["png"])
+            self.agent("navigate", url=self.url + "/next")  # Leaving is allowed.
+            self.title("Next")
+        self.assertTrue(web.sign_in_page("https://accounts.google.com/v3/signin/identifier"))
+        self.assertTrue(web.sign_in_page("https://github.com/login"))
+        self.assertTrue(web.sign_in_page("https://github.com/sessions/two-factor/app"))
+        self.assertFalse(web.sign_in_page("https://github.com/acme/login-page"))
+        self.assertFalse(web.sign_in_page("https://notaccounts.google.com.example.org/"))
+
+    def test_agents_inspect_and_act_but_leave_destructive_buttons_to_the_owner(self):
+        self.owner("open", url=self.url + "/?token=secret")
+        self.title("Shop")
+        self.hand_over()
+        self.agent("fill", ref=self.element("Name"), text="Ana")
+        self.title("Name Ana")
+        page = self.agent("inspect")
+        self.assertNotIn("Ana", json.dumps(page["elements"]))  # Typed values are not read back.
+        self.assertNotIn("secret", json.dumps(page))
+        self.agent("click_element", ref=self.element("Order"))
+        self.title("Clicked")
+        with self.assertRaisesRegex(ValueError, "owner must do this"):
+            self.agent("click_element", ref=self.element("Delete project"))
+        delete = next(e["box"] for e in self.agent("inspect")["elements"] if e["name"] == "Delete project")
+        with self.assertRaisesRegex(ValueError, "owner must do this"):
+            self.agent("click", x=delete[0] + 5, y=delete[1] + 5)
+        self.title("Clicked")
+        with self.assertRaisesRegex(ValueError, "Inspect the page again"):
+            self.agent("click_element", ref=9999)
+
+    def test_console_and_network_diagnostics_hide_secrets(self):
+        self.owner("open", url=self.url + "/?token=secret")
+        self.title("Shop")
+        self.hand_over()
+        self.agent("click_element", ref=self.element("Order"))
+        self.title("Clicked")
+        self.owner("navigate", url=self.url + "/missing?key=secret")
+        time.sleep(.5)
+        logs, requests = json.dumps(self.agent("console")), self.agent("network")["requests"]
+        self.assertIn("clicked", logs)
+        self.assertNotIn("SYNTHETIC-FIXTURE-NOT-A-SECRET", logs)
+        self.assertNotIn("secret", json.dumps(requests))
+        self.assertTrue(any(r["url"].endswith("/missing") and r["status"] == 404 for r in requests), requests)
+
+    def test_page_dialogs_never_freeze_the_browser(self):
+        self.owner("open", url=self.url + "/ask")
+        self.title("Ask")
+        box = self.owner("inspect")["elements"][0]["box"]
+        self.owner("click", x=box[0] + 5, y=box[1] + 5)
+        self.assertEqual(self.owner("status")["dialog"], "Sure?")
+        self.hand_over()
+        with self.assertRaisesRegex(ValueError, "owner must answer"):
+            self.agent("inspect")
+        self.owner("dialog", accept=True)
+        self.title("yes")
+
+    def test_sign_in_opens_an_ordinary_window_with_nothing_attached(self):
+        self.owner("open", url=self.url)
+        self.title("Shop")
+        self.hand_over()
+        launched = []
+        with patch.object(web, "launch", lambda argv, **extra: launched.append(argv) or web.subprocess.Popen(["sleep", "30"])):
+            self.assertEqual(self.owner("sign_in")["state"], "owner_window")
+        self.assertFalse([a for a in launched[0] if "remote-debugging" in a or "headless" in a or "automation" in a], launched)
+        self.assertIn(f"--user-data-dir={web.folder(self.project)}", launched[0])
+        with self.assertRaisesRegex(ValueError, "signing in"):
+            self.agent("screenshot")
+        self.assertEqual(web.control(self.project)["sites"], [])  # Handing over again is a fresh decision.
+        self.assertEqual(self.owner("sign_in_done")["state"], "open")
+        with self.assertRaisesRegex(ValueError, "sign_in"):
+            self.hand_over() or self.agent("sign_in")
+
+    def test_unsupported_fields_and_operations_are_refused(self):
+        self.owner("open", url=self.url)
+        for operation, fields in (("evaluate", {"code": "1"}), ("click", {"x": 1}), ("click", {"x": -1, "y": 0}), ("key", {"key": "F12"}), ("type", {"text": ""})):
+            with self.subTest(operation), self.assertRaises(ValueError):
+                self.owner(operation, **fields)
+
+    def test_a_crashed_browser_is_reported_and_reopens(self):
+        self.owner("open", url=self.url)
+        self.title("Shop")
+        self.sessions.items[self.project].process.kill()
+        time.sleep(.5)
+        self.assertEqual(self.owner("status")["state"], "closed")
+        self.owner("open", url=self.url)
+        self.title("Shop")
+
+    def test_the_helper_serves_one_browser_to_separate_processes(self):
+        with patch.dict(os.environ, {"ADM_DATA_DIR": str(self.root), "ADM_CHROME": str(self.root / "chrome")}), \
+                patch.object(live, "SOCKET", self.root / "live.sock"):
+            view = live.request("browser", self.project, "open", {"url": self.url})
+            try:
+                self.assertEqual(live.request("browser", self.project, "status", {})["state"], "open")
+                with urllib.request.urlopen(view["view"], timeout=10) as stream:
+                    self.assertIn(b"--admframe", stream.read(400))
+                with self.assertRaises(urllib.error.HTTPError):
+                    urllib.request.urlopen(view["view"].replace("/video/", "/video/0"), timeout=5)
+                with self.assertRaisesRegex(ValueError, "owner has control"):
+                    live.request("browser", self.project, "screenshot", {}, agent=True)
+            finally:  # Inside the isolated state. Outside it, this would reach the real ADM.
+                live.request("browser", self.project, "close", {})
+
+    def test_upgrading_grants_nobody_the_browser(self):
+        self.assertIn("control_browser", permissions.OPERATIONS)
+        self.assertNotIn("control_browser", permissions.FULL | permissions.ROUTINE)
+
+
+if __name__ == "__main__":
+    unittest.main()

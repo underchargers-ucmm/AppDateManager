@@ -54,6 +54,7 @@ class Fixture:
         # A stand-in for Xcode's simctl, so no real simulator is touched.
         sys.path[:0] = [str(root / "worker"), str(root / "worker/tests")]
         import test_simulator as fake
+        import test_web_browser as web
         self.simulators, tools = self.dir / "simulators.json", self.dir / "bin"
         tools.mkdir()
         self.simulators.write_text(json.dumps({"com.apple.CoreSimulator.SimRuntime.iOS-26-2": [
@@ -63,6 +64,11 @@ class Fixture:
         (tools / "xcrun").write_text(f"#!/bin/sh\nFAKE_SIMULATORS='{self.simulators}' FAKE_PNG=$(cat '{tools}/screen') exec '{sys.executable}' '{tools}/simctl.py' \"$@\"\n")
         (tools / "screen").write_text(portrait(390, 844).hex())
         (tools / "xcrun").chmod(0o755)
+        (tools / "chrome").write_text(f"#!/bin/bash\nexec '{web.CHROME}' {'--no-sandbox' if os.getuid() == 0 else ''} \"$@\"\n")
+        (tools / "chrome").chmod(0o755)
+        self.env["ADM_CHROME"] = str(tools / "chrome")
+        self.site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), web.Site)
+        threading.Thread(target=self.site.serve_forever, daemon=True).start()
         self.env["PATH"] = f"{tools}{os.pathsep}{os.environ['PATH']}"
 
     def adm(self, action, data=None):
@@ -471,6 +477,63 @@ def layout(page, fixture, out):
     expect(page.get_by_role("heading", name="Recent activity")).to_be_visible()
 
 
+def browser(page, fixture, out):
+    """ADM's page drives real Chrome through the worker and the live helper."""
+    url = f"http://127.0.0.1:{fixture.site.server_port}"
+    nav(page, "Projects")
+    page.get_by_label("Project filter").select_option(fixture.mobile)
+    nav(page, "Browser")
+    page.get_by_label("Address").fill(url.removeprefix("http://"))
+    page.get_by_role("button", name="Open browser").click()
+    tab = lambda name: page.get_by_role("group", name="Browser tabs").get_by_role("button", name=name, exact=True)
+    expect(tab("Shop")).to_be_visible(timeout=20000)
+    screen = page.locator(".live-screen")
+    page.wait_for_function("document.querySelector('.live-screen img').naturalWidth > 300", timeout=15000)
+    page.wait_for_timeout(1500)  # The view adopts the panel's size.
+    boxes = {e["name"]: e["box"] for e in fixture.ok("web_browser", {"project": fixture.mobile, "operation": "inspect", "fields": {}})["elements"]}
+
+    def point(name):
+        size, shown = fixture.ok("web_browser", {"project": fixture.mobile, "operation": "status", "fields": {}})["size"], screen.locator("img").bounding_box()
+        x, y, width, height = boxes[name]
+        return shown["x"] + (x + width / 2) * shown["width"] / size[0], shown["y"] + (y + height / 2) * shown["height"] / size[1]
+    page.mouse.click(*point("Order"))
+    expect(tab("Clicked")).to_be_visible(timeout=10000)
+    page.mouse.click(*point("Name"))
+    page.keyboard.type("Ana Cruz", delay=30)
+    page.keyboard.press("Backspace")
+    expect(tab("Name Ana Cru")).to_be_visible(timeout=10000)
+    page.wait_for_timeout(600)
+    page.screenshot(path=out / "browser.png")
+    page.keyboard.press("Shift+Escape")  # The keyboard is never trapped in the page.
+    assert not page.evaluate("document.activeElement.classList.contains('live-screen')")
+    page.get_by_role("button", name="Network", exact=True).click()
+    expect(page.get_by_role("cell", name="200").first).to_be_visible(timeout=10000)
+    page.get_by_role("button", name="Network", exact=True).click()
+    page.get_by_role("button", name="New tab").click()
+    expect(tab("New tab")).to_be_visible(timeout=10000)
+    page.get_by_role("button", name="Close New tab").click()
+    expect(tab("Name Ana Cru")).to_be_visible(timeout=10000)
+    page.get_by_role("button", name="Let agents browse").click()
+    page.locator("dialog[open]").wait_for()
+    page.screenshot(path=out / "browser-hand-over.png")
+    confirm(page)
+    expect(page.get_by_text(f"Agents can use {url}")).to_be_visible(timeout=10000)
+    page.get_by_role("button", name="Take control back").click()
+    expect(page.get_by_text("Only you can use this browser.")).to_be_visible(timeout=10000)
+    page.get_by_label("Address").fill("file:///etc/passwd")
+    page.get_by_role("button", name="Go", exact=True).click()
+    expect(page.get_by_role("alert")).to_contain_text("Enter a web address")
+    for width, height in SIZES[:4]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(900)
+        fits(page, ("browser", width))
+        if width == 680:
+            page.screenshot(path=out / "browser-narrow.png")
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.get_by_role("button", name="Close browser").click()
+    expect(page.get_by_role("button", name="Open browser")).to_be_visible(timeout=15000)
+
+
 def simulators(page, fixture, out):
     nav(page, "Projects")
     page.get_by_label("Project filter").select_option(fixture.mobile)
@@ -524,7 +587,7 @@ def simulators(page, fixture, out):
 
 
 def checks(page, fixture, out):
-    for step in (replacement, editor, supervisor, approvals, simulators, layout):
+    for step in (replacement, editor, supervisor, approvals, browser, simulators, layout):
         step(page, fixture, out)
         print("passed:", step.__name__)
 
@@ -538,7 +601,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     root = args.root.resolve()
-    with tempfile.TemporaryDirectory(prefix="adm-workspace-ui-", ignore_cleanup_errors=True) as directory:
+    with tempfile.TemporaryDirectory(prefix="adm-ui-", ignore_cleanup_errors=True) as directory:
         fixture = Fixture(directory, root)
         fixture.build()
         server = serve(fixture, root / "dist")

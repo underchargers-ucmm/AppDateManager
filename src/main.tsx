@@ -25,13 +25,14 @@ import {StandaloneQA} from './standalone-qa';
 import {WebLab} from './web-lab';
 import {Terminal} from './terminal';
 import {KeyManager} from './key-manager';
+import {WebBrowser} from './web-browser';
 import {DevelopmentAccess, AllDevelopmentAccess} from './development-access';
 import {ArtifactRecovery, ReleaseApprovals, OtaClassification} from './development-operations';
 
 const ProjectShell = lazy(() => import('./project-shell').then(module => ({default: module.ProjectShell})));
 
 const navigation = [
-  ['Workspace', ['Dashboard', 'Projects', 'Development Files', 'Terminal', 'AI Workspace']],
+  ['Workspace', ['Dashboard', 'Projects', 'Development Files', 'Terminal', 'Browser', 'AI Workspace']],
   ['Builds', ['Build Queue', 'Live Logs', 'Build History', 'Artifacts']],
   ['Testing & releases', ['Web Lab', 'Device Lab', 'OTA Updates']],
   ['System', ['Key Manager', 'Environment', 'Settings']],
@@ -490,6 +491,7 @@ function App() {
 
       {snapshot && page === 'AI Workspace' && (selected ? <AiWorkspace key={selected.id} project={selected}/> :
         <AllAiWorkspace key={'all:'+projects.map(p=>p.id).join(',')} projects={projects} choose={chooseProject}/>)}
+      {snapshot && page === 'Browser' && (selected ? <WebBrowser key={selected.id} project={selected}/> : projectChooser('Choose a project. Each one has its own browser profile.'))}
       {snapshot && page === 'Web Lab' && (selected ? <WebLab key={selected.id} project={selected}/> : projectChooser('Choose a project to run its web tests.'))}
       {snapshot && page === 'Device Lab' && (selected && androidAdapters.has(selected.adapter)
         ? <DeviceLab key={selected.id} project={selected} edit={() => {go('Projects'); setEditing(selected);}}/>

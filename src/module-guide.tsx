@@ -5,6 +5,7 @@ export const guides = {
   Dashboard: ['See what’s running and what finished.', 'Open Build Queue to manage jobs, or open Logs on a recent run to see its output.'],
   Projects: ['Enroll sources and run local project pipelines.', 'Choose a project to check its environment or access. Use its card to fetch, validate, build, or edit the configuration.'],
   'Development Files': ['Edit approved files in a separate checkout.', 'Prepare the checkout, open an approved path, then use Regression Guard to check protected features before accepting a change.'],
+  Browser: ['Browse any site in a Chrome profile that belongs to this project.', 'Type an address to start. Use Sign in to a site for passwords and CAPTCHAs: ADM and agents disconnect while you do it. Agents can browse only the sites you name, for four hours, and you can take control back at any time.'],
   'AI Workspace': ['Review Claude’s QA questions and connect the project’s ChatGPT conversation.', 'Enable the reviewer and browser separately, grant the intended MCP operations, and review deferred owner decisions here.'],
   Terminal: ['Run commands in a project shell or use saved recipes.', 'Prepare the project checkout first. Interactive shells need Full Development Access. Recipes run the commands approved in project settings.'],
   'Build Queue': ['Manage queued and running work.', 'Pause the queue to hold new work while the active job finishes. Open Logs to follow a run or cancel a job before publication.'],

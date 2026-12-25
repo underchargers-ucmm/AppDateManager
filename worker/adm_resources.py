@@ -146,6 +146,7 @@ def places():
         ("Test reports", "qa_evidence", ROOT / "reports"),
         ("Interface evidence", "qa_evidence", ROOT / "ui-evidence"),
         ("ADM toolchains", "regenerable", ROOT / "toolchains"),
+        ("Browser profiles", "protected", ROOT / "browser-workspace"),
         ("Browser runtimes", "regenerable", ROOT / "browser-binaries"),
         ("Gradle caches", "regenerable", HOME / ".gradle/caches"),
         ("npm cache", "regenerable", HOME / ".npm"),

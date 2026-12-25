@@ -1,0 +1,137 @@
+import {useCallback, useEffect, useRef, useState} from 'react';
+import {confirmAction} from './action-feedback';
+import {adm, type Project} from './adm';
+import {LiveView} from './live-view';
+import {ModuleTitle} from './module-guide';
+import {NavIcon} from './nav-icon';
+
+type Tab = {id: string; url: string; title: string; active: boolean};
+type Status = {state: 'closed' | 'open' | 'owner_window'; tabs: Tab[]; dialog: string | null; control: {sites: string[]; until: number}; size?: [number, number]; view?: string};
+type Element = {ref: number; tag: string; role?: string; type?: string; name: string};
+type Panel = {messages?: {level: string; text: string}[]; requests?: {method: string; url: string; type: string; status: number | string | null; ms?: number}[]; elements?: Element[]};
+const name = (tab?: Tab) => tab && tab.url !== 'about:blank' && tab.title || 'New tab';
+const panels = {console: 'Console', network: 'Network', inspect: 'Elements'} as const;
+
+export function WebBrowser({project}: {project: Project}) {
+  const [status, setStatus] = useState<Status>();
+  const [address, setAddress] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [sites, setSites] = useState('');
+  const [panel, setPanel] = useState<keyof typeof panels | ''>('');
+  const [details, setDetails] = useState<Panel>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const frame = useRef<HTMLDivElement>(null);
+  const active = status?.tabs.find(tab => tab.active);
+  const url = active?.url === 'about:blank' ? '' : active?.url ?? '';
+
+  const call = useCallback(async (operation: string, fields: Record<string, unknown> = {}) => {
+    try {
+      const next = await adm<Status>('web_browser', {project: project.id, operation, fields});
+      if (next.state) setStatus(next);
+      setError('');
+      return next;
+    } catch (reason) {setError(String(reason)); throw reason;}
+  }, [project.id]);
+  const run = async (operation: string, fields: Record<string, unknown> = {}) => {
+    setBusy(true);
+    try {await call(operation, fields);} catch {/* call shows it. */} finally {setBusy(false);}
+  };
+  useEffect(() => {
+    let live = true, timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      if (!document.hidden) {
+        try {const next = await adm<Status>('web_browser', {project: project.id, operation: 'status', fields: {}}); if (live) setStatus(next);}
+        catch (reason) {if (live) setError(String(reason));}
+      }
+      if (live) timer = setTimeout(poll, 1500);
+    };
+    void poll();
+    return () => {live = false; clearTimeout(timer);};
+  }, [project.id]);
+  useEffect(() => {if (!editing) setAddress(url);}, [url, editing]);
+  const open = status?.state === 'open';
+  useEffect(() => {
+    if (!open || !frame.current) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const observer = new ResizeObserver(entries => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const width = Math.max(320, Math.min(2560, Math.round(entries[0].contentRect.width)));
+        void call('resize', {width, height: Math.max(420, Math.min(1600, Math.round(innerHeight - 330)))}).catch(() => undefined);
+      }, 250);
+    });
+    observer.observe(frame.current);
+    return () => {clearTimeout(timer); observer.disconnect();};
+  }, [open, call]);
+  const show = async (chosen: keyof typeof panels | '') => {
+    setPanel(chosen); setDetails(undefined);
+    if (chosen) setDetails(await call(chosen).then(value => value as unknown as Panel).catch(() => undefined));
+  };
+  const agents = async (list: string[]) => {
+    if (list.length && !await confirmAction(`Let agents use this browser on ${list.join(', ')} for four hours? They act with whatever this profile is signed in to. They cannot use sign-in or CAPTCHA pages, or press buttons named delete, pay, publish or similar. A site can still have buttons ADM does not recognize.`)) return;
+    setBusy(true); setError('');
+    try {await adm('web_browser_agents', {project: project.id, sites: list}); await call('status'); setSites('');}
+    catch (reason) {setError(String(reason));} finally {setBusy(false);}
+  };
+  const given = status?.control.sites ?? [];
+  const suggestion = /^https?:/.test(url) ? new URL(url).origin : '';
+
+  return <section className="panel" aria-label="Browser">
+    <div className="section-heading"><div><ModuleTitle topic="Browser" icon="Browser"/><small>{project.name}</small></div>
+      {open && <div className="actions">
+        <button disabled={busy} onClick={() => void run('sign_in')}>Sign in to a site</button>
+        <button disabled={busy} onClick={() => void run('close')}>Close browser</button></div>}
+    </div>
+    {error && <p className="error" role="alert">{error}</p>}
+    {!status && !error && <p role="status">Checking the browser…</p>}
+    {status?.state === 'owner_window' && <div className="banner notice" role="status">
+      <span>Sign in using the Chrome window that opened. ADM and agents are disconnected from it. Your session stays in this project’s profile.</span>
+      <button className="primary" disabled={busy} onClick={() => void run('sign_in_done')}>{busy ? 'Closing Chrome…' : 'Done signing in'}</button></div>}
+    {status && status.state !== 'owner_window' && <>
+      {open && <div className="browser-tabs" role="group" aria-label="Browser tabs">
+        {status.tabs.map(tab => <span key={tab.id} className={tab.active ? 'browser-tab selected' : 'browser-tab'}>
+          <button className="quiet" aria-pressed={tab.active} title={name(tab)} onClick={() => void run('select_tab', {tab: tab.id})}>{name(tab)}</button>
+          <button className="quiet" aria-label={'Close ' + name(tab)} onClick={() => void run('close_tab', {tab: tab.id})}><NavIcon label="Close" size={13}/></button>
+        </span>)}
+        <button className="quiet" aria-label="New tab" onClick={() => void run('new_tab', {url: 'about:blank'})}><NavIcon label="Plus" size={15}/></button>
+      </div>}
+      <form className="browser-bar" onSubmit={event => {event.preventDefault(); setEditing(false); void run(open ? 'navigate' : 'open', {url: address || 'about:blank'});}}>
+        {open && <>
+          <button type="button" aria-label="Back" onClick={() => void run('back')}><NavIcon label="Arrow" size={16}/></button>
+          <button type="button" aria-label="Forward" onClick={() => void run('forward')}><NavIcon label="Arrow" size={16}/></button>
+          <button type="button" aria-label="Reload" onClick={() => void run('reload')}><NavIcon label="Refresh" size={16}/></button></>}
+        <input aria-label="Address" placeholder="supabase.com or localhost:5173" value={address} spellCheck={false} autoCapitalize="off" autoComplete="off"
+          onFocus={event => {setEditing(true); event.target.select();}} onBlur={() => setEditing(false)} onChange={event => setAddress(event.target.value)}/>
+        <button className="primary" disabled={busy}>{open ? 'Go' : busy ? 'Opening…' : 'Open browser'}</button>
+      </form>
+    </>}
+    {open && status.dialog && <div className="banner" role="alert"><span>This page asks: {status.dialog}</span>
+      <button onClick={() => void run('dialog', {accept: true})}>OK</button><button onClick={() => void run('dialog', {accept: false})}>Cancel</button></div>}
+    {open && status.view && <div ref={frame}>
+      <LiveView src={status.view} label={'Page: ' + name(active)} size={status.size ?? [1280, 800]} send={call}/></div>}
+    {open && <>
+      <div className="actions shell-settings" role="group" aria-label="Page tools">
+        {Object.entries(panels).map(([key, title]) => <button key={key} aria-expanded={panel === key}
+          onClick={() => void show(panel === key ? '' : key as keyof typeof panels)}>{title}</button>)}
+        {panel && <button onClick={() => void show(panel)}>Refresh {panels[panel].toLowerCase()}</button>}
+      </div>
+      {panel && <div className="table-scroll"><table><caption>{panels[panel]}</caption>
+        {details?.messages && <tbody>{details.messages.map((row, index) => <tr key={index}><td>{row.level}</td><td><code>{row.text}</code></td></tr>)}</tbody>}
+        {details?.requests && <><thead><tr><th>Status</th><th>Method</th><th>Address</th><th>Type</th><th>Time</th></tr></thead>
+          <tbody>{details.requests.map((row, index) => <tr key={index}><td>{row.status ?? 'Waiting'}</td><td>{row.method}</td><td><code>{row.url}</code></td><td>{row.type}</td><td>{row.ms === undefined ? '' : row.ms + ' ms'}</td></tr>)}</tbody></>}
+        {details?.elements && <><thead><tr><th>Element</th><th>Name</th></tr></thead>
+          <tbody>{details.elements.map(row => <tr key={row.ref}><td>{row.role ?? row.tag}{row.type ? ' · ' + row.type : ''}</td><td>{row.name || 'No name'}</td></tr>)}</tbody></>}
+      </table>{details && !(details.messages ?? details.requests ?? details.elements)?.length && <p className="muted">Nothing recorded on this page yet.</p>}</div>}
+    </>}
+    {status && status.state !== 'owner_window' && <div className="shell-settings">
+      <h3>Agent access</h3>
+      {given.length ? <div className="actions"><button className="primary" disabled={busy} onClick={() => void agents([])}>Take control back</button>
+        <small>Agents can use {given.join(', ')} until {new Date(status.control.until * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}.</small></div>
+        : <form className="actions" onSubmit={event => {event.preventDefault(); void agents((sites || suggestion).split(/[\s,]+/).filter(Boolean));}}>
+          <input aria-label="Sites agents may use" placeholder={suggestion || 'http://localhost:5173'} value={sites} onChange={event => setSites(event.target.value)}/>
+          <button disabled={busy || !(sites || suggestion).trim()}>Let agents browse</button>
+          <small>Only you can use this browser.</small></form>}
+    </div>}
+  </section>;
+}
