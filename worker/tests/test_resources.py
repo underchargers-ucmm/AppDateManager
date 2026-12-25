@@ -11,7 +11,6 @@ from unittest.mock import patch
 
 import adm_host as host
 import adm_resources as resources
-import adm_sandbox
 import adm_store as store
 import adm_worker as worker
 
@@ -36,7 +35,7 @@ class ResourceTests(unittest.TestCase):
         handle.start()
         self.addCleanup(handle.stop)
         if os.environ.get("ADM_TEST_INSIDE_SANDBOX"):  # macOS does not nest sandboxes. ADM's approved terminal already contains these commands.
-            handle = patch.object(adm_sandbox, "guarded", lambda argv, *a, **k: list(argv))
+            handle = patch.object(host, "guarded", lambda argv, *a, **k: list(argv))
             handle.start()
             self.addCleanup(handle.stop)
         with store.database() as db:
