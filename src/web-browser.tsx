@@ -4,6 +4,7 @@ import {adm, type Project} from './adm';
 import {LiveView} from './live-view';
 import {ModuleTitle} from './module-guide';
 import {NavIcon} from './nav-icon';
+import {Scenarios} from './scenarios';
 
 type Tab = {id: string; url: string; title: string; active: boolean};
 type Changes = 'ask' | 'every_page' | 'allow';
@@ -134,6 +135,7 @@ export function WebBrowser({project}: {project: Project}) {
           <tbody>{details.elements.map(row => <tr key={row.ref}><td>{row.role ?? row.tag}{row.type ? ' · ' + row.type : ''}</td><td>{row.name || 'No name'}</td></tr>)}</tbody></>}
       </table>{details && !(details.messages ?? details.requests ?? details.elements)?.length && <p className="muted">Nothing recorded on this page yet.</p>}</div>}
     </>}
+    {status && status.state !== 'owner_window' && <Scenarios project={project.id} target="browser" ready={open}/>}
     {status && status.state !== 'owner_window' && <div className="shell-settings">
       <h3>Agent access</h3>
       {given.length ? <div className="actions"><button className="primary" disabled={busy} onClick={() => void agents([])}>Take control back</button>

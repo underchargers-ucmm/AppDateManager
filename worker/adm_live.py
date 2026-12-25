@@ -3,6 +3,7 @@
 Other programs reach it only through a socket in ADM's private folder. The picture is served on the loopback
 interface behind a random address that changes with each helper. Nothing shown is written to disk.
 """
+import base64
 import contextlib
 import fcntl
 import json
@@ -95,6 +96,7 @@ def answer(client, managers, port, token):
 
 
 def serve():
+    import adm_scenarios
     import adm_touch
     import adm_video
     import adm_web
@@ -111,6 +113,7 @@ def serve():
         server.listen(16)
         server.settimeout(1)
         managers = {"browser": adm_web.Sessions(), "device": adm_touch.Screens()}
+        managers["scenario"] = adm_scenarios.Runner(managers.copy())
         stopping, token = threading.Event(), secrets.token_urlsafe(32)
         viewer = adm_video.VideoHTTPServer(Views(managers), token, stopping)
         viewer.authorized_until = float("inf")  # The address is the capability. It ends with this process.
@@ -132,7 +135,7 @@ def serve():
                     return
         finally:
             stopping.set()
-            for manager in managers.values():
+            for manager in reversed(managers.values()):  # Running scenarios first: they use the others.
                 manager.close()
             SOCKET.unlink(missing_ok=True)
 

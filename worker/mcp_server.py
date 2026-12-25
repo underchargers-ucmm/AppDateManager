@@ -101,7 +101,9 @@ def permit(tool, project, unisolated=False):
     active = CALL.get() or {"tool": tool, "arguments": {"project": project}, "client": None, "passed": {}}
     if (tool, project) not in active["passed"]:
         import adm_handoff
+        import adm_team
         adm_handoff.note_activity(project, caller(), policy.SESSION, active["client"], active["tool"])
+        adm_team.guard(project, active["client"], active["tool"], active["arguments"])  # Before an approval is used up.
         active["passed"][tool, project] = policy.gate(caller(), project, tool, active["tool"], active["arguments"],
                                                       policy.SESSION, active["client"], reads=reads_only(active["tool"]), unisolated=unisolated)
 
@@ -363,11 +365,11 @@ def get_adm_capabilities(ctx: Context) -> dict:
 
 @read_tool
 def get_project_handoff(project: str) -> dict:
-    """Start here in a new or reconnected session: the saved handoff, running jobs and commands, your open approval
-    requests, open AI questions, and other sessions active in this project."""
+    """Start here in a new or reconnected session: the saved handoff, the tasks shared with other AIs (team), running jobs and
+    commands, your open approval requests, open AI questions, and other sessions active in this project."""
     scoped(project)
     import adm_handoff
-    return adm_handoff.read(project, caller(), policy.SESSION)
+    return adm_handoff.read(project, caller(), policy.SESSION, (CALL.get() or {}).get("client"))
 
 
 @mcp.tool()
@@ -381,6 +383,19 @@ def save_project_handoff(project: str, expected_revision: int, summary: str, sha
     active = CALL.get() or {"client": None}
     return adm_handoff.save(project, caller(), active["client"], expected_revision, sha, summary, {
         "done": done or [], "remaining": remaining or [], "defects": defects or [], "decisions": decisions or [], "deferred": deferred or []})
+
+
+@mcp.tool()
+def update_project_tasks(project: str, operation: str, fields: dict) -> dict:
+    """Share work in this project with other AIs. Read the tasks with get_project_handoff first (team; for_you is waiting for you).
+    add(title, files, note): files are project paths or folders the task changes; an empty list means the whole project.
+    take(task) before you change its files. ADM then refuses changes to them by others, and yours to files of others.
+    update(task, state: doing/blocked/done, note). hand_over(task, to: claude/chatgpt, note: what is done and what is left). release(task).
+    assign(task, to): only the lead the owner named. When there is a lead, others change files only within a task they hold.
+    In a terminal and in Git, ADM cannot see which files you change: keep to your own task there. No credentials in notes."""
+    grant("write_project_file", project)
+    import adm_team
+    return adm_team.operate(project, (CALL.get() or {}).get("client"), operation, fields)
 
 
 @mcp.tool()
@@ -525,6 +540,10 @@ def delete_project_files(project: str, plan_id: str, approved: bool = False,
                          lease_id: str | None = None, fence: int | None = None) -> dict:
     """After explicit Owner approval, remove exactly the reviewed files into recoverable quarantine. No permanent deletion."""
     grant("delete_project_files", project)
+    import adm_team
+    with database() as db:
+        plan = setting(db, "cleanup_plan:" + project, None) or {}
+    adm_team.guard(project, (CALL.get() or {}).get("client"), "delete_project_files", {"paths": [item["path"] for item in plan.get("files", [])]})
     return cleanup.remove(project, caller(), plan_id, approved, lease_id, fence)
 
 
@@ -918,6 +937,30 @@ def control_browser(project: str, operation: str, fields: dict | None = None):
     if operation != "screenshot":
         return [json.dumps(result)]
     return [Image(data=base64.b64decode(result["png"], validate=True), format="png")]
+
+
+@mcp.tool()
+def qa_scenarios(project: str, target: str, operation: str, fields: dict | None = None):
+    """Record, replay and check QA scenarios in the live browser (target "browser") or on an assigned device (target: its id).
+    The owner's hand-over, held changes and private pages apply as in control_browser and control_device.
+    status lists scenarios, the current recording or run, and the last runs. steps(scenario) shows one.
+    record(name): open the browser or screen first, then act with control_browser or control_device. check(kind: shows/hides/address, text)
+    adds a check of what is there now. undo, finish, discard. play(scenario) starts a replay: poll status until run is null.
+    While run.state is waiting, the owner has to finish something. stop. evidence(run): result, failed step, screen text, logs, requests
+    and picture names. picture(run, name). A failed check is a finding, not a reason to change the scenario."""
+    fields = dict(fields or {})
+    if operation == "status":
+        scoped(project)
+    else:
+        grant("control_browser" if target == "browser" else "control_device", project)
+    import adm_live
+    import adm_scenarios
+    if operation in ("record", "play"):
+        fields["target" if operation == "record" else "device"] = target if operation == "record" or target != "browser" else ""
+    if operation not in ("status", "record"):
+        adm_scenarios.same_target(project, target, operation, fields, lambda: adm_live.request("scenario", project, "status", {}, agent=True))
+    result = adm_live.request("scenario", project, operation, fields, agent=True)
+    return [Image(data=base64.b64decode(result["png"], validate=True), format="png")] if operation == "picture" else [json.dumps(result)]
 
 
 @read_tool

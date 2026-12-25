@@ -57,7 +57,8 @@ POINT, TEXT, URL = ("x", "y"), ("text",), ("url",)
 OPERATIONS = {"status": (), "open": URL, "close": (), "navigate": URL, "new_tab": URL, "select_tab": ("tab",), "close_tab": ("tab",),
               "back": (), "forward": (), "reload": (), "click": POINT, "drag": (*POINT, "x2", "y2"), "scroll": (*POINT, "dx", "dy"),
               "type": TEXT, "key": ("key",), "resize": ("width", "height"), "dialog": ("accept",), "screenshot": (), "inspect": (),
-              "click_element": ("ref",), "fill": ("ref", "text"), "console": (), "network": (), "sign_in": (), "sign_in_done": (), "decide": ("request", "allow")}
+              "click_element": ("ref",), "fill": ("ref", "text"), "console": (), "network": (), "sign_in": (), "sign_in_done": (), "decide": ("request", "allow"),
+              "click_on": ("element",), "check": ("kind", "text")}
 OWNER_ONLY = {"sign_in", "sign_in_done", "resize", "dialog", "close", "decide"}
 LEAVING = {"open", "navigate", "new_tab", "back", "status"}  # An agent may always walk away from a page it cannot use.
 # Known sign-in pages, for the steps that show no password field.
@@ -90,6 +91,15 @@ return {text: (document.body ? document.body.innerText : '').slice(0, 6000), ele
 """
 LOCATE = COMMON + """
 const e = (window.admElements || [])[%d]; if (!e || !e.isConnected || !seen(e)) return null;
+e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'}); const r = e.getBoundingClientRect();
+return {x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2)};
+"""
+# How a recorded step finds its element again: its name and kind, and its place among equals.
+FIND = COMMON + """
+const [wanted, point] = %s, all = [...document.querySelectorAll(target)].filter(seen), like = e => e.tagName.toLowerCase() + ' ' + label(e);
+if (point) {const hit = document.elementFromPoint(...point), e = hit && hit.closest(target);
+  return e ? {name: label(e), tag: e.tagName.toLowerCase(), nth: all.filter(o => like(o) === like(e)).indexOf(e)} : null;}
+const e = all.filter(o => like(o) === wanted.tag + ' ' + wanted.name)[wanted.nth]; if (!e) return null;
 e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'}); const r = e.getBoundingClientRect();
 return {x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2)};
 """
@@ -494,6 +504,10 @@ class Browser:
     def private(self):
         return sign_in_page(self.current()) or self.script(PRIVATE) is not False  # An unreadable page counts as private.
 
+    def describe(self, fields):
+        point = fields if "x" in fields else self.script(LOCATE % fields["ref"])
+        return point and self.script(FIND % json.dumps([None, [point["x"], point["y"]]]))
+
     def mouse(self, kind, x, y, **extra):
         self.send("Input.dispatchMouseEvent", self.active, type=kind, x=x, y=y, **extra)
 
@@ -538,6 +552,11 @@ def validate(operation, fields):
         integer(fields["ref"], 0, 9999, "Element")
     if "text" in fields and not (isinstance(fields["text"], str) and 1 <= len(fields["text"]) <= 10000):
         raise ValueError("Enter up to 10,000 characters")
+    if operation == "click_on" and not (isinstance(fields["element"], dict) and set(fields["element"]) == {"name", "tag", "nth"}
+                                        and all(isinstance(fields["element"][k], str) for k in ("name", "tag")) and type(fields["element"]["nth"]) is int):
+        raise ValueError("Name one element")
+    if operation == "check" and fields["kind"] not in ("shows", "hides", "address"):
+        raise ValueError("Check a text or an address")
     if operation == "decide" and (not isinstance(fields["request"], str) or type(fields["allow"]) is not bool):
         raise ValueError("Allow or block one waiting request")
     if operation == "key" and fields["key"] not in KEYS or operation == "dialog" and type(fields["accept"]) is not bool:
@@ -547,7 +566,7 @@ def validate(operation, fields):
 class Sessions:
     """One browser per project."""
     def __init__(self):
-        self.items, self.windows, self.locks, self.guard = {}, {}, {}, threading.Lock()
+        self.items, self.windows, self.locks, self.guard, self.recorder = {}, {}, {}, threading.Lock(), None
 
     @staticmethod
     def key(project, fields):
@@ -626,7 +645,10 @@ class Sessions:
             if agent:
                 self.allow(project, browser, operation, fields)
                 host.audit(project, "browser_" + operation, by="agent", site=site(fields.get("url") or (browser.current() if browser else "")))
+            note = self.recorder and (browser and browser.active or "url" in fields) and self.recorder(project, "browser", operation, fields, agent, browser)
             result = self.act(project, browser, operation, fields, agent)
+            if note:
+                note()
             if agent and result is not None:
                 self.allow(project, self.items.get(project), operation, fields)
             return self.status(project, agent) if result is None else result
@@ -715,6 +737,16 @@ class Sessions:
                 browser.dialogs.pop(browser.active, None)
         elif operation == "screenshot":
             return {"png": browser.send("Page.captureScreenshot", browser.active, format="png")["data"]}
+        elif operation == "check":
+            if fields["kind"] == "address":
+                return {"holds": fields["text"] in browser.current()}
+            seen = fields["text"] in " ".join((browser.script("return document.body ? document.body.innerText : ''") or "").split())
+            return {"holds": seen == (fields["kind"] == "shows")}
+        elif operation == "click_on":
+            point = browser.script(FIND % json.dumps([fields["element"], None]))
+            if point:
+                self.input(browser, "click", point, agent)
+            return {"found": bool(point)}
         elif operation == "inspect":
             found = browser.script(INSPECT) or {"text": "", "elements": []}
             return {"url": shown(browser.current()), "title": host.redact(browser.tabs[browser.active]["title"]), "text": adm_live.clean(found["text"]),

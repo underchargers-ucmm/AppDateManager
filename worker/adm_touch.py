@@ -29,7 +29,8 @@ from adm_store import ACTIVE, ROOT, database, integer, project_row
 
 POINT = ("x", "y")
 OPERATIONS = {"status": (), "open": (), "close": (), "click": POINT, "drag": (*POINT, "x2", "y2"), "scroll": (*POINT, "dx", "dy"), "type": ("text",),
-              "key": ("key",), "button": ("name",), "rotate": ("orientation",), "screenshot": (), "record": ("on",), "logs": ()}
+              "key": ("key",), "button": ("name",), "rotate": ("orientation",), "screenshot": (), "record": ("on",), "logs": (),
+              "click_on": ("element",), "check": ("kind", "text"), "texts": (), "enter": ("text",)}
 OWNER_ONLY = {"close", "record"}
 KEYS = {"Enter": 66, "Tab": 61, "Backspace": 67, "Delete": 112, "Escape": 111, "ArrowLeft": 21, "ArrowUp": 19, "ArrowRight": 22, "ArrowDown": 20,
         "Home": 122, "End": 123, "PageUp": 92, "PageDown": 93}
@@ -46,6 +47,15 @@ ARRIVES = 4  # Seconds until typed text must show in its field.
 def ffmpeg():
     import adm_video
     return adm_video.ffmpeg_path()
+
+
+def described(elements, x, y):
+    """The smallest named element at this place, and which one it is among equals."""
+    inside = [e for e in elements if e["box"][0] <= x < e["box"][0] + e["box"][2] and e["box"][1] <= y < e["box"][1] + e["box"][3]]
+    if not inside:
+        return None
+    found = min(inside, key=lambda e: e["box"][2] * e["box"][3])
+    return {"text": found["text"], "id": found["id"], "nth": [e for e in elements if (e["text"], e["id"]) == (found["text"], found["id"])].index(found)}
 
 
 class Android:
@@ -157,6 +167,22 @@ class Android:
         finally:
             with contextlib.suppress(ValueError):
                 self.shell("rm", "-f", remote)
+
+    def elements(self):
+        root = self.tree()
+        if root is None:
+            raise ValueError(MOVING)
+        found = []
+        for node in root.iter("node"):
+            box = [int(n) for n in re.findall(r"\d+", node.get("bounds", ""))]
+            name, ident = node.get("content-desc") or node.get("text", ""), node.get("resource-id", "")
+            if len(box) == 4 and (name or ident):  # A field is known by its id, not by what someone typed there.
+                found.append({"text": "" if ident and node.get("class", "").endswith("EditText") else name, "id": ident, "shown": node.get("text") or name,
+                              "box": [box[0], box[1], box[2] - box[0], box[3] - box[1]]})
+        return found
+
+    def describe(self, fields):
+        return described(self.elements(), fields["x"], fields["y"])
 
     def field(self):
         root = self.tree()
@@ -341,6 +367,15 @@ class Iphone:
             raise ValueError("The app on screen does not turn this way." if self.input == "ready" else str(error)) from None
         self.measure()
 
+    def elements(self):
+        root = ET.fromstring(self.ask("GET", "/source"))
+        return [{"text": node.get("label") or "", "id": node.get("name") or "", "shown": " ".join(filter(None, (node.get("label"), node.get("value")))),
+                 "box": [int(float(node.get(k) or 0)) for k in ("x", "y", "width", "height")]} for node in root.iter()
+                if node.get("visible") != "false" and node.tag != "XCUIElementTypeApplication" and (node.get("label") or node.get("name"))]
+
+    def describe(self, fields):
+        return described(self.elements(), fields["x"], fields["y"])
+
     def private(self):
         try:
             front = self.ask("POST", "/execute/sync", {"script": "mobile: activeAppInfo", "args": []})
@@ -445,12 +480,16 @@ def validate(operation, fields):
     if (operation == "button" and fields["name"] not in BUTTONS or operation == "rotate" and fields["orientation"] not in ("portrait", "landscape")
             or operation == "key" and fields["key"] not in {*KEYS, "SelectAll"} or operation == "record" and type(fields["on"]) is not bool):
         raise ValueError("Choose a supported key, button or orientation")
+    if operation == "click_on" and not (isinstance(fields["element"], dict) and set(fields["element"]) == {"text", "id", "nth"} and type(fields["element"]["nth"]) is int):
+        raise ValueError("Name one element")
+    if operation == "check" and fields["kind"] not in ("shows", "hides"):
+        raise ValueError("Check a text")
 
 
 class Screens:
     """Open device screens, one per project and device."""
     def __init__(self):
-        self.items, self.guard = {}, threading.Lock()
+        self.items, self.guard, self.recorder = {}, threading.Lock(), None
 
     @staticmethod
     def key(project, fields):
@@ -513,10 +552,10 @@ class Screens:
             if agent:
                 self.look(screen.driver)
                 host.audit(project, "device_" + operation, device=identifier, by="agent")
-            if agent and operation == "type" and isinstance(screen.driver, Android):
-                screen.driver.type_checked(fields["text"])  # Appium checks this itself on iPhone.
-                return self.status(screen)
-            result = self.act(screen, operation, fields)
+            note = self.recorder and self.recorder(project, identifier, operation, fields, agent, screen.driver)
+            result = self.act(screen, "enter" if agent and operation == "type" else operation, fields)
+            if note:
+                note()
             if agent and result is not None:
                 devices.allowed(project, identifier, agent, None)  # The owner may have taken over meanwhile.
                 self.look(screen.driver)
@@ -534,6 +573,16 @@ class Screens:
             shot = devices.capture(driver.env, screen.device)
             driver.pixels = (shot["width"], shot["height"])
             return {**shot, "coordinates": list(driver.size if driver.input == "ready" and driver.size[0] else (shot["width"], shot["height"]))}
+        if operation in ("click_on", "check", "texts"):
+            found = driver.elements()
+            if operation == "click_on":
+                wanted = fields["element"]
+                same = [e["box"] for e in found if (e["text"], e["id"]) == (wanted["text"], wanted["id"])][wanted["nth"]:][:1]
+                for x, y, width, height in same:
+                    driver.click(x + width // 2, y + height // 2)
+                return {"found": bool(same)}
+            shown = " ".join(" ".join(e["shown"] for e in found).split())
+            return {"text": adm_live.clean(shown)[:3000]} if operation == "texts" else {"holds": (fields["text"] in shown) == (fields["kind"] == "shows")}
         if operation == "logs":
             return {"lines": [adm_live.clean(line)[:400] for line in driver.logs().splitlines()[-200:]]}
         if operation == "record":
@@ -547,6 +596,8 @@ class Screens:
             driver.drag(*point)
         elif operation == "click":
             driver.click(*point[:2])
+        elif operation == "enter":  # Appium checks on its own that the text arrives.
+            (driver.type_checked if isinstance(driver, Android) else driver.type)(fields["text"])
         else:
             getattr(driver, operation)(fields[OPERATIONS[operation][0]])
         return None

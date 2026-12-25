@@ -535,6 +535,35 @@ def browser(page, fixture, out):
     expect(waiting).to_have_count(0, timeout=10000)
     page.get_by_role("button", name="Take control back").click()
     expect(page.get_by_text("Only you can use this browser.")).to_be_visible(timeout=10000)
+    page.get_by_label("Address").fill(url)
+    page.get_by_role("button", name="Go", exact=True).click()
+    expect(tab("Shop")).to_be_visible(timeout=10000)
+    page.get_by_text("QA scenarios").click()
+    page.get_by_label("Scenario name").fill("Order something")
+    page.get_by_role("button", name="Record a scenario").click()
+    recording = page.get_by_role("group", name="Recording")
+    expect(recording).to_be_visible(timeout=10000)
+    page.wait_for_timeout(500)
+    boxes = {e["name"]: e["box"] for e in fixture.ok("web_browser", {"project": fixture.mobile, "operation": "inspect", "fields": {}})["elements"]}
+    page.mouse.click(*point("Order"))
+    expect(recording.get_by_text("Click Order")).to_be_visible(timeout=10000)
+    recording.get_by_label("Text to check").fill("Not on this page")
+    recording.get_by_role("button", name="Add check").click()
+    expect(page.get_by_role("alert")).to_contain_text("could never pass")
+    recording.get_by_label("Text to check").fill("Details")
+    recording.get_by_role("button", name="Add check").click()
+    expect(recording.get_by_text("Check: shows")).to_be_visible()
+    page.screenshot(path=out / "scenario-recording.png", full_page=True)
+    recording.get_by_role("button", name="Save scenario").click()
+    page.get_by_role("button", name="Run Order something").click()
+    expect(page.get_by_role("cell", name="Passed", exact=True)).to_be_visible(timeout=30000)
+    page.get_by_role("button", name="Evidence of Order something").click()
+    page.wait_for_function("document.querySelector('img.evidence')?.naturalWidth > 100")
+    page.screenshot(path=out / "scenario-evidence.png", full_page=True)
+    page.get_by_role("button", name="Evidence of Order something").click()
+    page.get_by_role("button", name="Delete Order something").click()
+    confirm(page)
+    expect(page.get_by_role("button", name="Run Order something")).to_have_count(0)
     page.get_by_label("Address").fill("file:///etc/passwd")
     page.get_by_role("button", name="Go", exact=True).click()
     expect(page.get_by_role("alert")).to_contain_text("Enter a web address")
@@ -547,6 +576,31 @@ def browser(page, fixture, out):
     page.set_viewport_size({"width": 1280, "height": 800})
     page.get_by_role("button", name="Close browser").click()
     expect(page.get_by_role("button", name="Open browser")).to_be_visible(timeout=15000)
+
+
+def team(page, fixture, out):
+    """Tasks that AIs added through the real module, as the owner sees and frees them."""
+    script = ("import adm_team as t; p=%r; i=t.operate(p,'claude-ai','add',{'title':'Fix login','files':['src/login.tsx'],'note':''})['tasks'][-1]['id'];"
+              "t.operate(p,'claude-ai','take',{'task':i}); j=t.operate(p,'ChatGPT','add',{'title':'Check on a phone','files':[],'note':''})['tasks'][-1]['id']") % fixture.mobile
+    subprocess.run([sys.executable, "-c", script], cwd=ROOT / "worker", env=fixture.env, check=True)
+    nav(page, "Projects")
+    page.get_by_label("Project filter").select_option(fixture.mobile)
+    nav(page, "AI Workspace")
+    table = page.get_by_role("table", name="Tasks")
+    expect(table.get_by_role("row", name="Fix login")).to_contain_text("In progress, Claude")
+    expect(table.get_by_role("row", name="Check on a phone")).to_contain_text("Whole project")
+    page.get_by_label("Who leads this project").select_option("claude")
+    expect(page.get_by_text("Claude hands out the tasks.")).to_be_visible()
+    page.screenshot(path=out / "team.png", full_page=True)
+    table.get_by_role("button", name="Free Fix login").click()
+    confirm(page)
+    expect(table.get_by_role("row", name="Fix login")).to_contain_text("Open")
+    page.get_by_label("Who leads this project").select_option("")
+    for width, height in SIZES[:4]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(300)
+        fits(page, ("team", width))
+    page.set_viewport_size({"width": 1280, "height": 800})
 
 
 def devices(page, fixture, out):
@@ -612,7 +666,7 @@ def devices(page, fixture, out):
 
 
 def checks(page, fixture, out):
-    for step in (replacement, editor, supervisor, approvals, browser, devices, layout):
+    for step in (replacement, editor, supervisor, approvals, browser, team, devices, layout):
         step(page, fixture, out)
         print("passed:", step.__name__)
 

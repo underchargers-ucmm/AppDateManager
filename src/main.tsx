@@ -21,6 +21,7 @@ import {CloudSync} from './cloud-sync';
 import {BrowserLab} from './browser-lab';
 import {AiWorkspace} from './ai-workspace';
 import {AllAiWorkspace} from './all-ai-workspace';
+import {TeamTasks} from './team';
 import {StandaloneQA} from './standalone-qa';
 import {WebLab} from './web-lab';
 import {Terminal} from './terminal';
@@ -489,7 +490,7 @@ function App() {
       {busy && <div className="progress" role="status" aria-label="Working"/>}
       {!snapshot && !error && <section className="panel"><div className="empty" role="status"><span className="loading-ring"/>Loading local workspace…</div></section>}
 
-      {snapshot && page === 'AI Workspace' && (selected ? <AiWorkspace key={selected.id} project={selected}/> :
+      {snapshot && page === 'AI Workspace' && (selected ? <><TeamTasks key={'team:' + selected.id} project={selected}/><AiWorkspace key={selected.id} project={selected}/></> :
         <AllAiWorkspace key={'all:'+projects.map(p=>p.id).join(',')} projects={projects} choose={chooseProject}/>)}
       {snapshot && page === 'Browser' && (selected ? <WebBrowser key={selected.id} project={selected}/> : projectChooser('Choose a project. Each one has its own browser profile.'))}
       {snapshot && page === 'Web Lab' && (selected ? <WebLab key={selected.id} project={selected}/> : projectChooser('Choose a project to run its web tests.'))}

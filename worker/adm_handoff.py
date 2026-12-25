@@ -46,10 +46,11 @@ def save(project, actor, client, expected, sha, summary, lists):
     return entry
 
 
-def read(project, actor, session):
+def read(project, actor, session, client=None):
     """Safe to call first after any disconnect. Everything here survives a restart of the client, tunnel or Mac."""
     import adm_ai_bridge as bridge
     import adm_host
+    import adm_team
     with database() as db:
         row = project_row(db, project)
         history = setting(db, "handoff:" + project, [])
@@ -69,5 +70,5 @@ def read(project, actor, session):
     latest = history[-1] if history else None
     return {"handoff": latest, "revision": latest["revision"] if latest else 0, "source_head": head,
             "handoff_is_for_older_source": bool(latest and latest["sha"] and head and latest["sha"] != head),
-            "jobs": jobs, "commands": commands, "your_open_requests": mine, "open_ai_questions": questions, "others_active": others,
-            "advice": "Another session is working in this project. Agree on files first, or use a cloud lease." if others else None}
+            "team": adm_team.read(project, client), "jobs": jobs, "commands": commands, "your_open_requests": mine, "open_ai_questions": questions, "others_active": others,
+            "advice": "Another session is working in this project. Agree on files first: take a task with update_project_tasks before you change them." if others else None}

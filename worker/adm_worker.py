@@ -1877,14 +1877,19 @@ def call(action, data):
         if action == "device_lab_physical":
             return lab.save_physical(project["id"], data["serials"], env)
         return lab.wireless(env, data["operation"], data["host"], data["port"], data.get("code"))
-    if action in ("web_browser", "web_browser_agents", "device_screen"):
+    if action in ("team", "team_lead", "team_free"):
+        import adm_team
+        if action == "team":
+            return adm_team.read(data["project"], "owner")
+        return adm_team.lead(data["project"], data["agent"]) if action == "team_lead" else adm_team.free(data["project"], data["task"])
+    if action in ("web_browser", "web_browser_agents", "device_screen", "qa_scenarios"):
         if action == "web_browser_agents":
             import adm_web
             return adm_web.set_agents(data["project"], data["sites"], data.get("changes", "ask"))
         import adm_live
         with database() as db:
             project_row(db, data["project"])
-        return adm_live.request("device" if action == "device_screen" else "browser", data["project"], data["operation"], data["fields"])
+        return adm_live.request({"device_screen": "device", "qa_scenarios": "scenario"}.get(action, "browser"), data["project"], data["operation"], data["fields"])
     if action in ("devices_status", "devices_assign", "devices_agents", "devices_control"):
         import adm_devices as devices
         if action == "devices_status":

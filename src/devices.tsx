@@ -3,6 +3,7 @@ import {confirmAction} from './action-feedback';
 import {adm, type Project} from './adm';
 import {LiveView} from './live-view';
 import {ModuleTitle} from './module-guide';
+import {Scenarios} from './scenarios';
 
 type Device = {id: string; platform: 'ios' | 'android'; kind: 'simulator' | 'emulator' | 'phone'; name: string; runtime: string; booted: boolean; assigned: boolean; started_by_adm: boolean};
 type Status = {devices: Device[]; agents: boolean};
@@ -46,7 +47,7 @@ function DeviceScreen({project, device}: {project: string; device: Device}) {
         {device.platform === 'android' && <><button onClick={() => run('button', {name: 'back'})}>Back</button>
           <button onClick={() => run('button', {name: 'recents'})}>Recent apps</button></>}
         <button disabled={!ready} onClick={() => {setTurned(!turned); run('rotate', {orientation: turned ? 'portrait' : 'landscape'});}}>Rotate</button>
-        <button aria-pressed={screen.recording} onClick={() => run('record', {on: !screen.recording})}>{screen.recording ? 'Stop recording' : 'Record'}</button>
+        <button aria-pressed={screen.recording} onClick={() => run('record', {on: !screen.recording})}>{screen.recording ? 'Stop video' : 'Record video'}</button>
         <button aria-expanded={!!logs} onClick={() => logs ? setLogs(undefined) : void call('logs').then(result => setLogs(result.lines ?? [])).catch(() => undefined)}>{logs ? 'Hide logs' : 'App logs'}</button>
       </div>
       {screen.recording && <small role="status">Recording. It stops after three minutes.</small>}
@@ -54,6 +55,7 @@ function DeviceScreen({project, device}: {project: string; device: Device}) {
       {screen.input === 'starting' && <p role="status">Preparing touch. The first start on a simulator can take a few minutes.</p>}
       {!ready && screen.input !== 'starting' && <p className="error" role="alert">{screen.input}</p>}
       {screen.view && <LiveView src={screen.view} label={'Screen of ' + device.name} size={screen.size?.[0] ? screen.size : [390, 844]} send={call}/>}
+      <Scenarios project={project} target={device.id} ready={ready}/>
       {logs && <pre className="device-receipt">{logs.join('\n') || 'No recent log lines from the app.'}</pre>}
     </>}
   </div>;
