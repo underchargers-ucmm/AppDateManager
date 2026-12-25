@@ -50,12 +50,12 @@ def remote(value):
     return f"{found[1]}/{found[2]}".lower() if found else str(pathlib.Path(value).expanduser().resolve())
 
 
-def repository(place):
-    """The repository a folder is a checkout of, or None."""
+def repository(place, homes=()):
+    """The repository a folder is a checkout of, or None. A local project's repository is the folder itself, whatever its remote is."""
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         top, origin = (subprocess.run(["git", "-C", place, *args], capture_output=True, timeout=10, text=True).stdout.strip()
                        for args in (("rev-parse", "--show-toplevel"), ("config", "--get", "remote.origin.url")))
-        return remote(origin or top) if top else None
+        return None if not top else remote(top) if remote(top) in homes else remote(origin or top)
 
 
 def configure(project, fields, revision, confirmed, *, _db=None, _proposed=False):
@@ -78,7 +78,7 @@ def configure(project, fields, revision, confirmed, *, _db=None, _proposed=False
             db.execute("BEGIN IMMEDIATE")
         homes = {row["id"]: (remote(json.loads(row["config"])["repo"]), json.loads(row["config"])["name"]) for row in db.execute("SELECT id,config FROM projects")}
         for place in {*value["folders"], *value["read_only"]}:
-            found = repository(place)
+            found = repository(place, [home for home, _ in homes.values()])
             owner = next((name for ident, (home, name) in homes.items() if found == home and homes[project][0] != home), None)
             if owner:
                 raise ValueError(f"{place} belongs to {owner}. Choose a folder of this project.")

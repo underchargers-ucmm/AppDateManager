@@ -419,6 +419,16 @@ class ProposalTests(Case):
         with self.assertRaisesRegex(ValueError, "not a checkout of this project"):
             self.propose("tskr", read_only=[str(self.home / "work/notes")])
 
+    def test_a_local_project_is_its_own_folder_whatever_its_remote_is(self):
+        """TRIF's checkout came from a bundle file, so its remote names that file."""
+        place = self.home / "work/trif"
+        subprocess.run(["git", "-C", str(place), "remote", "set-url", "origin", str(self.home / "work/trif.bundle")], check=True)
+        with store.database() as db:
+            store.save_project(db, {**store.project_row(db, self.b), "repo": str(place)})
+        self.assertTrue(scoped.configure(self.b, {"enabled": True, "folders": [str(place)]}, 0, True, _proposed=True)["enabled"])
+        with self.assertRaisesRegex(ValueError, "belongs to TRIF"):
+            scoped.configure(self.a, {"enabled": True, "folders": [str(place)]}, 0, True)
+
     def test_the_owner_approves_the_exact_proposal_on_the_mac(self):
         import adm_settings_review as review
         row = self.propose("tskr", network="internet")

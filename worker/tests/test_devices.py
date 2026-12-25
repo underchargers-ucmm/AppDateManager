@@ -89,6 +89,12 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual([(r["id"], r["platform"], r["kind"], r["runtime"], r["booted"]) for r in rows],
                          [(ONE, "ios", "simulator", "iOS 26.2", False), (TWO, "ios", "simulator", "iOS 26.2", True)])
 
+    def test_a_simulator_version_for_one_model_is_listed_too(self):
+        data = json.loads(self.file.read_text())
+        data["com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"] = [{"udid": "44444444-4444-4444-8444-444444444444", "name": "iPhone Duo", "state": "Shutdown"}]
+        self.file.write_text(json.dumps(data))
+        self.assertEqual(devices.status(self.shop, self.env)["devices"][-1]["runtime"], "iOS 27.2")
+
     def test_a_mac_without_xcode_says_so(self):
         with self.assertRaisesRegex(ValueError, "Install Xcode or the Android SDK"):
             devices.status(self.shop, {**self.env, "PATH": str(self.root)})

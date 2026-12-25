@@ -19,7 +19,7 @@ from adm_store import database, project_row, put_setting, setting
 KEY = "devices:"
 STARTED = "devices_started"  # {udid: boot time}. A later boot by someone else no longer matches.
 ACTIONS = {"boot": (), "shutdown": (), "launch": (), "terminate": (), "screenshot": (), "appearance": ("style",), "install": ("path",)}
-RUNTIME = re.compile(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+(?:-\d+)*)")
+RUNTIME = re.compile(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+-\d+)(?:-.+)?")
 BUNDLE = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 IOS_ONLY = ("boot", "shutdown", "appearance", "install")  # Device Lab already starts, stops and installs verified APKs on Android.
 MAX_SCREEN = 16 * 1024 * 1024

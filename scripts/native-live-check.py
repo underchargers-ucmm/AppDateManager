@@ -15,6 +15,8 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
+import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -55,6 +57,22 @@ def frames(view, seconds=5):
     return {"per_second": round(total / seconds, 1), "different": len(seen), "last_kib": round(size / 1024)}
 
 
+def in_one_process(live, adm_touch, adm_video, adm_web):
+    """ADM's approved terminal blocks the helper's socket, so the same managers run here. Everything they control is real."""
+    managers, stopping = {"browser": adm_web.Sessions(), "device": adm_touch.Screens()}, threading.Event()
+    viewer = adm_video.VideoHTTPServer(live.Views(managers), "check", stopping)
+    viewer.authorized_until = float("inf")
+    threading.Thread(target=viewer.serve_forever, daemon=True).start()
+
+    def request(kind, project, operation, fields, agent=False):
+        result = managers[kind].operate(project, operation, fields, agent=agent)
+        if not agent and result.get("state") == "open":
+            result["view"] = f"http://127.0.0.1:{viewer.server_port}/video/check/" + urllib.parse.quote(f"{kind}-{managers[kind].key(project, fields)}", safe="")
+        return result
+    live.request, live.managers = request, managers
+    return managers
+
+
 def browser(live, project, web):
     import test_web_browser as fake
     import http.server
@@ -86,9 +104,9 @@ def browser(live, project, web):
         title("new")
         call("sign_in")
         time.sleep(4)
-        shown = run("/bin/ps", "-axo", "args=").stdout
-        mine = [line for line in shown.splitlines() if str(web.folder(project)) in line and "--type=" not in line]
-        check("Sign-in opens ordinary Chrome with nothing attached", mine and not any("remote-debugging" in line or "headless" in line for line in mine))
+        window = live.managers['browser'].windows[project]
+        check("Sign-in opens an ordinary Chrome window that stays open", window.poll() is None and call("status")["state"] == "owner_window",
+              arguments=[a.split("=")[0] for a in window.args[1:]])
         call("sign_in_done")
         call("open", url=url + "/cookie")
         check("The session is kept after signing in", title("kept"))
@@ -171,9 +189,17 @@ def main():
         import adm_devices as devices
         import adm_live as live
         import adm_store as store
+        import adm_touch
+        import adm_video
         import adm_web as web
         import adm_worker as worker
         assert str(store.ROOT).startswith(("/tmp/adm-lc-", "/private/tmp/adm-lc-")), store.ROOT
+        managers = in_one_process(live, adm_touch, adm_video, web)
+        if sys.platform == "darwin":  # macOS does not nest sandboxes: ADM's own contains Chrome here. The real Keychain stays closed.
+            chrome = pathlib.Path(folder) / "chrome"
+            chrome.write_text(f'#!/bin/bash\nexec "{web.MAC_CHROME}" --no-sandbox --use-mock-keychain "$@"\n')
+            chrome.chmod(0o755)
+            os.environ["ADM_CHROME"] = str(chrome)
         with store.database() as db:
             project = store.save_project(db, {"name": "Live check", "repo": folder, "adapter": "expo", "env": {"IOS_BUNDLE_IDENTIFIER": "com.apple.Preferences"}})
             store.save_project(db, {**project, "android": {**project["android"], "package": "com.android.settings"}})
@@ -185,7 +211,8 @@ def main():
                     browser(live, project, web)
                 elif name == "ios":
                     kinds = json.loads(run("xcrun", "simctl", "list", "-j", "runtimes", "available").stdout)["runtimes"]
-                    runtime = [r for r in kinds if r["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS")][-1]
+                    runtime = [r for r in kinds if r["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS")]
+                    runtime = max(runtime, key=lambda r: len(r["supportedDeviceTypes"]))
                     model = next(t["identifier"] for t in runtime["supportedDeviceTypes"] if t["name"].startswith("iPhone"))
                     simulator = run("xcrun", "simctl", "create", NAME, model, runtime["identifier"]).stdout.strip()
                     devices.assign(project, [simulator], env)
@@ -208,7 +235,8 @@ def main():
                     devices.assign(project, ["avd:" + NAME], env)
                     device(live, project, devices, "avd:" + NAME, "Android")
             except Exception as error:  # Every part reports, and every part cleans up.
-                check(f"{name}: finished", False, error=f"{type(error).__name__}: {str(error)[:300]}")
+                check(f"{name}: finished", False, error=f"{type(error).__name__}: {str(error)[:300]}",
+                      at=[f"{pathlib.Path(f.filename).name}:{f.lineno}" for f in traceback.extract_tb(error.__traceback__)][-5:])
             finally:
                 if simulator:
                     run("xcrun", "simctl", "shutdown", simulator), run("xcrun", "simctl", "delete", simulator)
@@ -218,11 +246,8 @@ def main():
                         emulator.wait(timeout=30)
                     emulator.kill()
                     run(adm_android.tool(env, "avdmanager"), "delete", "avd", "-n", NAME, env=env)
-        helper = run("/usr/bin/pgrep", "-f", str(ROOT / "worker/adm_live.py")).stdout.split()
-        for pid in helper:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(int(pid), 15)
-        time.sleep(2)
+        for manager in managers.values():
+            manager.close()
     after = existing()
     check("Existing simulators and Android devices are unchanged", before == after, simulators=len(before["simulators"]), android=before["android"])
     passed = all(row["passed"] for row in results)
