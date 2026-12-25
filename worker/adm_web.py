@@ -26,6 +26,31 @@ MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 HANDOVER = 4 * 3600
 READS = {"GET", "HEAD", "OPTIONS"}
 HOLD = 180  # Seconds a change waits for the owner before it is blocked.
+CHANGES = ("ask", "every_page", "allow")
+# A page load should only read, but some sites change things that way. These words, or a value ADM does not recognize, make it wait.
+ACTIONS = set("""abort accept activate add apply approve archive assign ban block buy cancel charge checkout clear close confirm deactivate decline delete demote
+    deploy destroy detach disable discard disconnect dismiss drop enable erase execute grant install invite kick kill leave lock logout logoff merge move pause pay
+    promote publish purchase purge redeem redeploy refund regenerate register reject release remove rename resend reset restart restore resume revoke rollback rotate run
+    save send signout stop submit subscribe suspend terminate transfer trigger unarchive unassign unban unblock uninstall unlink unlock unpublish unsubscribe
+    update upgrade verify void vote withdraw""".split())
+COMMANDS = {"action", "act", "do", "cmd", "command", "op", "operation", "task", "method", "_method", "mutation"}
+READING = re.compile(r"(id|page|p|q|query|search|s|sort|sortby|sort_by|order|orderby|order_by|dir|direction|tab|view|filter|filters|lang|locale|hl|gl|limit|offset|per_page"
+                     r"|page_size|size|category|type|status|ref|source|theme|from|to|date|start|end|period|section|branch|path|project|team|org|utm_\w+)", re.I)
+FREE_TEXT = {"q", "query", "search", "s", "text", "filter"}
+ASSETS = ("Script", "Stylesheet", "Image", "Font", "Media", "Manifest")
+ASSET = re.compile(r"\.(m?js|css|map|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|mp4|webm|mp3|webmanifest)$", re.I)
+# Chrome's request interception does not cover live connections. This extension makes Chrome refuse them itself, in every page, frame and worker.
+GUARD = {"manifest.json": json.dumps({"manifest_version": 3, "name": "ADM: live connections wait for the owner", "version": "1", "background": {"service_worker": "guard.js"},
+                                      "permissions": ["declarativeNetRequest", "declarativeNetRequestFeedback"], "host_permissions": ["<all_urls>"]}),
+         "guard.js": "chrome.declarativeNetRequest.onRuleMatchedDebug.addListener(m => console.debug('adm-live ' + m.rule.ruleId + ' ' + m.request.url));"}
+# Chrome does not apply those rules inside service and shared workers, so ADM starts them without the means to connect.
+WORKER = """(open => {for (const name of ['WebSocket', 'WebTransport']) {const real = self[name]; if (real) self[name] = class extends EventTarget {
+  constructor(url, ...rest) {super(); const to = new URL(url, location.href), origin = to.protocol.replace('http', 'ws') + '//' + to.host;
+    if (open.includes(origin)) return new real(url, ...rest);
+    // Like a refused network connection, which sites already handle. An exception here can crash Chrome's page process.
+    console.debug('adm-live 1 ' + origin + '/'); this.url = to.href; this.readyState = 3; this.ready = this.closed = new Promise(() => {});
+    setTimeout(() => {for (const kind of ['error', 'close']) {const event = new Event(kind); this['on' + kind]?.(event); this.dispatchEvent(event);}}, 50);}
+  send() {} close() {}};}})(%s)"""
 KEYS = {"Enter": 13, "Tab": 9, "Backspace": 8, "Delete": 46, "Escape": 27, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39,
         "ArrowDown": 40, "Home": 36, "End": 35, "PageUp": 33, "PageDown": 34, "SelectAll": 65}
 POINT, TEXT, URL = ("x", "y"), ("text",), ("url",)
@@ -123,6 +148,25 @@ def sign_in_page(url):
     return bool(pattern and re.match(pattern, parts.path or "/"))
 
 
+def words(text):
+    found = [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", urllib.parse.unquote(text))]
+    return {*found, *(a + b for a, b in zip(found, found[1:]))}  # "sign-out" is "signout" too.
+
+
+def acts(url, kind="Document", page=False):
+    """Whether loading this address may do more than read. page is the address of a whole tab."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        return False
+    if ACTIONS & words(parts.path) and not (kind in ASSETS and ASSET.search(parts.path)):
+        return True
+    for name, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True):
+        if (name.lower() in COMMANDS or ACTIONS & words(name) or value.lstrip().lower().startswith("mutation")
+                or name.lower() not in FREE_TEXT and value.lower() in ACTIONS or page and not READING.fullmatch(name)):
+            return True
+    return False
+
+
 def control(project):
     with database() as db:
         project_row(db, project)
@@ -132,8 +176,8 @@ def control(project):
 
 def set_agents(project, sites, changes="ask"):
     """The owner lets agents use the named sites, or takes control back with an empty list.
-    With "ask", every request that could change something waits for the owner."""
-    if changes not in ("ask", "allow"):
+    With "ask", every request that could change something waits for the owner. "every_page" also holds every page load."""
+    if changes not in CHANGES:
         raise ValueError("Choose whether changes need your approval")
     if not isinstance(sites, list) or len(sites) > 20:
         raise ValueError("Name up to 20 sites")
@@ -152,16 +196,26 @@ def launch(argv, **extra):
                             env={k: v for k, v in os.environ.items() if k in names}, **extra)
 
 
+def guard_folder():
+    path = ROOT / "browser-guard"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name, text in GUARD.items():
+        (path / name).write_text(text)
+    return path
+
+
 class Browser:
     def __init__(self, project):
         self.frames = adm_live.Frames()
+        self.mark = 0
         self.replies, self.changed, self.numbers = {}, threading.Condition(), itertools.count(1)
         self.tabs, self.active, self.dialogs, self.size = {}, None, {}, (1280, 800)
-        self.held, self.gated = collections.OrderedDict(), False
+        self.held, self.gated, self.guard, self.live = collections.OrderedDict(), None, None, False
+        self.versions, self.workers, self.opened, self.refused, self.expected, self.passed, self.subframes = {}, {}, set(), set(), set(), collections.deque(maxlen=50), collections.deque(maxlen=2000)
         self.console, self.requests, self.last_click = collections.deque(maxlen=200), collections.OrderedDict(), (0, 0, 0, 0)
         ours, theirs = os.pipe(), os.pipe()  # Chrome reads commands on 3 and answers on 4.
         self.process = launch(["/bin/bash", "-c", f'exec "$0" "$@" 3<&{ours[0]} 4>&{theirs[1]}', binary(), f"--user-data-dir={folder(project)}",
-                               "--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--disable-sync",
+                               "--headless=new", "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", "--no-first-run", "--no-default-browser-check", "--disable-sync",
                                "about:blank"], pass_fds=(ours[0], theirs[1]))
         os.close(ours[0]), os.close(theirs[1])
         self.out, self.answers = os.fdopen(ours[1], "wb", buffering=0), os.fdopen(theirs[0], "rb", buffering=0)
@@ -170,8 +224,12 @@ class Browser:
         # From the start: Chrome does not intercept pages that were open before this. gate() only changes the answer.
         self.send("Fetch.enable", patterns=[{"urlPattern": "*"}])
         self.send("Target.setDiscoverTargets", discover=True)
-        self.send("Target.setAutoAttach", autoAttach=True, waitForDebuggerOnStart=False, flatten=True)
+        self.send("Target.setAutoAttach", autoAttach=True, waitForDebuggerOnStart=True, flatten=True)  # Workers wait until ADM has set them up.
         self.wait(lambda: self.active, "Chrome did not open. Close other windows that use this project's browser profile, then try again.")
+        with contextlib.suppress(ValueError, OSError):  # Without it, gate() refuses agents.
+            self.extension = self.send("Extensions.loadUnpacked", path=str(guard_folder()))["id"]
+            self.wait(lambda: self.guard, "", timeout=10)
+            self.rules()
 
     def running(self):
         return self.process.poll() is None
@@ -191,7 +249,9 @@ class Browser:
     def send(self, method, session=None, **params):
         number = self.post(method, session, **params)
         # An open dialog holds back the answer to the click that caused it.
-        self.wait(lambda: number in self.replies or session and self.dialogs.get(session), "The page did not respond. Reload it or try again.")
+        # So does a page load that waits for the owner.
+        self.wait(lambda: number in self.replies or session and self.dialogs.get(session) or method in ("Page.navigate", "Page.reload")
+                  and any(row.get("frame") == self.tabs.get(session, {}).get("id") for row in self.held.values()), "The page did not respond. Reload it or try again.")
         with self.changed:
             reply = self.replies.pop(number, {})
         if "error" in reply:
@@ -225,12 +285,36 @@ class Browser:
             self.tabs[session] = {"id": info["targetId"], "url": info["url"], "title": info["title"]}
             for domain in ("Page", "Runtime", "Network", "Log"):
                 self.post(domain + ".enable", session)
+            self.post("Runtime.runIfWaitingForDebugger", session)
             self.show(session)
+        elif name == "Target.attachedToTarget":
+            info, session = data["targetInfo"], data["sessionId"]
+            if info["type"] in ("service_worker", "shared_worker"):
+                self.post("Runtime.enable", session)
+                if info["url"].startswith("chrome-extension://"):
+                    self.guard = session
+                else:
+                    self.workers[session] = info["type"]
+                    self.live = self.live or not self.gated
+                    return
+            self.post("Runtime.runIfWaitingForDebugger", session)
+        elif name == "Runtime.executionContextCreated" and session in self.workers:
+            # At every start: Chrome keeps the session when it restarts a worker, and the worker waits again.
+            if self.gated:
+                self.post("Runtime.evaluate", session, expression=WORKER % json.dumps(sorted(self.opened)))
+            self.post("Runtime.runIfWaitingForDebugger", session)
+        elif name == "ServiceWorker.workerVersionUpdated":
+            self.versions.update({v["versionId"]: v["runningStatus"] for v in data["versions"] if not v["scriptURL"].startswith("chrome-extension:")})
+        elif name == "Page.frameAttached":
+            self.subframes.append(data["frameId"])
+        elif name == "Page.frameNavigated" and "parentId" not in data["frame"] and session in self.tabs:
+            self.tabs[session]["loads"] = self.tabs[session].get("loads", 0) + 1
         elif name == "Target.targetInfoChanged":
             for tab in self.tabs.values():
                 if tab["id"] == data["targetInfo"]["targetId"]:
                     tab.update(url=data["targetInfo"]["url"], title=data["targetInfo"]["title"])
         elif name == "Target.detachedFromTarget":
+            self.workers.pop(data["sessionId"], None)
             self.tabs.pop(data["sessionId"], None)
             self.dialogs.pop(data["sessionId"], None)
             if self.active == data["sessionId"]:
@@ -242,16 +326,28 @@ class Browser:
             if session == self.active:
                 self.frames.put(base64.b64decode(data["data"]))
         elif name == "Fetch.requestPaused":
-            request = data["request"]
-            if self.gated and request["method"].upper() not in READS:
+            request, frame = data["request"], data.get("frameId")
+            page = data.get("resourceType") == "Document" and frame not in self.subframes
+            reads = request["method"].upper() in READS
+            # The owner's own address, also when the site forwards it.
+            if reads and page and (request["url"] in self.expected or data.get("redirectedRequestId") in self.passed):
+                self.expected.discard(request["url"])
+                self.passed.append(data["requestId"])
+            elif self.gated and (not reads or acts(request["url"], data.get("resourceType"), page) or page and self.gated == "every_page"
+                                 and request["url"].startswith("http")):
                 self.held[data["requestId"]] = {"id": data["requestId"], "method": request["method"], "url": shown(request["url"]), "at": time.monotonic(),
-                                                "body": adm_live.clean(request.get("postData", ""))[:300]}
-            else:
-                self.post("Fetch.continueRequest", requestId=data["requestId"])
+                                                "body": adm_live.clean(request.get("postData", "") or urllib.parse.urlsplit(request["url"]).query)[:300],
+                                                "frame": frame if page else None}
+                return
+            self.post("Fetch.continueRequest", requestId=data["requestId"])
         elif name == "Page.javascriptDialogOpening":
             self.dialogs[session] = data["message"][:300] or data["type"]
         elif name == "Page.javascriptDialogClosed":
             self.dialogs.pop(session, None)
+        elif name == "Runtime.consoleAPICalled" and (session == self.guard or session in self.workers):
+            text = str(data["args"][0].get("value", "")) if data["args"] else ""
+            if found := re.fullmatch(r"adm-live (\d+) (\S+)", text):
+                self.connection(int(found[1]), found[2])
         elif name == "Runtime.consoleAPICalled":
             self.note(session, data["type"], " ".join(str(a.get("value", a.get("description", a["type"]))) for a in data["args"]))
         elif name == "Runtime.exceptionThrown":
@@ -270,19 +366,88 @@ class Browser:
         elif name == "Network.loadingFailed" and data["requestId"] in self.requests:
             self.requests[data["requestId"]].update(status="failed", error=data["errorText"][:120])
 
-    def gate(self, on):
-        """Hold what a page sends, not what a button says. On the browser itself, so frames, workers and beacons are covered too."""
+    def connection(self, rule, url):
+        """Chrome used one of the rules for a live connection."""
+        origin = site(url)
+        if not self.gated:
+            self.live = True
+        elif rule == 1 and origin not in self.refused | self.opened:
+            self.held.setdefault("live:" + origin, {"id": "live:" + origin, "method": "LIVE", "url": origin, "at": time.monotonic(), "frame": None,
+                                                    "body": "A live connection. Once it is open, ADM cannot hold single messages."})
+
+    def rules(self):
+        kinds = ["websocket", "webtransport"]
+        found = [{"id": 1, "priority": 1, "action": {"type": "block" if self.gated else "allow"}, "condition": {"urlFilter": "*", "resourceTypes": kinds}}]
+        found += [{"id": number, "priority": 2, "action": {"type": "allow"}, "condition": {"urlFilter": f"|{origin}/", "resourceTypes": kinds}}
+                  for number, origin in enumerate(sorted(self.opened), 2)]
+        script = "chrome.declarativeNetRequest.getSessionRules().then(old => chrome.declarativeNetRequest.updateSessionRules({removeRuleIds: old.map(r => r.id), addRules: %s})).then(() => 'set')"
+        deadline = time.monotonic() + 5
+        while self.send("Runtime.evaluate", self.guard, awaitPromise=True, returnByValue=True, expression=script % json.dumps(found)).get("result", {}).get("value") != "set":
+            if time.monotonic() > deadline:
+                raise ValueError("Chrome refused the rules for live connections")
+            time.sleep(.05)  # Right after the start the extension is not ready.
+
+    def restart_workers(self):
+        """A service worker keeps its connections and what it was started with, so it has to start again. Not ADM's own."""
         with self.changed:
-            self.gated = on
-            late = [ident for ident, row in self.held.items() if not on or time.monotonic() - row["at"] > HOLD]
+            ours = "service_worker" in self.workers.values()
+            self.versions.clear()
+        if not self.active or not ours:
+            return
+        self.send("ServiceWorker.enable", self.active)
+        running = lambda: [ident for ident, state in self.versions.items() if state != "stopped"]
+        self.wait(lambda: self.versions, "ADM could not check the background workers of this page. Close the browser and open it again.", timeout=5)
+        for ident in running():
+            self.post("ServiceWorker.stopWorker", self.active, versionId=ident)
+        self.wait(lambda: not running(), "A background worker of this page did not stop. Close the browser and open it again.", timeout=10)
+        self.send("ServiceWorker.disable", self.active)
+
+    def gate(self, given):
+        """Hold what a page sends, not what a button says. On the browser itself, so frames, workers and beacons are covered too.
+        Returns whether an agent may act."""
+        mode = given.get("changes", "ask") if given["sites"] else None
+        mode, mark = None if mode == "allow" else mode, given["until"]
+        with self.changed:
+            fresh = (mode, mark) != (self.gated, self.mark)
+            starts = bool(mode) and not self.gated
+            late = [ident for ident, row in self.held.items() if not mode or time.monotonic() - row["at"] > HOLD]
+            self.gated = mode  # Requests wait from here on.
         for ident in late:
             self.decide(ident, False)
+        if mode and not self.guard:
+            return False
+        if fresh:
+            self.opened.clear(), self.refused.clear()
+            if self.guard:
+                self.rules()
+                self.restart_workers()
+                if starts and self.live:
+                    self.renew()
+            self.mark = mark
+        return True
+
+    def renew(self):
+        """Reload pages that may still hold a connection from before the hand-over."""
+        with self.changed:
+            pages = {session: tab.get("loads", 0) for session, tab in self.tabs.items() if tab["url"].startswith("http")}
+            self.expected.update(self.tabs[session]["url"].split("#")[0] for session in pages)
+        for session in pages:
+            self.post("Page.reload", session)
+        self.wait(lambda: all(s not in self.tabs or self.tabs[s].get("loads", 0) > count for s, count in pages.items()),
+                  "A page with a live connection did not reload. Reload it in ADM, then hand over again.")
+        self.live = False
 
     def decide(self, ident, allow):
         with self.changed:
             row = self.held.pop(ident, None)
         if row is None:
             raise ValueError("This request is no longer waiting")
+        if row["method"] == "LIVE":
+            (self.opened if allow else self.refused).add(row["url"])
+            if allow and self.gated:
+                self.rules()
+                self.restart_workers()
+            return row
         self.post("Fetch.continueRequest" if allow else "Fetch.failRequest", requestId=ident, **({} if allow else {"errorReason": "BlockedByClient"}))
         return row
 
@@ -300,11 +465,21 @@ class Browser:
 
     def refresh(self):
         """Chrome does not announce every title or address change, so read them when they matter."""
-        found = {t["targetId"]: t for t in self.send("Target.getTargets")["targetInfos"]}
+        for _ in range(40):  # Empty for a moment while a page changes. Never fall back to the old address: agents are judged by it.
+            found = {t["targetId"]: t for t in self.send("Target.getTargets")["targetInfos"]}
+            if self.active not in self.tabs or found.get(self.tabs[self.active]["id"], {}).get("url"):
+                break
+            time.sleep(.05)
         with self.changed:
             for tab in self.tabs.values():
                 if tab["id"] in found:
                     tab.update(url=found[tab["id"]]["url"], title=found[tab["id"]]["title"])
+
+    def expect(self, url):
+        """The owner typed this address."""
+        parts = urllib.parse.urlsplit(url)
+        with self.changed:
+            self.expected = {urllib.parse.urlunsplit((parts.scheme, parts.netloc.lower(), parts.path or "/", parts.query, ""))}
 
     def script(self, source):
         tab = self.tabs[self.active]
@@ -339,6 +514,9 @@ class Browser:
     def quit(self):
         self.frames.stop_event.set()
         if self.running():
+            if self.guard:  # The owner's own sign-in window uses the same profile.
+                with contextlib.suppress(ValueError):
+                    self.send("Extensions.uninstall", id=self.extension)
             self.post("Browser.close")  # Lets Chrome save cookies.
             try:
                 self.process.wait(timeout=8)
@@ -395,11 +573,12 @@ class Sessions:
             return {"state": "owner_window", "tabs": [], "dialog": None, "control": given, "held": 0 if agent else []}
         if not browser or not browser.running():
             return {"state": "closed", "tabs": [], "dialog": None, "control": given, "held": 0 if agent else []}
-        browser.gate(bool(given["sites"]) and given.get("changes") != "allow")
+        with contextlib.suppress(ValueError):  # allow() reports it to the agent that would act.
+            browser.gate(given)
         browser.refresh()
         with browser.changed:
-            held = [{k: v for k, v in row.items() if k != "at"} for row in browser.held.values()]
-            tabs = [{**tab, "active": session == browser.active} for session, tab in browser.tabs.items()]
+            held = [{k: v for k, v in row.items() if k not in ("at", "frame")} for row in browser.held.values()]
+            tabs = [{**{k: v for k, v in tab.items() if k != "loads"}, "active": session == browser.active} for session, tab in browser.tabs.items()]
             dialog = browser.dialogs.get(browser.active)
         if agent:
             tabs = [{**tab, "url": shown(tab["url"])} for tab in tabs if site(tab["url"]) in given["sites"]]
@@ -417,8 +596,8 @@ class Sessions:
             raise ValueError(f"Only the owner can use {operation}.")
         if "url" in fields and site(address(fields["url"])) not in sites:
             raise ValueError("This site is not on the list the owner gave you. Ask the owner to add it.")
-        if browser and browser.running():
-            browser.gate(control(project).get("changes") != "allow")  # Before the agent can cause anything.
+        if browser and browser.running() and not browser.gate(control(project)):  # Before the agent can cause anything.
+            raise ValueError("This Chrome cannot hold live connections for your approval, so agents cannot use it while changes wait for you. Update Google Chrome.")
         if operation in LEAVING:
             return
         if not browser or not browser.running():
@@ -468,7 +647,7 @@ class Sessions:
         if window and window.poll() is None:
             raise ValueError("Finish signing in first, then choose Done signing in.")
         if operation == "open":
-            return self.start(project, address(fields["url"]))
+            return self.start(project, address(fields["url"]), agent)
         if not browser or not browser.running():
             raise ValueError("Open the browser first")
         if operation == "close":
@@ -489,17 +668,21 @@ class Sessions:
             raise ValueError("Open the browser again")
         return self.page(browser, operation, fields, agent)
 
-    def start(self, project, url):
+    def start(self, project, url, agent=False):
         browser = self.items.get(project)
         if not browser or not browser.running():
             browser = self.items[project] = Browser(project)
-            given = control(project)
-            browser.gate(bool(given["sites"]) and given.get("changes") != "allow")
+            if not browser.gate(control(project)) and agent:
+                raise ValueError("This Chrome cannot hold live connections. Update Google Chrome.")
+        if not agent:
+            browser.expect(url)
         if url != "about:blank":
             browser.send("Page.navigate", browser.active, url=url)
         return None
 
     def page(self, browser, operation, fields, agent):
+        if not agent and "url" in fields:
+            browser.expect(address(fields["url"]))
         if operation == "navigate":
             browser.send("Page.navigate", browser.active, url=address(fields["url"]))
         elif operation == "new_tab":

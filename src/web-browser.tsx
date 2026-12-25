@@ -6,8 +6,9 @@ import {ModuleTitle} from './module-guide';
 import {NavIcon} from './nav-icon';
 
 type Tab = {id: string; url: string; title: string; active: boolean};
+type Changes = 'ask' | 'every_page' | 'allow';
 type Held = {id: string; method: string; url: string; body: string};
-type Status = {held: Held[]; state: 'closed' | 'open' | 'owner_window'; tabs: Tab[]; dialog: string | null; control: {sites: string[]; until: number; changes?: 'ask' | 'allow'}; size?: [number, number]; view?: string};
+type Status = {held: Held[]; state: 'closed' | 'open' | 'owner_window'; tabs: Tab[]; dialog: string | null; control: {sites: string[]; until: number; changes?: Changes}; size?: [number, number]; view?: string};
 type Element = {ref: number; tag: string; role?: string; type?: string; name: string};
 type Panel = {messages?: {level: string; text: string}[]; requests?: {method: string; url: string; type: string; status: number | string | null; ms?: number}[]; elements?: Element[]};
 const name = (tab?: Tab) => tab && tab.url !== 'about:blank' && tab.title || 'New tab';
@@ -18,7 +19,7 @@ export function WebBrowser({project}: {project: Project}) {
   const [address, setAddress] = useState('');
   const [editing, setEditing] = useState(false);
   const [sites, setSites] = useState('');
-  const [free, setFree] = useState(false);
+  const [changes, setChanges] = useState<Changes>('ask');
   const [panel, setPanel] = useState<keyof typeof panels | ''>('');
   const [details, setDetails] = useState<Panel>();
   const [busy, setBusy] = useState(false);
@@ -71,9 +72,9 @@ export function WebBrowser({project}: {project: Project}) {
     if (chosen) setDetails(await call(chosen).then(value => value as unknown as Panel).catch(() => undefined));
   };
   const agents = async (list: string[]) => {
-    if (list.length && !await confirmAction(`Let agents use this browser on ${list.join(', ')} for four hours? They act with whatever this profile is signed in to. They cannot use sign-in or CAPTCHA pages. ${free ? 'They can save, send and delete there without asking you.' : 'ADM holds every request that could change something until you allow it.'}`)) return;
+    if (list.length && !await confirmAction(`Let agents use this browser on ${list.join(', ')} for four hours? They act with whatever this profile is signed in to. They cannot use sign-in or CAPTCHA pages. ${changes === 'allow' ? 'They can save, send and delete there without asking you.' : 'ADM holds what could change something until you allow it, live connections included.'} Pages with an open live connection reload.`)) return;
     setBusy(true); setError('');
-    try {await adm('web_browser_agents', {project: project.id, sites: list, changes: free ? 'allow' : 'ask'}); await call('status'); setSites('');}
+    try {await adm('web_browser_agents', {project: project.id, sites: list, changes}); await call('status'); setSites('');}
     catch (reason) {setError(String(reason));} finally {setBusy(false);}
   };
   const given = status?.control.sites ?? [];
@@ -112,9 +113,9 @@ export function WebBrowser({project}: {project: Project}) {
       <button onClick={() => void run('dialog', {accept: true})}>OK</button><button onClick={() => void run('dialog', {accept: false})}>Cancel</button></div>}
     {open && status.held.length > 0 && <div className="banner" role="alert" aria-label="Changes waiting for you"><div>
       <strong>{status.held.length === 1 ? 'A change is waiting for you' : `${status.held.length} changes are waiting for you`}</strong>
-      <small>The page wants to send this. ADM blocks it after three minutes.</small>
-      {status.held.map(row => <div className="setting-row" key={row.id}><div className="held-change"><code>{row.method} {row.url}</code>{row.body && <small>{row.body}</small>}</div>
-        <div className="actions"><button onClick={() => void run('decide', {request: row.id, allow: true})}>Allow once</button>
+      <small>Nothing is sent until you allow it. ADM blocks it after three minutes.</small>
+      {status.held.map(row => <div className="setting-row" key={row.id}><div className="held-change"><code>{row.method === 'LIVE' ? 'Live connection to' : row.method} {row.url}</code>{row.body && <small>{row.body}</small>}</div>
+        <div className="actions"><button onClick={() => void run('decide', {request: row.id, allow: true})}>{row.method === 'LIVE' ? 'Allow until you take control back' : 'Allow once'}</button>
           <button onClick={() => void run('decide', {request: row.id, allow: false})}>Block</button></div></div>)}
     </div></div>}
     {open && status.view && <div ref={frame}>
@@ -136,11 +137,14 @@ export function WebBrowser({project}: {project: Project}) {
     {status && status.state !== 'owner_window' && <div className="shell-settings">
       <h3>Agent access</h3>
       {given.length ? <div className="actions"><button className="primary" disabled={busy} onClick={() => void agents([])}>Take control back</button>
-        <small>{status.control.changes === 'allow' ? 'Agents can use and change' : 'Changes wait for you. Agents can use'} {given.join(', ')} until {new Date(status.control.until * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}.</small></div>
+        <small>{status.control.changes === 'allow' ? 'Agents can use and change' : status.control.changes === 'every_page' ? 'Changes and page loads wait for you. Agents can use' : 'Changes wait for you. Agents can use'} {given.join(', ')} until {new Date(status.control.until * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}.</small></div>
         : <form className="actions" onSubmit={event => {event.preventDefault(); void agents((sites || suggestion).split(/[\s,]+/).filter(Boolean));}}>
           <input aria-label="Sites agents may use" placeholder={suggestion || 'http://localhost:5173'} value={sites} onChange={event => setSites(event.target.value)}/>
           <button disabled={busy || !(sites || suggestion).trim()}>Let agents browse</button>
-          <label className="toggle"><input type="checkbox" checked={free} onChange={event => setFree(event.target.checked)}/>Let agents make changes without asking</label>
+          <label>Wait for you <select value={changes} onChange={event => setChanges(event.target.value as Changes)}>
+            <option value="ask">When something can change</option>
+            <option value="every_page">Also before every page</option>
+            <option value="allow">Never: agents change things without asking</option></select></label>
           <small>Only you can use this browser.</small></form>}
     </div>}
   </section>;

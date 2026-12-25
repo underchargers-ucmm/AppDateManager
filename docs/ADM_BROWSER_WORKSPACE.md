@@ -4,7 +4,19 @@ A general browser inside ADM: real Google Chrome, shown in the Browser page, wit
 
 **Status, 2026-12-25.** Not installed. Run on the owner's Mac in real Chrome: 11 of 11 live checks at 850432f, including pages from Supabase, GitHub, Vercel, Expo and Google Cloud (up to the sign-in page, nobody signed in), and 20 of 21 browser tests at 6c5776f. The one that failed starts the helper as a separate process, which needs a socket that ADM's approved terminal blocks. Chrome ran there without its own sandbox, inside ADM's.
 
-**Changes wait for the owner.** After a hand-over, ADM holds requests that can change something (anything except GET, HEAD and OPTIONS), whatever the button is called, for up to 3 minutes. The owner can allow changes when handing over. Not held: WebSocket messages, and sites that change data through a GET request.
+**Changes wait for the owner.** After a hand-over, nothing in this list is sent until the owner allows it. After 3 minutes ADM blocks it.
+
+| What | How ADM decides |
+| --- | --- |
+| Requests other than GET, HEAD and OPTIONS | Always, whatever the button is called |
+| Live connections (WebSocket, WebTransport) | Always. The owner allows an address once, until control ends. ADM cannot hold single messages after that |
+| Any load of an address with an action in it, such as `/orders/7/delete` or `?action=archive` | By its words, also after a redirect |
+| A page address with a value ADM does not know, such as `?do=x` or `?token=...` | By its names |
+| Every page load | Only with "Also before every page" |
+
+Chrome itself refuses live connections, through a small extension that ADM loads into this profile and removes when the browser closes. Service and shared workers are outside its reach, so ADM starts them without the means to connect. Pages with a live connection reload at the hand-over. If Chrome cannot load the extension, agents get no access in this mode.
+
+**Limits.** A site that changes data when a plain address such as `/go/7` is loaded can only be stopped with "Also before every page", and not at all when a script loads that address in the background. WebRTC is not covered; it needs a server to set it up, and that request is.
 
 ## How it works
 
