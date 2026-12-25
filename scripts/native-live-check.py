@@ -305,6 +305,9 @@ def reasons(devices):
         except subprocess.TimeoutExpired:
             found.append(f"no answer in {timeout} s: {' '.join(map(str, argv[1:7]))}")
             raise ValueError("The device did not respond. Check it, then try again.") from None
+        if b"offline" in result.stderr or b"not found" in result.stderr:
+            found.append(f"off ADB for a moment: {' '.join(map(str, argv[1:7]))}")
+            raise devices.Offline(problem)
         if result.returncode:
             found.append(f"exit {result.returncode} after {time.monotonic() - began:.1f} s: {' '.join(map(str, argv[1:7]))} | {(result.stderr or result.stdout).decode(errors='replace').strip()[-200:]}")
             raise ValueError(problem)
@@ -354,7 +357,7 @@ def existing():
             for d in rows if not d["name"].startswith("ADM-check-")} if shutil.which("xcrun") else {}
     adb = shutil.which("adb") or str(pathlib.Path.home() / "Library/Android/sdk/platform-tools/adb")
     phones = sorted(line.split()[0] for line in run(adb, "devices").stdout.splitlines()[1:] if line.strip()) if os.access(adb, os.X_OK) else []
-    return {"simulators": sims, "android": [serial for serial in phones if serial != "emulator-5600"]}
+    return {"simulators": sims, "android": [serial for serial in phones if serial != "emulator-5570"]}
 
 
 def main():
@@ -411,12 +414,17 @@ def main():
                     made = run(adm_android.tool(env, "avdmanager"), "create", "avd", "-n", NAME, "-k", image, "-d", "pixel_6", input="no\n", env=env)
                     if made.returncode:
                         raise ValueError(made.stderr[-300:])
-                    emulator = subprocess.Popen([adm_android.tool(env, "emulator"), "-avd", NAME, "-port", "5600", "-no-snapshot", "-no-boot-anim", "-no-audio",
-                                                 "-no-window", "-memory", "2048"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    spoken = tempfile.TemporaryFile("w+", errors="replace")
+                    emulator = subprocess.Popen([adm_android.tool(env, "emulator"), "-avd", NAME, "-port", "5570", "-no-snapshot", "-no-boot-anim", "-no-audio",
+                                                 "-no-window", "-memory", "2048"], env=env, stdout=spoken, stderr=subprocess.STDOUT)
                     adb = adm_android.tool(env, "adb")
-                    check("Android: a new emulator starts", until(lambda: run(adb, "-s", "emulator-5600", "shell", "getprop", "sys.boot_completed").stdout.strip() == "1", 240, 2))
+                    started = until(lambda: run(adb, "-s", "emulator-5570", "shell", "getprop", "sys.boot_completed").stdout.strip() == "1", 240, 2)
+                    spoken.seek(0)
+                    check("Android: a new emulator starts", started, **({} if started else {"emulator": spoken.read()[-600:]}))
+                    if not started:
+                        continue
                     devices.assign(project, ["avd:" + NAME], env)
-                    run(adb, "-s", "emulator-5600", "shell", "am", "wait-for-broadcast-idle", timeout=180)  # Android restarts apps while it finishes its first start.
+                    run(adb, "-s", "emulator-5570", "shell", "am", "wait-for-broadcast-idle", timeout=180)  # Android restarts apps while it finishes its first start.
                     device(live, project, devices, "avd:" + NAME, "Android")
                     android_typing(live, project, devices, "avd:" + NAME, env, store)
             except Exception as error:  # Every part reports, and every part cleans up.
@@ -426,7 +434,7 @@ def main():
                 if simulator:
                     run("xcrun", "simctl", "shutdown", simulator), run("xcrun", "simctl", "delete", simulator)
                 if emulator:
-                    run(adm_android.tool(env, "adb"), "-s", "emulator-5600", "emu", "kill")
+                    run(adm_android.tool(env, "adb"), "-s", "emulator-5570", "emu", "kill")
                     with contextlib.suppress(subprocess.TimeoutExpired):
                         emulator.wait(timeout=30)
                     emulator.kill()

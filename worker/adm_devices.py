@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 
 import adm_host as host
 from adm_android import tool
@@ -23,6 +24,7 @@ ACTIONS = {"boot": (), "shutdown": (), "launch": (), "terminate": (), "screensho
 RUNTIME = re.compile(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+-\d+)(?:-.+)?")
 BUNDLE = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 IOS_ONLY = ("boot", "shutdown", "appearance", "install")  # Device Lab already starts, stops and installs verified APKs on Android.
+OFFLINE = 8  # Seconds to wait for a device that drops off ADB, which emulators do for a moment, most of all on ports above 5586.
 MAX_SCREEN = 16 * 1024 * 1024
 FAILED = {"launch": "The app did not start. Install the app on this device first, then launch it.",
           "install": "The simulator did not accept this app.",
@@ -37,7 +39,18 @@ def simctl(env, *args, timeout=30):
 
 
 def adb(env, serial, *args, timeout=30, problem="The Android device did not accept this action. Check that it is unlocked and connected."):
-    return output([tool(env, "adb"), "-s", serial, *args], env, problem, timeout)
+    deadline = time.monotonic() + OFFLINE
+    while True:
+        try:
+            return output([tool(env, "adb"), "-s", serial, *args], env, problem, timeout)
+        except Offline:  # The command never reached the device, so asking again cannot do it twice.
+            if time.monotonic() > deadline:
+                raise ValueError(problem) from None
+            time.sleep(.3)
+
+
+class Offline(ValueError):
+    pass
 
 
 def output(argv, env, problem, timeout):
@@ -45,6 +58,8 @@ def output(argv, env, problem, timeout):
         result = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise ValueError("The device did not respond. Check it, then try again.") from None
+    if re.match(rb"(adb: |error: )*device ('[^']+' not found|offline)", result.stderr.strip()):
+        raise Offline(problem)
     if result.returncode:  # The raw message can contain app output.
         raise ValueError(problem)
     return result.stdout
