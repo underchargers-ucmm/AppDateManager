@@ -194,6 +194,16 @@ def device(live, project, devices, identifier, platform):
             if found := fields():
                 break
         check("Android: typing reaches the field", any(f["text"] == "Display" for f in found), attempt=attempt, fields=found)
+        devices.operate(project, "launch", identifier, {}, env)
+        time.sleep(2)
+        devices.set_agents(project, True)
+        try:
+            call("screenshot", agent=True)
+            print("     agent with the search app on top: sees it", flush=True)
+        except ValueError as error:
+            print("     agent with the search app on top:", error, "| front:", adb("shell", "dumpsys window | grep -m1 mCurrentFocus").strip(), flush=True)
+        devices.set_agents(project, False)
+        adb("shell", "am", "force-stop", "com.google.android.settings.intelligence")  # It belongs to another app, which agents must not see.
         call("button", name="home")
         devices.operate(project, "launch", identifier, {}, env)
         run(devices.tool(env, "adb"), "-s", driver.serial, "shell", "am", "start", "-a", "android.settings.SETTINGS")
