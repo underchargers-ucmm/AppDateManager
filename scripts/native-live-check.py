@@ -180,18 +180,20 @@ def device(live, project, devices, identifier, platform):
         time.sleep(4)
     else:
         adb = lambda *args: run(devices.tool(env, "adb"), "-s", driver.serial, *args).stdout
-        adb("shell", "am", "start", "-a", "android.settings.APP_SEARCH_SETTINGS")
 
         def fields():
             adb("shell", "uiautomator", "dump", "/sdcard/adm-check.xml")
             nodes = re.findall(r"<node [^>]*>", adb("shell", "cat", "/sdcard/adm-check.xml"))
             return [{k: (re.search(rf' {k}="([^"]*)"', n) or [0, ""])[1] for k in ("text", "focused", "package")} for n in nodes if "EditText" in n]
-        ready = until(lambda: any(f["focused"] == "true" for f in fields()), 20, 1)
-        call("type", text="Displayy")
-        call("key", key="Backspace")
-        time.sleep(1)
-        found = fields()
-        check("Android: typing reaches the field", any(f["text"] == "Display" for f in found), focused_first=bool(ready), fields=found)
+        for attempt in range(1, 4):  # A new emulator restarts this app once by itself while it finishes its first start.
+            adb("shell", "am", "start", "-a", "android.settings.APP_SEARCH_SETTINGS")
+            until(lambda: any(f["focused"] == "true" for f in fields()), 20, 1)
+            call("type", text="Displayy")
+            call("key", key="Backspace")
+            time.sleep(1)
+            if found := fields():
+                break
+        check("Android: typing reaches the field", any(f["text"] == "Display" for f in found), attempt=attempt, fields=found)
         call("button", name="home")
         devices.operate(project, "launch", identifier, {}, env)
         run(devices.tool(env, "adb"), "-s", driver.serial, "shell", "am", "start", "-a", "android.settings.SETTINGS")
