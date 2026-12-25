@@ -58,7 +58,8 @@ def output(argv, env, problem, timeout):
         result = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise ValueError("The device did not respond. Check it, then try again.") from None
-    if re.match(rb"(adb: |error: )*device ('[^']+' not found|offline)", result.stderr.strip()):
+    # "closed": Android restarts its ADB service soon after booting and turns new commands away.
+    if result.returncode and re.fullmatch(rb"(adb: |error: )+(device ('[^']+' not found|offline)|closed)", result.stderr.strip()):
         raise Offline(problem)
     if result.returncode:  # The raw message can contain app output.
         raise ValueError(problem)

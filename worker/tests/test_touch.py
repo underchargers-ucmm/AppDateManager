@@ -35,7 +35,7 @@ elif "screencap" in text: sys.stdout.buffer.write(bytes.fromhex(state["png"]))
 elif "dumpsys activity" in text: print("topResumedActivity=ActivityRecord{{1 u0 " + state["front"] + "/.Main t1}}")
 elif "dumpsys window" in text: print("mCurrentFocus=Window{{1 u0 " + state["front"] + "/.Main}}")
 elif "input tap" in text and state.get("offline", 0) > 0:
-    (home / "adb.json").write_text(json.dumps(dict(state, offline=state["offline"] - 1))); print("adb: device offline", file=sys.stderr); sys.exit(1)
+    (home / "adb.json").write_text(json.dumps(dict(state, offline=state["offline"] - 1))); print(state.get("said", "adb: device offline"), file=sys.stderr); sys.exit(1)
 elif "uiautomator dump" in text:
     if state.get("restless", 0) > 0: (home / "adb.json").write_text(json.dumps(dict(state, restless=state["restless"] - 1))); print("ERROR: could not get idle state."); (home / "dumped").unlink(missing_ok=True)
     else: (home / "dumped").touch()
@@ -261,6 +261,8 @@ class AndroidTests(Case):
         self.android(offline=2)
         self.do("click", x=50, y=20)
         self.assertEqual(len([c for c in self.calls("adb") if "tap" in c]), 3)
+        self.android(offline=1, said="error: closed")
+        self.do("click", x=50, y=20)
         self.android(offline=99)
         with patch.object(devices, "OFFLINE", .5), self.assertRaisesRegex(ValueError, "did not accept"):
             self.do("click", x=50, y=20)
