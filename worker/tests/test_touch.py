@@ -35,7 +35,7 @@ elif "dumpsys window" in text: print("mCurrentFocus=Window{{1 u0 " + state["fron
 elif "exec-out cat" in text: print('<hierarchy><node password="' + state["password"] + '"/></hierarchy>')
 elif "settings get system accelerometer_rotation" in text: print("1")
 elif "settings get" in text: print("null")
-elif "resolve-activity" in text: print("priority=0\n" + args[-1] + "/.Main" if state.get("installed", True) else "No activity found")
+elif "resolve-activity" in text: print("priority=0\\n" + args[-1] + "/.Main" if state.get("installed", True) else "No activity found")
 elif "pidof" in text: print("4242")
 elif "logcat" in text: print("I App: ready\\nI App: GET https://api.example.com/me?token=abc\\nI App: SECRET_KEY=hunter2hunter2")
 elif "screenrecord" in text:

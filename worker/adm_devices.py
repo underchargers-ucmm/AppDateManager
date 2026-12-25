@@ -196,7 +196,7 @@ def operate(project, action, identifier, fields, env, agent=False, authorize=Non
         elif action == "terminate":
             adb(env, device["serial"], "shell", "am", "force-stop", app)
         else:
-found = adb(env, device["serial"], "shell", "cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.LAUNCHER", app,
+            found = adb(env, device["serial"], "shell", "cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.LAUNCHER", app,
                         problem=FAILED["launch"]).decode(errors="replace").split()
             if not found or not re.fullmatch(re.escape(app) + r"/[A-Za-z0-9_.$]+", found[-1]):
                 raise ValueError(FAILED["launch"])
