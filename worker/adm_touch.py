@@ -138,10 +138,14 @@ def appium(env):
 
 class Iphone:
     def __init__(self, env, device, app):
-        self.env, self.udid, self.app, self.size = env, device["id"], app, (0, 0)
+        self.env, self.udid, self.app, self.pixels, self.points = env, device["id"], app, (0, 0), None
         self.input, self.server, self.session, self.stream = "starting", None, None, None
         self.stopped = threading.Event()
         threading.Thread(target=self.start, daemon=True).start()
+
+    @property
+    def size(self):
+        return self.points or self.pixels  # Appium works in points. Until it answers, only the picture's size is known.
 
     def start(self):
         try:
@@ -204,12 +208,11 @@ class Iphone:
 
     def measure(self):
         area = self.call("GET", self.session + "/window/rect")
-        self.size = (round(area["width"]), round(area["height"]))  # Appium works in points, not pixels.
+        self.points = (round(area["width"]), round(area["height"]))
 
     def picture(self):
         shot = devices.capture(self.env, {"platform": "ios", "id": self.udid})
-        if self.input != "ready":
-            self.size = (shot["width"], shot["height"])
+        self.pixels = (shot["width"], shot["height"])
         return devices.base64.b64decode(shot["png"])
 
     def gesture(self, points, duration):

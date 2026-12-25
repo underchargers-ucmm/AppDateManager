@@ -282,6 +282,14 @@ class IphoneTests(Case):
         tried = [b["capabilities"]["alwaysMatch"] for m, p, b in self.calls("appium") if p == "/session"]
         self.assertEqual([(c.get("appium:usePreinstalledWDA"), c.get("appium:prebuiltWDAPath")) for c in tried], [(True, str(runner)), (None, None)])
 
+    def test_a_picture_finishing_late_never_changes_the_touch_size(self):
+        self.ready()
+        driver = next(iter(self.screens.items.values())).driver
+        driver.input = "starting"  # The moment between measuring the screen and reporting ready.
+        driver.picture()
+        driver.input = "ready"
+        self.assertEqual(driver.size, (402, 874))
+
     def test_appiums_own_reason_is_shown_when_touch_cannot_start(self):
         self.iphone(refuse="xcodebuild failed with code 65\nstack trace")
         self.do("open", fake.TWO)
