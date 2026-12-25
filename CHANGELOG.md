@@ -7,7 +7,8 @@
 - Agents use devices and the browser only after the owner grants it and hands over control. They stop on password fields, sign-in pages and CAPTCHAs.
 - One large build at a time across all projects. Waiting work says why and starts by itself. ADM recognizes builds nobody declared, also outside ADM.
 - Agents can propose terminal boundaries for one project. ADM checks the repository, and the owner approves on the Mac.
-- None of this has run on a Mac yet.
+- A page change an agent starts waits for the owner, whatever the button is called.
+- Run on the owner's Mac, not installed. Results and open points: docs/DEVICE_LAB_UNIFIED.md and docs/ADM_BROWSER_WORKSPACE.md.
 
 ## 0.5.22 — Control Center Phase 1 (candidate)
 

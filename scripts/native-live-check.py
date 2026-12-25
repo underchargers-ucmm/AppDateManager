@@ -216,8 +216,15 @@ def device(live, project, devices, identifier, platform):
     devices.operate(project, "launch", identifier, {}, env)
     time.sleep(3)
     devices.set_agents(project, True)
-    shot = until(lambda: call("screenshot", agent=True), 20, 1)
-    check(f"{platform}: an agent sees the project's app after hand-over", shot, coordinates=(shot or {}).get("coordinates"))
+    refused = set()
+
+    def look():
+        try:
+            return call("screenshot", agent=True)
+        except ValueError as error:
+            refused.add(str(error)[:120])
+    shot = until(look, 20, 1)
+    check(f"{platform}: an agent sees the project's app after hand-over", shot, coordinates=(shot or {}).get("coordinates"), refused=sorted(refused))
     call("button", name="home")
     time.sleep(2)
     try:

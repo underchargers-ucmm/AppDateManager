@@ -31,7 +31,7 @@ Source audit of commit `c4fece6` (ADM 0.5.21), 2026-12-23. It was done from sour
 | Cloud sync and leases | Implemented | Leases need a signed-in cloud account. |
 | Regression Guard | Implemented | Protected features, pinned baseline. |
 | Releases and self-update | Implemented | Exact approvals, rollback. No unified view. |
-| Embedded browser workspace | Built, not on a Mac yet | [Browser workspace](ADM_BROWSER_WORKSPACE.md) |
+| Embedded browser workspace | Built, run on the Mac, not installed | [Browser workspace](ADM_BROWSER_WORKSPACE.md) |
 | Integration Manager, Backend Control Center | Missing | Supabase plan reader only. |
 | QA Studio | Incomplete | Scenarios and evidence exist. No defects, coverage or readiness report. |
 | Scheduler | Missing | Source polling only. |

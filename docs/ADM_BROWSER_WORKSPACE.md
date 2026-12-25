@@ -2,7 +2,9 @@
 
 A general browser inside ADM: real Google Chrome, shown in the Browser page, with one lasting profile per project. Code: `adm_web.py`, `adm_live.py`. Browser Lab and Web Lab stay as they are, for scripted tests.
 
-**Status, 2026-12-25.** Tested in real Chrome on Linux. Not run on a Mac yet, not installed.
+**Status, 2026-12-25.** Not installed. Run on the owner's Mac in real Chrome: 11 of 11 live checks at 850432f, including pages from Supabase, GitHub, Vercel, Expo and Google Cloud (up to the sign-in page, nobody signed in), and 20 of 21 browser tests at 6c5776f. The one that failed starts the helper as a separate process, which needs a socket that ADM's approved terminal blocks. Chrome ran there without its own sandbox, inside ADM's.
+
+**Changes wait for the owner.** After a hand-over, ADM holds requests that can change something (anything except GET, HEAD and OPTIONS), whatever the button is called, for up to 3 minutes. The owner can allow changes when handing over. Not held: WebSocket messages, and sites that change data through a GET request.
 
 ## How it works
 

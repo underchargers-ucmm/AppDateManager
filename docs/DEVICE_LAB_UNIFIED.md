@@ -2,7 +2,19 @@
 
 A general ADM feature for every project.
 
-**Status, 2026-12-25.** Built and tested on Linux against stand-ins for `simctl`, ADB and Appium. It has not run on a Mac yet and is not installed. `scripts/native-live-check.py` is the native test.
+**Status, 2026-12-25.** Not installed. Run on the owner's Mac on Dec 25 with a new simulator (iOS 27.2) and new emulators (Android 15), deleted afterwards. The 12 simulators and 5 emulators already there did not change.
+
+| | iPhone, 836851d | Android, f4e003b to a47846a (same product code) |
+| --- | --- | --- |
+| Result | 12 of 12 | Every check passed at least once. No single run passed all 12 |
+| Screen, then touch ready | 3 s, 33 s | 3 s, 3 s |
+| Pictures per second while swiping | 3 to 4 | 4 to 5 |
+
+Open on Android: typing arrived in 1 of 4 runs. In two, Android restarted Google's search app during the first start of the new emulator; a plain `adb input text` showed the same. In one, the text was missing and the cause is unknown. An agent was refused the project's own app in 1 of 7 runs, cause unknown, on the safe side. The check now prints ADM's reason.
+
+The check runs ADM's managers in one process, because ADM's approved terminal blocks the helper's socket. The helper as a separate process has run on Linux only. Physical phones were not tested. `scripts/native-live-check.py` repeats the check.
+
+Found on the Mac and fixed: simulators of model-specific iOS versions were hidden; Appium's normal start needs a socket that is closed here, so ADM starts the built helper itself, from its own folder; Android's video showed nothing, because one ffmpeg option dropped the only key frame.
 
 ## Live screens today
 

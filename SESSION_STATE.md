@@ -6,8 +6,12 @@
 - Local commits after bc18381 on feat/control-center-phase1. The owner approved pushing and native testing. Not installed, version not raised.
 - Devices: docs/DEVICE_LAB_UNIFIED.md. Browser: docs/ADM_BROWSER_WORKSPACE.md. Build slot and boundary proposals: docs/SMART_PERMISSIONS.md.
 - New grants, given to nobody by upgrading: `control_device`, `control_browser`. New tools: `get_devices`, `control_device`, `control_browser`.
-- **Validated on Linux only:** the worker suite, rendered desktop checks, and the browser in real Chrome. ADB, simctl and Appium were stand-ins.
-- Next: scripts/native-live-check.py on the Mac, then native acceptance on the final commit. ADM 0.5.22's host terminal is itself isolated, and Chrome and Xcode bring their own sandboxes, so parts of the native check may need another route.
+- **Linux:** 494 worker tests passed, 6 skipped, at 836851d; TypeScript and the rendered checks passed.
+- **Mac, Dec 25:** iPhone 12 of 12, browser 11 of 11 plus 20 of 21 tests, build queue 12 of 12 tests. Android: each check passed at least once, no single run passed all. Details in the two documents. Queue tests ran without ADM's inner sandbox, because macOS does not nest sandboxes; the outer one stayed on.
+- Not proven on the Mac: the live helper as a separate process, detection of builds outside ADM (the terminal cannot run ps), physical phones, native acceptance on the final commit.
+- Pushing failed: ADM's approved terminal cannot read the Keychain, and Claude's workspace has no push access. The commits are in /Users/a1/adm-candidate.
+- Early iPhone runs used Xcode's shared WebDriverAgent folder, which TSKR's Appium also uses. ADM now has its own folder.
+- Next: owner pushes; repeat the Android check; recorded QA scenarios and AI coordination.
 - Owner, Dec 25: phone approvals stay undeployed. ChatGPT also works in this project: agree on files before changing Device Lab, the queue or adm_live.
 
 ## 0.5.22 candidate — Control Center Phase 1 · 2026-12-23
