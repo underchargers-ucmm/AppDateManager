@@ -178,6 +178,14 @@ def device(live, project, devices, identifier, platform):
         run("xcrun", "simctl", "launch", identifier, "com.apple.mobilesafari")  # Settings does not rotate on iPhone.
         time.sleep(4)
     else:
+        adb = lambda *args: run(devices.tool(env, "adb"), "-s", driver.serial, *args).stdout
+        adb("shell", "am", "start", "-a", "android.settings.APP_SEARCH_SETTINGS")
+        time.sleep(4)
+        call("type", text="Displayy")
+        call("key", key="Backspace")
+        time.sleep(1)
+        adb("shell", "uiautomator", "dump", "/sdcard/adm-check.xml")
+        check("Android: typing reaches the field", 'text="Display"' in adb("shell", "cat", "/sdcard/adm-check.xml"))
         call("button", name="home")
         devices.operate(project, "launch", identifier, {}, env)
         run(devices.tool(env, "adb"), "-s", driver.serial, "shell", "am", "start", "-a", "android.settings.SETTINGS")
