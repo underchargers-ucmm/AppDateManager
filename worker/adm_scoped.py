@@ -136,7 +136,7 @@ def prepare(project, command, cwd):
 
 
 def running(project):
-    return [job for job in host.jobs(200) if job["project"] == project and job.get("scoped") and job["state"] == "running"]
+    return [job for job in host.jobs(200) if job["project"] == project and job.get("scoped") and job["state"] in host.LIVE]
 
 
 def start(project, command, cwd=None, name="", timeout=3600, needs_gib=0):
@@ -150,7 +150,7 @@ def run(project, command, cwd=None, timeout=120):
     """Same durable job, waited for. A slow command keeps running and can be read later."""
     job = start(project, command, cwd, timeout=max(integer(timeout, 1, 900, "Timeout seconds"), 1))
     deadline = time.monotonic() + timeout + 5
-    while job["state"] == "running" and time.monotonic() < deadline:
+    while job["state"] in host.LIVE and time.monotonic() < deadline:
         time.sleep(.1)
         job = host.job(job["id"])
     return job

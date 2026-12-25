@@ -1482,7 +1482,8 @@ def dev_run(project: str, command: str, cwd: str | None = None, timeout_seconds:
 def dev_job_start(project: str, command: str, cwd: str | None = None, name: str = "", timeout_seconds: int = 3600,
                   needs_gib: int = 0) -> dict:
     """Start a long scoped development command. It survives reconnects; read it with dev_job_read.
-    Set needs_gib for every large build. ADM runs one large build at a time across all projects."""
+    ADM runs one large build at a time. Large commands wait in state "waiting" and start by themselves; do not start them again.
+    Set needs_gib when the build needs that much disk space."""
     grant("scoped_terminal", project)
     import adm_scoped
     return adm_scoped.start(project, command, cwd, name, timeout_seconds, needs_gib)
@@ -1534,7 +1535,8 @@ def host_job_start(project: str, command: str, cwd: str | None = None, name: str
                    shell: Literal["zsh", "bash", "sh"] = "zsh", env: dict[str, str] | None = None,
                    timeout_seconds: int = 86400, needs_gib: int = 0) -> dict:
     """Start a durable background host command that survives MCP and tunnel restarts. It ends with the owner's window.
-    Set needs_gib for every large build. ADM runs one large build at a time across all projects."""
+    ADM runs one large build at a time. Large commands wait in state "waiting" and start by themselves; do not start them again.
+    Set needs_gib when the build needs that much disk space."""
     host_grant("host_terminal", project)
     left = policy.window_left(caller(), project, "host_terminal", policy.SESSION)
     return host.start_job(project, command, cwd, name, shell, env, min(timeout_seconds, left) if left else timeout_seconds,

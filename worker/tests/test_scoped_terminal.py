@@ -397,8 +397,9 @@ class ReservationTests(Case):
         with self.assertRaisesRegex(ValueError, "20.0 GiB is free"):
             host.start_job(self.a, "true", needs_gib=30)
         job = host.start_job(self.a, "sleep 20", shell_name="bash", needs_gib=15)
-        with self.assertRaisesRegex(ValueError, "large command is running"):
-            host.start_job(self.a, "true", needs_gib=1)
+        second = host.start_job(self.a, "true", shell_name="bash", needs_gib=1)
+        self.assertEqual(second["state"], "waiting")
+        host.cancel_job(self.a, second["id"])
         with store.database() as db:
             project = store.save_project(db, {**store.project_row(db, self.a), "min_free_gib": 8})
             number = store.queue(db, project, "build", {"sha": "a" * 40})

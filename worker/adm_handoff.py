@@ -59,8 +59,8 @@ def read(project, actor, session):
     now = time.time()
     others = [{key: other[key] for key in ("agent", "client", "tool", "at")} for name, other in activity.items()
               if name != session and now - other["at"] < RECENT]
-    commands = [{key: job.get(key) for key in ("id", "name", "command", "started", "scoped")}
-                for job in adm_host.jobs(50) if job["project"] == project and job["state"] == "running"]
+    commands = [{key: job.get(key) for key in ("id", "name", "command", "started", "scoped", "state", "detail")}
+                for job in adm_host.jobs(50) if job["project"] == project and job["state"] in adm_host.LIVE]
     mine = [{key: item[key] for key in ("id", "operation", "tool", "state", "expires")} for item in policy.requests(None, actor, project)
             if item["state"] in ("pending", "approved")]
     questions = [{"id": item["request_id"], "state": item["state"]} for item in bridge.status(project)["requests"]

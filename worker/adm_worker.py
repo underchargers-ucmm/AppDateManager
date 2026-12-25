@@ -927,7 +927,7 @@ def claim(once=False):
                               SELECT 1 FROM jobs AS parent WHERE parent.id=json_extract(candidate.request,'$.after_job')
                               AND parent.state='success'))
                             ORDER BY (kind='auto'),id""", (time.time(),)).fetchall():
-            shortage = adm_resources.shortage(job)
+            shortage = adm_resources.shortage(db, job)
             if shortage:
                 if job["detail"] != shortage:
                     db.execute("UPDATE jobs SET detail=? WHERE id=?", (shortage, job["id"]))

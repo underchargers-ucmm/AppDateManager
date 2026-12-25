@@ -27,6 +27,9 @@ class ResourceTests(unittest.TestCase):
             handle.start()
             self.addCleanup(handle.stop)
         self.free = 2 * GIB
+        handle = patch.object(resources, "processes", lambda: "")  # This computer may be building something.
+        handle.start()
+        self.addCleanup(handle.stop)
         handle = patch.object(resources.shutil, "disk_usage", lambda path: Usage(500 * GIB, 0, self.free))
         handle.start()
         self.addCleanup(handle.stop)
@@ -52,27 +55,104 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(worker.claim()["id"], build)
         self.assertEqual(self.job(build)["detail"], "")
 
-    def test_one_large_build_runs_at_a_time_across_projects(self):
-        """A queued build and a declared large command take turns, whichever started first."""
-        self.free = 200 * GIB
+    def wait_for(self, identifier, state):
+        deadline = time.monotonic() + 15
+        while (found := host.job(identifier))["state"] != state and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertEqual(found["state"], state, found)
+        return found
+
+    def other(self):
         with store.database() as db:
-            other = store.save_project(db, {"name": "TRIF", "repo": str(self.root), "adapter": "expo"})["id"]
-        command = host.start_job(other, "sleep 20", shell_name="bash", needs_gib=5)
-        self.addCleanup(host.cancel_job, other, command["id"])
+            return store.save_project(db, {"name": "TRIF", "repo": str(self.root), "adapter": "expo"})["id"]
+
+    def large(self, project, command="sleep 20", **extra):
+        job = host.start_job(project, command, shell_name="bash", needs_gib=1, **extra)
+        self.addCleanup(host.cancel_job, project, job["id"])
+        return job
+
+    def finish(self, number):
+        with store.database() as db:
+            db.execute("UPDATE jobs SET state='success' WHERE id=?", (number,))
+
+    def test_large_builds_take_turns_across_projects_and_start_by_themselves(self):
+        self.free = 200 * GIB
+        other = self.other()
+        first = self.large(other)
         build, tests = self.queue("build"), self.queue("tests")
         self.assertEqual(worker.claim()["id"], tests)
+        self.finish(tests)
         self.assertIsNone(worker.claim())
         self.assertIn("one large build at a time", self.job(build)["detail"])
         self.assertEqual([row["id"] for row in resources.snapshot()["waiting"]], [build])
-        with self.assertRaisesRegex(ValueError, "large command is running"):
-            host.start_job(self.project["id"], "true", shell_name="bash", needs_gib=1)
-        host.cancel_job(other, command["id"])
-        deadline = time.monotonic() + 10
-        while host.job(command["id"])["state"] == "running" and time.monotonic() < deadline:
-            time.sleep(.05)
+        host.cancel_job(other, first["id"])
         self.assertEqual(worker.claim()["id"], build)
-        with self.assertRaisesRegex(ValueError, "build is running"):
-            host.start_job(other, "true", shell_name="bash", needs_gib=1)
+        second = self.large(self.project["id"], "echo started")
+        self.assertEqual(second["state"], "waiting")
+        self.assertIn("queued build", host.job(second["id"])["detail"])
+        self.assertEqual([row["id"] for row in resources.snapshot()["waiting_commands"]], [second["id"]])
+        self.assertEqual(resources.snapshot({other})["waiting_commands"], [])  # Another project's command stays private.
+        self.finish(build)
+        self.assertIn("started", self.wait_for(second["id"], "exited")["output"])
+
+    def test_a_waiting_command_can_be_cancelled_and_never_runs(self):
+        self.free = 200 * GIB
+        build = self.queue("build")
+        worker.claim()
+        marker = self.root / "ran"
+        job = self.large(self.project["id"], f"touch {marker}")
+        self.assertEqual(host.cancel_job(self.project["id"], job["id"])["state"], "cancelled")
+        self.finish(build)
+        time.sleep(1.5)
+        self.assertFalse(marker.exists())
+
+    def test_waiting_does_not_stretch_the_owners_time_window(self):
+        """An approved host command must end when the owner's hour ends, also when it spent that hour waiting."""
+        self.free = 200 * GIB
+        self.queue("build")
+        worker.claim()
+        marker = self.root / "ran"
+        job = self.large(self.project["id"], f"touch {marker}", timeout=1)
+        self.wait_for(job["id"], "timed_out")
+        self.assertFalse(marker.exists())
+
+    def test_builds_nobody_declared_are_recognized_from_the_command(self):
+        for text in ("xcodebuild -scheme App build", "cd ios && xcodebuild archive", "./gradlew assembleRelease", "cd android; ./gradlew :app:bundleRelease --info",
+                     "npx expo run:ios", "exec nice -n 10 cargo build --release", "CI=1 npm run tauri build", "eas build --local -p ios", "pod install", "npx --no-install expo run:android"):
+            with self.subTest(text):
+                self.assertTrue(resources.heavy_command(text))
+        for text in ("xcodebuild -version", "xcodebuild test-without-building -xctestrun x", "grep xcodebuild log.txt", "ps ax | grep gradlew", "./gradlew --status",
+                     "npm test", "echo 'pod install'", "git commit -m 'cargo build'", "npx vite --port 5173", "eas build:list"):
+            with self.subTest(text):
+                self.assertFalse(resources.heavy_command(text))
+        self.free = 200 * GIB
+        self.queue("build")
+        worker.claim()
+        job = host.start_job(self.project["id"], "false && ./gradlew assembleRelease", shell_name="bash")
+        self.assertEqual(job["state"], "waiting")
+        host.cancel_job(self.project["id"], job["id"])
+        with self.assertRaisesRegex(ValueError, "host_job_start"):
+            host.run(self.project["id"], "false && ./gradlew assembleRelease", shell_name="bash")
+
+    def test_builds_started_outside_adm_are_seen_on_the_mac(self):
+        listing = lambda *rows: subprocess.CompletedProcess([], 0, stdout="\n".join(rows).encode())
+        build = "  812 05:10 /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -scheme TSKR build"
+        with patch.object(resources, "processes", lambda: listing(build).stdout.decode()):
+            self.assertEqual(resources.outside_build(), "Xcode")
+        for row in ("9204 06:22:25 /usr/bin/xcodebuild test-without-building -project x",  # Appium's helper runs for hours.
+                    "  77 09:00:00 /usr/bin/xcodebuild -scheme Old build", "  78 2-01:00:00 /usr/bin/xcodebuild build",
+                    "  90 01:00 java org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.4.1", "  91 00:01 vim xcodebuild.md"):
+            with self.subTest(row), patch.object(resources, "processes", lambda: row):
+                self.assertIsNone(resources.outside_build())
+        for row, name in (("5 00:09 java -cp w.jar org.gradle.wrapper.GradleWrapperMain assembleRelease", "Gradle"), ("6 00:09 /Users/a/.cargo/bin/rustc --crate-name x", "Rust")):
+            with patch.object(resources, "processes", lambda: row):
+                self.assertEqual(resources.outside_build(), name)
+        self.free = 200 * GIB
+        number = self.queue("build")
+        with patch.object(resources, "processes", lambda: build):
+            self.assertIsNone(worker.claim())
+            self.assertIn("Xcode build outside ADM", self.job(number)["detail"])
+        self.assertEqual(worker.claim()["id"], number)
 
     def test_small_commands_run_beside_a_build(self):
         self.free = 200 * GIB

@@ -24,41 +24,72 @@ def minimum(project):
     return project.get("min_free_gib", 4 if project["adapter"] in ANDROID else 1)
 
 
-def large_command():
-    """Is a command that declared a large build running outside the queue?"""
+NOT_A_BUILD = r"(?!.*\s(?:test-without-building|-version|-list|-showsdks|-showBuildSettings|-showdestinations|-runFirstLaunch)\b)"
+PROCESSES = (("Xcode", re.compile(r"(?:^|/)xcodebuild\b" + NOT_A_BUILD)),
+             ("Gradle", re.compile(r"org\.gradle\.(?:wrapper\.GradleWrapperMain|launcher\.GradleMain)\b(?!.*--(?:status|stop|version)\b)")),
+             ("Rust", re.compile(r"(?:^|/)(?:rustc |cargo (?:build|test|check|clippy|run|install)\b)")),
+             ("CocoaPods", re.compile(r"(?:^|/|\s)pod (?:install|update)\b")), ("Swift", re.compile(r"(?:^|/)swift-build\b")))
+# Only where a shell would start a program, so searching for the word "xcodebuild" is not a build.
+STARTS = r"(?:^|[;&|(\n])\s*(?:(?:exec|time|command|env|sudo|yarn|pnpm|bunx|nice(?: -n \d+)?|caffeinate(?: -\S+)*|npx(?: -\S+)*|npm (?:run|exec)(?: --)?|\w+=\S+)\s+)*(?:[\w.~/$-]*/)?"
+COMMAND = re.compile(STARTS + r"(?:xcodebuild\b" + NOT_A_BUILD.replace(".*", "[^;&|\n]*") + r"|gradlew?\b[^;&|\n]*\s:?[\w:-]*(?:assemble|bundle|build|connected|install|test)\w*"
+                     r"|cargo (?:build|test|check|clippy|run|install)\b|tauri build\b|expo run:|react-native (?:run|build)-|eas build\b[^;&|\n]*--local|pod (?:install|update)\b|swift build\b)")
+TOO_OLD = 3  # Hours. Something that runs longer is a server or a hung build, and must not hold the queue.
+
+
+def heavy_command(command):
+    return bool(COMMAND.search(command))
+
+
+def processes():
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        return subprocess.run(["/bin/ps", "-axo", "pid=,etime=,args="], capture_output=True, timeout=5).stdout.decode(errors="replace")
+    return ""
+
+
+def outside_build():
+    """The name of a build running on this computer, whoever started it."""
+    for line in processes().splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3:
+            clock = re.findall(r"\d+", parts[1])
+            if "-" in parts[1] or len(clock) == 3 and int(clock[0]) >= TOO_OLD:
+                continue
+            program = parts[2].split(" ", 1)[0]
+            name = next((name for name, pattern in PROCESSES if pattern.search(parts[2]) and (name in ("Gradle", "CocoaPods") or pattern.match(
+                program[program.rfind("/") + 1:] + parts[2][len(program):]))), None)
+            if name:
+                return name
+    return None
+
+
+def occupied(db):
+    """Who has the build slot, or None."""
     import adm_host
-    return any(job.get("needs_gib") and job["state"] == "running" for job in adm_host.jobs(100))
-
-
-def reserve(db, needs):
-    """Refuse a declared large command while another large build runs, or when its space is not there.
-    The caller holds the write lock that claim() also takes, so the two cannot start together."""
-    integer(needs, 0, 500, "Needed disk space (GiB)")
-    if not needs:
-        return
     if db.execute(f"SELECT 1 FROM jobs WHERE state='running' AND kind IN {HEAVY}").fetchone():
-        raise ValueError("A queued build is running. ADM runs one large build at a time. Start this when it finishes.")
-    if large_command():
-        raise ValueError("Another large command is running. ADM runs one large build at a time. Start this when it finishes.")
+        return "a queued build"
+    if any(job.get("large") and job["state"] == "running" for job in adm_host.jobs(100)):
+        return "another large command"
+    name = outside_build()
+    return f"{'an' if name == 'Xcode' else 'a'} {name} build outside ADM" if name else None
+
+
+def turn(db, needs=0):
+    """Why a large command should wait, or None. The caller holds the write lock that claim() also takes, so two cannot start together."""
+    reason = occupied(db)
+    if reason:
+        return f"{WAITING}{reason}. ADM runs one large build at a time. It starts by itself."
     free = shutil.disk_usage(ROOT).free / GIB
-    if free < needs:
-        raise ValueError(f"Not enough disk space: {free:.1f} GiB is free, this command needs {needs} GiB.")
+    return f"{WAITING}disk space: {free:.1f} GiB free, needs {needs} GiB. It starts when space is available." if free < needs else None
 
 
-def shortage(job):
+def shortage(db, job):
     """Why this queued job should wait, or None. The project's own minimum decides; estimates never block."""
     if job["kind"] not in HEAVY:
         return None
-    if large_command():
-        return WAITING + "another large build. ADM runs one large build at a time. It starts when that finishes."
-    need = minimum(json.loads(job["snapshot"]))
     try:
-        free = shutil.disk_usage(ROOT).free
+        return turn(db, minimum(json.loads(job["snapshot"])))
     except OSError:
         return None  # Preflight reports the real volume error with the job.
-    if free >= need * GIB:
-        return None
-    return f"{WAITING}disk space: {free / GIB:.1f} GiB free, needs {need} GiB. It starts when space is available."
 
 
 @contextlib.contextmanager
@@ -127,11 +158,14 @@ def snapshot(projects=None):
     visible = [row for row in rows if projects is None or row["project"] in projects]
     load = os.getloadavg()[0]
     import adm_host
+    commands = adm_host.jobs(100)
     return {"disk": disk, "memory": memory(), "cpu": {"cores": os.cpu_count(), "load_1m": round(load, 2)},
             "running": [row for row in visible if row["state"] != "queued"],
             "waiting": [row for row in visible if row["state"] == "queued" and row["detail"].startswith(WAITING)],
             "queued": len(rows), "other_projects_active": len(rows) - len(visible),
-            "host_jobs_running": sum(1 for job in adm_host.jobs(100) if job["state"] == "running"), "estimates": estimates}
+            "waiting_commands": [{k: job.get(k) for k in ("id", "project", "name", "detail")} for job in commands
+                                 if job["state"] == "waiting" and (projects is None or job["project"] in projects)],
+            "host_jobs_running": sum(1 for job in commands if job["state"] == "running"), "estimates": estimates}
 
 
 def places():

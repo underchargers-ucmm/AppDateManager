@@ -91,7 +91,7 @@ def terminal_mode():
 def stop_remote_activity():
     """Emergency stop: cancel host jobs and stop remote Terminal input. PTY sessions end at the broker's next check."""
     import adm_native_terminal as native
-    cancelled = [item["id"] for item in jobs(200) if item["state"] == "running"]
+    cancelled = [item["id"] for item in jobs(200) if item["state"] in LIVE]
     for identifier in cancelled:
         with contextlib.suppress(ValueError, OSError):
             cancel_job("owner", identifier)
@@ -535,6 +535,12 @@ def run(project, command, cwd=None, timeout=120, shell_name="zsh", env=None, std
     check_command(command)
     timeout = integer(timeout, 1, 900, "Timeout seconds")
     folder = directory(cwd)
+    import adm_resources
+    if adm_resources.heavy_command(command):
+        with database() as db:
+            reason = adm_resources.occupied(db)
+        if reason:
+            raise ValueError(f"This looks like a large build, and {reason} is running. Start it with host_job_start: it waits for its turn.")
     started = time.time()
     audit(project, "command", command=redact(command), cwd=str(folder))
     process = subprocess.Popen(guarded([shell(shell_name), "-lc", command], simulators=True), cwd=folder, env=environment(env),
@@ -556,6 +562,7 @@ def run(project, command, cwd=None, timeout=120, shell_name="zsh", env=None, std
 
 JOBS = "host-jobs"
 JOB_ID = re.compile(r"[a-f0-9]{16}")
+LIVE = ("waiting", "running")
 
 
 def job_dir():
@@ -569,16 +576,23 @@ def start_job(project, command, cwd=None, name="", shell_name="zsh", env=None, t
     check_command(command)
     timeout = integer(timeout, 1, 7 * 86400, "Timeout seconds")
     folder = pathlib.Path(cwd) if scoped else directory(cwd)
+    import adm_resources
+    integer(needs_gib, 0, 500, "Needed disk space (GiB)")
+    if needs_gib and (free := adm_resources.shutil.disk_usage(ROOT).free / adm_resources.GIB) < needs_gib:
+        raise ValueError(f"Not enough disk space: {free:.1f} GiB is free, this command needs {needs_gib} GiB.")
     argv, variables = scoped or (guarded([shell(shell_name), "-lc", command], simulators=True), environment(env))
     identifier = uuid.uuid4().hex[:16]
     meta = {"id": identifier, "project": project, "name": str(name)[:80], "command": redact(command),
             "cwd": str(folder), "started": time.time(), "state": "running", "timeout": timeout,
-            "scoped": scoped is not None, "needs_gib": needs_gib}
+            "scoped": scoped is not None, "needs_gib": needs_gib, "large": bool(needs_gib) or adm_resources.heavy_command(command)}
     base = job_dir() / identifier
-    import adm_resources
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        adm_resources.reserve(db, needs_gib)
+        if scoped:
+            import adm_scoped
+            meta["boundaries"] = adm_scoped.config(db, project)["revision"]
+        if meta["large"] and (reason := adm_resources.turn(db, needs_gib)):
+            meta.update(state="waiting", detail=reason)
         (base.with_suffix(".json")).write_text(json.dumps(meta))
     spec = base.with_suffix(".spec")
     spec.write_text(json.dumps({"argv": argv, "cwd": str(folder), "env": variables, "timeout": timeout}))
@@ -600,18 +614,51 @@ def update_job(identifier, **fields):
     return meta
 
 
+def wait_for_turn(identifier, meta, deadline):
+    """Return None once this command owns the build slot, or the state it ended in while waiting."""
+    import adm_resources
+    path = job_dir() / (identifier + ".json")
+    while True:
+        if json.loads(path.read_text()).get("cancelled"):
+            return "cancelled"
+        if deadline and time.time() >= deadline:
+            return "timed_out"
+        with contextlib.suppress(OSError), database() as db:
+            if meta["scoped"]:
+                import adm_scoped
+                now = adm_scoped.config(db, meta["project"])
+                if not now["enabled"] or now["revision"] != meta.get("boundaries"):
+                    return "cancelled"  # The owner changed what this command was allowed to do.
+            db.execute("BEGIN IMMEDIATE")
+            reason = adm_resources.turn(db, meta["needs_gib"])
+            if reason is None:
+                update_job(identifier, state="running", detail="", waited=round(time.time() - meta["started"]))
+                return None
+        if reason != meta.get("detail"):
+            meta = update_job(identifier, detail=reason)
+        time.sleep(1)
+
+
 def supervise(identifier):
     base = job_dir() / identifier
     spec = json.loads(base.with_suffix(".spec").read_text())
     base.with_suffix(".spec").unlink()
-    update_job(identifier, supervisor=os.getpid())
+    meta = update_job(identifier, supervisor=os.getpid())
+    # An owner-approved host command ends with the time it was given, so waiting uses that time up.
+    limit = spec["timeout"] if meta["scoped"] else meta["started"] + spec["timeout"] - time.time()
+    if meta["state"] == "waiting":
+        ended = wait_for_turn(identifier, meta, None if meta["scoped"] else meta["started"] + spec["timeout"])
+        if ended:
+            update_job(identifier, state=ended, finished=time.time())
+            return
+        limit = spec["timeout"] if meta["scoped"] else meta["started"] + spec["timeout"] - time.time()
     with os.fdopen(os.open(base.with_suffix(".log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "ab") as log:
         child = subprocess.Popen(spec["argv"], cwd=spec["cwd"], env=spec["env"], stdin=subprocess.DEVNULL,
                                  stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         update_job(identifier, pid=child.pid)
         state = "exited"
         try:
-            code = child.wait(timeout=spec["timeout"])
+            code = child.wait(timeout=max(1, limit))
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(child.pid, signal.SIGKILL)
@@ -639,7 +686,7 @@ def job(identifier, offset=0, limit=OUTPUT):
     if not path.is_file():
         raise ValueError("Unknown host job")
     meta = json.loads(path.read_text())
-    if (meta["state"] == "running" and time.time() - meta["started"] > 15
+    if (meta["state"] in LIVE and time.time() - meta["started"] > 15
             and not alive(meta.get("supervisor")) and not alive(meta.get("pid"))):
         meta = update_job(identifier, state="lost", finished=time.time())
     offset = integer(offset, 0, 2**62, "Output offset")
@@ -668,9 +715,18 @@ def jobs(limit=30):
 
 def cancel_job(project, identifier):
     meta = job(identifier, limit=1)
-    if meta["state"] != "running":
+    if meta["state"] not in LIVE:
         return meta
+    waiting = meta["state"] == "waiting"
     update_job(identifier, cancelled=True)
+    deadline = time.monotonic() + 5
+    while waiting and time.monotonic() < deadline:
+        meta = job(identifier, limit=1)
+        if meta["state"] not in LIVE:
+            audit(project, "cancel_job", job=identifier)
+            return meta
+        waiting = meta["state"] == "waiting"
+        time.sleep(.1)
     deadline = time.monotonic() + 3  # The supervisor records the process a moment after the job starts.
     while not meta.get("pid") and meta["state"] == "running" and time.monotonic() < deadline:
         time.sleep(.05)
