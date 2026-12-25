@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -180,12 +181,17 @@ def device(live, project, devices, identifier, platform):
     else:
         adb = lambda *args: run(devices.tool(env, "adb"), "-s", driver.serial, *args).stdout
         adb("shell", "am", "start", "-a", "android.settings.APP_SEARCH_SETTINGS")
-        time.sleep(4)
+
+        def fields():
+            adb("shell", "uiautomator", "dump", "/sdcard/adm-check.xml")
+            nodes = re.findall(r"<node [^>]*>", adb("shell", "cat", "/sdcard/adm-check.xml"))
+            return [{k: (re.search(rf' {k}="([^"]*)"', n) or [0, ""])[1] for k in ("text", "focused", "package")} for n in nodes if "EditText" in n]
+        ready = until(lambda: any(f["focused"] == "true" for f in fields()), 20, 1)
         call("type", text="Displayy")
         call("key", key="Backspace")
         time.sleep(1)
-        adb("shell", "uiautomator", "dump", "/sdcard/adm-check.xml")
-        check("Android: typing reaches the field", 'text="Display"' in adb("shell", "cat", "/sdcard/adm-check.xml"))
+        found = fields()
+        check("Android: typing reaches the field", any(f["text"] == "Display" for f in found), focused_first=bool(ready), fields=found)
         call("button", name="home")
         devices.operate(project, "launch", identifier, {}, env)
         run(devices.tool(env, "adb"), "-s", driver.serial, "shell", "am", "start", "-a", "android.settings.SETTINGS")
