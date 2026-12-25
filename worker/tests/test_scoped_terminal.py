@@ -390,20 +390,19 @@ class GuardProfileTests(Case):
 
 
 class ReservationTests(Case):
-    def test_running_commands_hold_their_declared_space(self):
+    def test_a_large_command_needs_its_declared_space_and_the_build_slot(self):
         import collections
         usage = collections.namedtuple("Usage", "total used free")
         self.replace(resources.shutil, "disk_usage", lambda path: usage(500 << 30, 0, 20 << 30))
-        with self.assertRaisesRegex(ValueError, "20.0 GiB is unreserved"):
+        with self.assertRaisesRegex(ValueError, "20.0 GiB is free"):
             host.start_job(self.a, "true", needs_gib=30)
         job = host.start_job(self.a, "sleep 20", shell_name="bash", needs_gib=15)
-        with self.assertRaisesRegex(ValueError, "5.0 GiB is unreserved"):
-            host.start_job(self.a, "true", needs_gib=6)
+        with self.assertRaisesRegex(ValueError, "large command is running"):
+            host.start_job(self.a, "true", needs_gib=1)
         with store.database() as db:
             project = store.save_project(db, {**store.project_row(db, self.a), "min_free_gib": 8})
             number = store.queue(db, project, "build", {"sha": "a" * 40})
         self.assertIsNone(worker.claim())
-        self.assertIn("beside 15 GiB in use", worker.call("job_status", {"id": number})["detail"])
         host.cancel_job(self.a, job["id"])
         self.assertEqual(worker.claim()["id"], number)
 

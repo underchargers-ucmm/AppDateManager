@@ -53,6 +53,7 @@
       "../worker/adm_scoped.py": "worker/adm_scoped.py",
       "../worker/adm_worker.py": "worker/adm_worker.py",
       "../worker/adm_ios.py": "worker/adm_ios.py",
+      "../worker/adm_simulator.py": "worker/adm_simulator.py",
       "../worker/adm_store.py": "worker/adm_store.py",
       "../worker/adm_sources.py": "worker/adm_sources.py",
       "../worker/adm_android.py": "worker/adm_android.py",

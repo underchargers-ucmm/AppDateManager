@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- iPhone simulators in Device Lab: assign one to a project, start it, open the app and watch its screen. Agents can use it only after the owner grants it and hands over control. Not yet checked on a Mac.
+- One large build at a time across all projects. A queued build and a command that declares a large build now wait for each other.
+
 ## 0.5.22 — Control Center Phase 1 (candidate)
 
 - **Changed on purpose:** a grant for the host terminal, host files or registering projects now lets an agent ask. The owner allows one call or one hour. Installing or rolling back ADM always asks.

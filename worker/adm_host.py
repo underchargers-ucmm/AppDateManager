@@ -569,15 +569,17 @@ def start_job(project, command, cwd=None, name="", shell_name="zsh", env=None, t
     check_command(command)
     timeout = integer(timeout, 1, 7 * 86400, "Timeout seconds")
     folder = pathlib.Path(cwd) if scoped else directory(cwd)
-    import adm_resources
-    adm_resources.reserve(needs_gib)
     argv, variables = scoped or (guarded([shell(shell_name), "-lc", command], simulators=True), environment(env))
     identifier = uuid.uuid4().hex[:16]
     meta = {"id": identifier, "project": project, "name": str(name)[:80], "command": redact(command),
             "cwd": str(folder), "started": time.time(), "state": "running", "timeout": timeout,
             "scoped": scoped is not None, "needs_gib": needs_gib}
     base = job_dir() / identifier
-    (base.with_suffix(".json")).write_text(json.dumps(meta))
+    import adm_resources
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        adm_resources.reserve(db, needs_gib)
+        (base.with_suffix(".json")).write_text(json.dumps(meta))
     spec = base.with_suffix(".spec")
     spec.write_text(json.dumps({"argv": argv, "cwd": str(folder), "env": variables, "timeout": timeout}))
     os.chmod(spec, 0o600)

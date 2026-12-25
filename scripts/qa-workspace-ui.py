@@ -15,11 +15,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zlib
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -37,11 +39,31 @@ SHIM = """window.__calls = []; window.__TAURI_INTERNALS__ = {invoke: async (comm
     return result.ok;}};"""
 
 
+def portrait(width, height):
+    row = b"\0" + b"\x30\x70\xb0" * width
+    chunk = lambda name, data: struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(row * height, 9)) + chunk(b"IEND", b""))
+
+
 class Fixture:
     def __init__(self, directory, root):
         self.dir, self.worker = Path(directory).resolve(), root / "worker" / "adm_worker.py"
         self.env = {**os.environ, "ADM_DATA_DIR": str(self.dir / "adm"), "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(self.dir)}
         self.repo = self.dir / "projects" / "mobile-app"
+        # A stand-in for Xcode's simctl, so no real simulator is touched.
+        sys.path[:0] = [str(root / "worker"), str(root / "worker/tests")]
+        import test_simulator as fake
+        self.simulators, tools = self.dir / "simulators.json", self.dir / "bin"
+        tools.mkdir()
+        self.simulators.write_text(json.dumps({"com.apple.CoreSimulator.SimRuntime.iOS-26-2": [
+            {"udid": fake.ONE, "name": "iPhone 17", "state": "Shutdown", "apps": ["com.example.shop"]},
+            {"udid": fake.TWO, "name": "iPhone Air", "state": "Booted", "lastBootedAt": "earlier"}]}))
+        (tools / "simctl.py").write_text(fake.XCRUN)
+        (tools / "xcrun").write_text(f"#!/bin/sh\nFAKE_SIMULATORS='{self.simulators}' FAKE_PNG=$(cat '{tools}/screen') exec '{sys.executable}' '{tools}/simctl.py' \"$@\"\n")
+        (tools / "screen").write_text(portrait(390, 844).hex())
+        (tools / "xcrun").chmod(0o755)
+        self.env["PATH"] = f"{tools}{os.pathsep}{os.environ['PATH']}"
 
     def adm(self, action, data=None):
         result = subprocess.run([sys.executable, str(self.worker), "call"], input=json.dumps({"action": action, "data": data or {}}),
@@ -449,8 +471,60 @@ def layout(page, fixture, out):
     expect(page.get_by_role("heading", name="Recent activity")).to_be_visible()
 
 
+def simulators(page, fixture, out):
+    nav(page, "Projects")
+    page.get_by_label("Project filter").select_option(fixture.mobile)
+    nav(page, "Device Lab")
+    page.get_by_role("tab", name="iPhone simulators").click()
+    panel = page.get_by_role("tabpanel", name="iPhone simulators")
+    expect(panel.get_by_text("Running, started outside ADM")).to_be_visible()
+    expect(panel.get_by_role("button", name="Let agents control")).to_have_count(0)  # Nothing assigned yet.
+    for name in ("iPhone 17", "iPhone Air"):
+        panel.get_by_role("button", name=f"Assign {name}").click()
+        expect(panel.get_by_role("button", name=f"Remove {name}")).to_be_visible()
+    calls = count(page, "simulators_control")
+    panel.get_by_role("button", name="Start", exact=True).dblclick()
+    expect(panel.get_by_text("Running, started by ADM")).to_be_visible()
+    assert count(page, "simulators_control") == calls + 1
+    expect(panel.get_by_role("button", name="Shut down")).to_have_count(1)  # Only the one ADM started.
+    panel.get_by_role("button", name="Open app").last.click()
+    expect(panel.get_by_role("alert")).to_contain_text("IOS_BUNDLE_IDENTIFIER")  # The error names what to fix.
+    panel.get_by_role("button", name="Show screen").first.click()
+    expect(panel.get_by_role("img")).to_be_visible(timeout=10000)
+    page.wait_for_function("document.querySelector('.physical-preview').naturalWidth === 390")
+    page.screenshot(path=out / "simulator-screen.png", full_page=True)
+    page.get_by_role("tab", name="Physical devices").click()  # A hidden view must stop capturing.
+    page.wait_for_timeout(1500)
+    calls = count(page, "simulators_control")
+    page.wait_for_timeout(2500)
+    assert count(page, "simulators_control") == calls
+    page.get_by_role("tab", name="iPhone simulators").click()
+    agents = lambda: fixture.ok("simulators_status", {"project": fixture.mobile})["agents"]
+    panel.get_by_role("button", name="Let agents control").click()
+    page.locator("dialog[open]").wait_for()
+    page.screenshot(path=out / "simulator-hand-over.png")
+    page.keyboard.press("Escape")
+    assert agents() is False
+    panel.get_by_role("button", name="Let agents control").click()
+    confirm(page)
+    expect(panel.get_by_text("Agents can now control the assigned simulators.")).to_be_visible()
+    assert agents() is True
+    panel.get_by_role("button", name="Take control back").click()
+    expect(panel.get_by_text("You have control. Agents can no longer see or use the simulators.")).to_be_visible()
+    assert agents() is False
+    for width, height in SIZES:
+        page.set_viewport_size({"width": width, "height": height})
+        fits(page, ("simulators", width))
+        if width == 680:
+            page.screenshot(path=out / "simulator-narrow.png", full_page=True)
+    page.set_viewport_size({"width": 1280, "height": 800})
+    panel.get_by_role("button", name="Hide screen").click()
+    panel.get_by_role("button", name="Shut down").click()
+    expect(panel.get_by_text("iPhone 17: shut down.")).to_be_visible()
+
+
 def checks(page, fixture, out):
-    for step in (replacement, editor, supervisor, approvals, layout):
+    for step in (replacement, editor, supervisor, approvals, simulators, layout):
         step(page, fixture, out)
         print("passed:", step.__name__)
 

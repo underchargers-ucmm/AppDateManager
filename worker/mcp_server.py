@@ -902,6 +902,34 @@ def standalone_qa(project: str, action: str, fields: dict | None = None):
 
 
 @read_tool
+def get_simulators(project: str) -> dict:
+    """List the iPhone simulators assigned to this project, their state, and whether the owner lets agents control them."""
+    scoped(project)
+    import adm_simulator
+    from adm_worker import configured_env
+    result = adm_simulator.status(project, configured_env())
+    return {**result, "simulators": [row for row in result["simulators"] if row["assigned"]]}
+
+
+@mcp.tool()
+def control_simulator(project: str, device: str, action: Literal["boot", "shutdown", "launch", "terminate", "screenshot", "appearance"],
+                      style: Literal["light", "dark"] | None = None):
+    """Control one assigned iPhone simulator, by its id from get_simulators. launch and terminate use the project's own app.
+    appearance needs style. ADM shuts down only a simulator it started. The owner can take control back at any time.
+    There is no touch or text input. Never ask the owner to sign in while you can take screenshots.
+    """
+    grant("control_simulator", project)
+    import adm_simulator
+    from adm_worker import configured_env
+    result = adm_simulator.operate(project, action, device, {"style": style} if style else {}, configured_env(), agent=True,
+                                   authorize=lambda db: permissions.authorize_job(db, project, caller(), "control_simulator"))
+    if action != "screenshot":
+        return [json.dumps(result)]
+    raw = base64.b64decode(result.pop("png"), validate=True)
+    return [json.dumps(result), Image(data=raw, format="png")]
+
+
+@read_tool
 def get_device_lab(project: str) -> dict:
     """List display profiles, network presets, display overrides and assigned test device status for a scoped project."""
     scoped(project)
@@ -1430,7 +1458,7 @@ def dev_run(project: str, command: str, cwd: str | None = None, timeout_seconds:
 def dev_job_start(project: str, command: str, cwd: str | None = None, name: str = "", timeout_seconds: int = 3600,
                   needs_gib: int = 0) -> dict:
     """Start a long scoped development command. It survives reconnects; read it with dev_job_read.
-    Set needs_gib for a large build so queued builds wait instead of filling the disk."""
+    Set needs_gib for every large build. ADM runs one large build at a time across all projects."""
     grant("scoped_terminal", project)
     import adm_scoped
     return adm_scoped.start(project, command, cwd, name, timeout_seconds, needs_gib)
@@ -1482,7 +1510,7 @@ def host_job_start(project: str, command: str, cwd: str | None = None, name: str
                    shell: Literal["zsh", "bash", "sh"] = "zsh", env: dict[str, str] | None = None,
                    timeout_seconds: int = 86400, needs_gib: int = 0) -> dict:
     """Start a durable background host command that survives MCP and tunnel restarts. It ends with the owner's window.
-    Set needs_gib for a large build so queued builds wait instead of filling the disk."""
+    Set needs_gib for every large build. ADM runs one large build at a time across all projects."""
     host_grant("host_terminal", project)
     left = policy.window_left(caller(), project, "host_terminal", policy.SESSION)
     return host.start_job(project, command, cwd, name, shell, env, min(timeout_seconds, left) if left else timeout_seconds,

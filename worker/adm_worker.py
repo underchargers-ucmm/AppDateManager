@@ -1877,6 +1877,15 @@ def call(action, data):
         if action == "device_lab_physical":
             return lab.save_physical(project["id"], data["serials"], env)
         return lab.wireless(env, data["operation"], data["host"], data["port"], data.get("code"))
+    if action in ("simulators_status", "simulators_assign", "simulators_agents", "simulators_control"):
+        import adm_simulator as simulator
+        if action == "simulators_status":
+            return simulator.status(data["project"], configured_env())
+        if action == "simulators_assign":
+            return simulator.assign(data["project"], data["simulators"], configured_env())
+        if action == "simulators_agents":
+            return simulator.set_agents(data["project"], data["allowed"])
+        return simulator.operate(data["project"], data["operation"], data["device"], data.get("fields", {}), configured_env())
     if action=="diagnostic_history":
         import adm_device_lab as lab
         return lab.history(data["project"],data["role"],10)

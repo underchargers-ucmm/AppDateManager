@@ -16,7 +16,7 @@ from adm_store import ROOT, database, integer, project_row, put_setting, setting
 GIB = 1024 ** 3
 HEAVY = ("build", "auto")
 KEEP = 10
-WAITING = "Waiting for disk space: "
+WAITING = "Waiting for "
 HOME = pathlib.Path.home()
 
 
@@ -24,33 +24,41 @@ def minimum(project):
     return project.get("min_free_gib", 4 if project["adapter"] in ANDROID else 1)
 
 
-def reserved():
-    """Space promised to commands running outside the queue."""
+def large_command():
+    """Is a command that declared a large build running outside the queue?"""
     import adm_host
-    return sum(job.get("needs_gib") or 0 for job in adm_host.jobs(100) if job["state"] == "running")
+    return any(job.get("needs_gib") and job["state"] == "running" for job in adm_host.jobs(100))
 
 
-def reserve(needs):
-    """Refuse a declared large command when the space is not there, before it starts competing with a build."""
+def reserve(db, needs):
+    """Refuse a declared large command while another large build runs, or when its space is not there.
+    The caller holds the write lock that claim() also takes, so the two cannot start together."""
     integer(needs, 0, 500, "Needed disk space (GiB)")
-    free = shutil.disk_usage(ROOT).free / GIB - (reserved() if needs else 0)
-    if needs and free < needs:
-        raise ValueError(f"Not enough disk space: {max(0, free):.1f} GiB is unreserved, this command needs {needs} GiB.")
+    if not needs:
+        return
+    if db.execute(f"SELECT 1 FROM jobs WHERE state='running' AND kind IN {HEAVY}").fetchone():
+        raise ValueError("A queued build is running. ADM runs one large build at a time. Start this when it finishes.")
+    if large_command():
+        raise ValueError("Another large command is running. ADM runs one large build at a time. Start this when it finishes.")
+    free = shutil.disk_usage(ROOT).free / GIB
+    if free < needs:
+        raise ValueError(f"Not enough disk space: {free:.1f} GiB is free, this command needs {needs} GiB.")
 
 
 def shortage(job):
     """Why this queued job should wait, or None. The project's own minimum decides; estimates never block."""
     if job["kind"] not in HEAVY:
         return None
+    if large_command():
+        return WAITING + "another large build. ADM runs one large build at a time. It starts when that finishes."
     need = minimum(json.loads(job["snapshot"]))
     try:
         free = shutil.disk_usage(ROOT).free
     except OSError:
         return None  # Preflight reports the real volume error with the job.
-    held = reserved()
-    if free >= (need + held) * GIB:
+    if free >= need * GIB:
         return None
-    return f"{WAITING}{free / GIB:.1f} GiB free, needs {need} GiB{f' beside {held} GiB in use by running commands' if held else ''}. It starts when space is available."
+    return f"{WAITING}disk space: {free / GIB:.1f} GiB free, needs {need} GiB. It starts when space is available."
 
 
 @contextlib.contextmanager

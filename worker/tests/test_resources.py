@@ -52,6 +52,35 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(worker.claim()["id"], build)
         self.assertEqual(self.job(build)["detail"], "")
 
+    def test_one_large_build_runs_at_a_time_across_projects(self):
+        """A queued build and a declared large command take turns, whichever started first."""
+        self.free = 200 * GIB
+        with store.database() as db:
+            other = store.save_project(db, {"name": "TRIF", "repo": str(self.root), "adapter": "expo"})["id"]
+        command = host.start_job(other, "sleep 20", shell_name="bash", needs_gib=5)
+        self.addCleanup(host.cancel_job, other, command["id"])
+        build, tests = self.queue("build"), self.queue("tests")
+        self.assertEqual(worker.claim()["id"], tests)
+        self.assertIsNone(worker.claim())
+        self.assertIn("one large build at a time", self.job(build)["detail"])
+        self.assertEqual([row["id"] for row in resources.snapshot()["waiting"]], [build])
+        with self.assertRaisesRegex(ValueError, "large command is running"):
+            host.start_job(self.project["id"], "true", shell_name="bash", needs_gib=1)
+        host.cancel_job(other, command["id"])
+        deadline = time.monotonic() + 10
+        while host.job(command["id"])["state"] == "running" and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertEqual(worker.claim()["id"], build)
+        with self.assertRaisesRegex(ValueError, "build is running"):
+            host.start_job(other, "true", shell_name="bash", needs_gib=1)
+
+    def test_small_commands_run_beside_a_build(self):
+        self.free = 200 * GIB
+        build = self.queue("build")
+        self.assertEqual(worker.claim()["id"], build)
+        small = host.start_job(self.project["id"], "true", shell_name="bash")
+        self.assertEqual(small["needs_gib"], 0)
+
     def test_a_waiting_build_can_be_cancelled(self):
         build = self.queue("build")
         self.assertIsNone(worker.claim())
