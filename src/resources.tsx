@@ -4,7 +4,7 @@ import {ModuleTitle} from './module-guide';
 
 type Work = {id: number; project: string; kind: string; detail: string};
 type Resources = {disk: {total_gib: number; free_gib: number} | null; memory: {total_gib: number; available_gib: number} | null;
-  cpu: {cores: number; load_1m: number}; running: Work[]; waiting: Work[]; host_jobs_running: number;
+  cpu: {cores: number; load_1m: number}; running: Work[]; waiting: Work[]; waiting_commands: {id: string; project: string; name: string; detail: string}[]; host_jobs_running: number;
   estimates: {project: string; minimum_free_gib: number; builds: number; peak_disk_gib: number | null; typical_minutes: number | null}[]};
 type Folder = {name: string; class: string; gib: number | null};
 const classes: Record<string, string> = {regenerable: 'Rebuilt when needed', protected: 'Keep', source: 'Source code', qa_evidence: 'QA evidence',
@@ -44,6 +44,7 @@ export function ResourceStatus({projects}: {projects: Project[]}) {
         <div><dt>Commands outside the queue</dt><dd>{data.host_jobs_running}</dd></div>
       </dl>
       {data.waiting.map(job => <p key={job.id} role="status"><strong>{name(job.project)} · job {job.id}</strong> {job.detail}</p>)}
+      {data.waiting_commands.map(job => <p key={job.id} role="status"><strong>{name(job.project)} · {job.name || 'command'}</strong> {job.detail}</p>)}
       <h3>Build needs</h3>
       <div className="table-scroll"><table><thead><tr><th>Project</th><th>Starts at</th><th>Most disk used</th><th>Typical time</th></tr></thead>
         <tbody>{data.estimates.map(row => <tr key={row.project}><td>{name(row.project)}</td><td>{row.minimum_free_gib} GiB free</td>

@@ -18,7 +18,7 @@ function differences(before: unknown, after: unknown, path = ''): Change[] {
   return [{field:path, before, after}];
 }
 const show = (value: unknown) => value === undefined ? 'Not set' : typeof value === 'string' ? value : JSON.stringify(value);
-const kindName: Record<string,string> = {permissions:'MCP permissions', project_access:'Project access', ai_workspace:'AI Workspace', worker:'Worker preferences', host_preferences:'Host preferences'};
+const kindName: Record<string,string> = {permissions:'MCP permissions', project_access:'Project access', ai_workspace:'AI Workspace', worker:'Worker preferences', host_preferences:'Host preferences', agent_terminal:'Agent terminal'};
 
 export function AdminSettingsReviews() {
   const [rows, setRows] = useState<Review[]>([]);

@@ -27,7 +27,7 @@ PORTABLE_READ = ("/System", "/usr/bin", "/bin", "/usr/lib", "/usr/libexec", "/us
                  "/opt/homebrew", "/usr/local/bin", "/usr/local/lib", "/usr/local/Cellar", "/usr/local/opt",
                  "/Library/Java/JavaVirtualMachines", "/Library/Developer/CommandLineTools",
                  "/Applications/Xcode.app/Contents/Developer", "/private/etc")
-PRIVATE_NAME = r"/(\.env[^/]*|\.npmrc|\.netrc|\.git-credentials|id_(rsa|ed25519)|[^/]+\.(p12|pem|jks|keystore))$"
+PRIVATE_NAME = r"/(\.env[^/]*|\.npmrc|\.netrc|\.git-credentials|id_(rsa|ed25519)|[^/]+\.(p12|p8|pem|jks|keystore|mobileprovision))$"
 # Public lists of certificate authorities share a private key's suffix. Git, curl and pip need them for HTTPS.
 PUBLIC_CA = r"(^/private/etc/ssl/cert\.pem|^/opt/homebrew/etc/(ca-certificates|openssl@[0-9.]+)/cert\.pem|cacert\.pem)$"
 # A repository's hooks and config run later, outside this sandbox, when the owner uses Git there.

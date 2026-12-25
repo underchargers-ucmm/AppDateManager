@@ -2,8 +2,12 @@
 
 ## Unreleased
 
-- iPhone simulators in Device Lab: assign one to a project, start it, open the app and watch its screen. Agents can use it only after the owner grants it and hands over control. Not yet checked on a Mac.
-- One large build at a time across all projects. A queued build and a command that declares a large build now wait for each other.
+- Live screens in Device Lab: see and use iPhone simulators, Android emulators and phones inside ADM, with rotation, recording and app logs.
+- Browser: a Chrome profile per project inside ADM, with tabs, console, network and elements. Signing in happens in an ordinary Chrome window that ADM and agents are disconnected from.
+- Agents use devices and the browser only after the owner grants it and hands over control. They stop on password fields, sign-in pages and CAPTCHAs.
+- One large build at a time across all projects. Waiting work says why and starts by itself. ADM recognizes builds nobody declared, also outside ADM.
+- Agents can propose terminal boundaries for one project. ADM checks the repository, and the owner approves on the Mac.
+- None of this has run on a Mac yet.
 
 ## 0.5.22 — Control Center Phase 1 (candidate)
 

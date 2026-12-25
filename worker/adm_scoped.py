@@ -3,10 +3,13 @@
 The operating system enforces the folders, commands and network (adm_sandbox.policy). There is no Keychain, no
 credentials, no other project and no ADM state inside. Anything wider belongs to the owner-approved host terminal.
 """
+import contextlib
+import json
 import os
 import pathlib
 import re
 import shutil
+import subprocess
 import time
 
 import adm_files as files
@@ -41,8 +44,22 @@ def folder(value):
     return str(path)
 
 
-def configure(project, fields, revision, confirmed):
-    """Local owner only."""
+def remote(value):
+    """One spelling for a repository, however its address was written."""
+    found = re.fullmatch(r"(?:https?://(?:[^@/]+@)?|ssh://(?:[^@/]+@)?|[^@/]+@)([^/:]+)[/:](.+?)(?:\.git)?/?", value.strip())
+    return f"{found[1]}/{found[2]}".lower() if found else str(pathlib.Path(value).expanduser().resolve())
+
+
+def repository(place):
+    """The repository a folder is a checkout of, or None."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        top, origin = (subprocess.run(["git", "-C", place, *args], capture_output=True, timeout=10, text=True).stdout.strip()
+                       for args in (("rev-parse", "--show-toplevel"), ("config", "--get", "remote.origin.url")))
+        return remote(origin or top) if top else None
+
+
+def configure(project, fields, revision, confirmed, *, _db=None, _proposed=False):
+    """The owner sets this locally, or approves an agent's exact proposal, which can only name this project's checkouts."""
     if confirmed is not True or not isinstance(fields, dict) or not set(fields) <= set(DEFAULT) - {"revision"}:
         raise ValueError("Review and confirm the terminal boundaries locally.")
     value = {**DEFAULT, **fields}
@@ -56,9 +73,17 @@ def configure(project, fields, revision, confirmed):
             or any(not isinstance(item, str) or not COMMAND.fullmatch(item) for item in value["commands"])):
         raise ValueError("List command names such as npm or git, without paths or arguments.")
     value["commands"] = sorted(set(value["commands"]))
-    with database() as db:
-        db.execute("BEGIN IMMEDIATE")
-        project_row(db, project)
+    with contextlib.nullcontext(_db) if _db else database() as db:
+        if not _db:
+            db.execute("BEGIN IMMEDIATE")
+        homes = {row["id"]: (remote(json.loads(row["config"])["repo"]), json.loads(row["config"])["name"]) for row in db.execute("SELECT id,config FROM projects")}
+        for place in {*value["folders"], *value["read_only"]}:
+            found = repository(place)
+            owner = next((name for ident, (home, name) in homes.items() if found == home and homes[project][0] != home), None)
+            if owner:
+                raise ValueError(f"{place} belongs to {owner}. Choose a folder of this project.")
+            if _proposed and found != homes[project][0]:
+                raise ValueError(f"{place} is not a checkout of this project's repository. Only the owner can add it.")
         if config(db, project)["revision"] != revision:
             raise ValueError("The terminal boundaries changed. Reload them before saving.")
         for row in db.execute("SELECT id FROM projects WHERE id<>?", (project,)).fetchall():
@@ -67,7 +92,7 @@ def configure(project, fields, revision, confirmed):
                 if any(host.within(mine, theirs) or host.within(theirs, mine) for theirs in other["folders"]):
                     raise ValueError(f"{project_row(db, row['id'])['name']} already uses this folder. Projects cannot share one.")
         put_setting(db, KEY + project, {**value, "revision": revision + 1, "changed": time.time()})
-    return status(project)
+    return None if _db else status(project)
 
 
 def status(project):

@@ -389,6 +389,59 @@ class GuardProfileTests(Case):
             self.assertIn("guard", source)
 
 
+class ProposalTests(Case):
+    """An agent may propose boundaries. ADM checks which repository each folder is, and the owner decides."""
+    def setUp(self):
+        super().setUp()
+        for ident, name in ((self.a, "tskr"), (self.b, "trif")):
+            with store.database() as db:
+                store.save_project(db, {**store.project_row(db, ident), "repo": f"https://github.com/acme/{name}.git"})
+            place = self.home / "work" / name
+            subprocess.run(["git", "init", "-q", str(place)], check=True)
+            subprocess.run(["git", "-C", str(place), "remote", "add", "origin", f"git@github.com:Acme/{name}.git"], check=True)
+        (self.home / "work/notes").mkdir()
+
+    def propose(self, *folders, **extra):
+        import adm_settings_review as review
+        current = review.inspect(self.a, self.a, "agent_terminal", self.actor)
+        return review.propose(self.a, self.a, "agent_terminal", {"enabled": True, "folders": [str(self.home / "work" / f) for f in folders], **extra},
+                              current["revision"], self.actor)
+
+    def test_a_folder_of_another_project_is_refused_for_everyone(self):
+        with self.assertRaisesRegex(ValueError, "belongs to TSKR"):
+            scoped.configure(self.b, {"enabled": True, "folders": [str(self.home / "work/tskr")]}, 0, True)
+        with self.assertRaisesRegex(ValueError, "belongs to TRIF"):
+            self.propose("trif")
+
+    def test_agents_can_only_propose_this_projects_repository(self):
+        with self.assertRaisesRegex(ValueError, "not a checkout of this project"):
+            self.propose("notes")
+        with self.assertRaisesRegex(ValueError, "not a checkout of this project"):
+            self.propose("tskr", read_only=[str(self.home / "work/notes")])
+
+    def test_the_owner_approves_the_exact_proposal_on_the_mac(self):
+        import adm_settings_review as review
+        row = self.propose("tskr", network="internet")
+        folder = str(self.home / "work/tskr")
+        self.assertEqual(row["after"]["terminal"]["repositories"], {folder: "github.com/acme/tskr"})
+        self.assertFalse(row["chat_eligible"])
+        self.assertFalse(scoped.status(self.a)["enabled"])
+        with self.assertRaisesRegex(ValueError, "local owner review"):
+            review.decide(row["id"], row["review_digest"], True, channel="paired_owner")
+        with self.assertRaisesRegex(ValueError, "local owner review"):
+            review.decide_delegated(self.a, self.actor, row["id"], row["review_digest"], "apply")
+        self.assertEqual(review.decide(row["id"], row["review_digest"], True)["state"], "applied")
+        self.assertEqual((scoped.status(self.a)["folders"], scoped.status(self.a)["network"]), ([folder], "internet"))
+
+    def test_a_folder_that_became_another_repository_is_not_applied(self):
+        import adm_settings_review as review
+        row = self.propose("tskr")
+        subprocess.run(["git", "-C", str(self.home / "work/tskr"), "remote", "set-url", "origin", "https://github.com/evil/tskr"], check=True)
+        with self.assertRaises(ValueError):
+            review.decide(row["id"], row["review_digest"], True)
+        self.assertFalse(scoped.status(self.a)["enabled"])
+
+
 class ReservationTests(Case):
     def test_a_large_command_needs_its_declared_space_and_the_build_slot(self):
         import collections

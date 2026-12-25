@@ -1653,7 +1653,7 @@ def get_adm_logs(project: str, source: str | None = None, offset: int | None = N
 
 
 @read_tool
-def get_adm_settings(project: str, kind: Literal["permissions", "project_access", "ai_workspace", "worker", "host_preferences"],
+def get_adm_settings(project: str, kind: Literal["permissions", "project_access", "ai_workspace", "worker", "host_preferences", "agent_terminal"],
                      scope: str = "*") -> dict:
     """Read typed current ADM settings and review revision. All projects is the default; a project ID is an override."""
     host_grant("maintain_adm", project)
@@ -1662,9 +1662,11 @@ def get_adm_settings(project: str, kind: Literal["permissions", "project_access"
 
 
 @mcp.tool()
-def request_adm_settings_change(project: str, kind: Literal["permissions", "project_access", "ai_workspace", "worker", "host_preferences"],
+def request_adm_settings_change(project: str, kind: Literal["permissions", "project_access", "ai_workspace", "worker", "host_preferences", "agent_terminal"],
                                 patch: dict, revision: str, scope: str = "*") -> dict:
-    """Prepare exact before/after settings; no change is applied here. Then call confirm_adm_settings_change for eligible chat review."""
+    """Prepare exact before/after settings; no change is applied here. Then call confirm_adm_settings_change for eligible chat review.
+    agent_terminal needs one project as scope and takes enabled, folders, read_only, commands and network (off, internet or
+    internet_and_local). Folders must be checkouts of that project. The owner approves it in ADM on the Mac."""
     host_grant("maintain_adm", project)
     import adm_settings_review as review
     return review.propose(project, scope, kind, patch, revision, caller())

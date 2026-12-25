@@ -1,13 +1,14 @@
 # Repository Session State
 
-## Phase 2, batch 1: iPhone simulators and one build at a time · 2026-12-25
+## Phase 2: live devices, browser workspace, one build slot, boundary proposals · 2026-12-25
 
 - 0.5.22 was installed from bc18381 on Dec 23 and is running. Later notes in the 0.5.22 section that say "Not installed" describe the time before that.
-- Built on feat/control-center-phase1 after bc18381. Not pushed, not installed, version not raised.
-- Simulators: docs/DEVICE_LAB_UNIFIED.md. New grant `control_device`, given to nobody by upgrading. New tools `get_devices` and `control_device`.
-- One large build at a time: a queued build and a command that declares `needs_gib` now take turns across projects. Before, they shared only a disk check. A large command that does not declare it is not seen.
-- Validated on Linux only. `simctl` was a stand-in; nothing here has run on a Mac.
-- Next: native check of the simulator commands, then the touch-input prototype.
+- Local commits after bc18381 on feat/control-center-phase1. The owner approved pushing and native testing. Not installed, version not raised.
+- Devices: docs/DEVICE_LAB_UNIFIED.md. Browser: docs/ADM_BROWSER_WORKSPACE.md. Build slot and boundary proposals: docs/SMART_PERMISSIONS.md.
+- New grants, given to nobody by upgrading: `control_device`, `control_browser`. New tools: `get_devices`, `control_device`, `control_browser`.
+- **Validated on Linux only:** the worker suite, rendered desktop checks, and the browser in real Chrome. ADB, simctl and Appium were stand-ins.
+- Next: scripts/native-live-check.py on the Mac, then native acceptance on the final commit. ADM 0.5.22's host terminal is itself isolated, and Chrome and Xcode bring their own sandboxes, so parts of the native check may need another route.
+- Owner, Dec 25: phone approvals stay undeployed. ChatGPT also works in this project: agree on files before changing Device Lab, the queue or adm_live.
 
 ## 0.5.22 candidate — Control Center Phase 1 · 2026-12-23
 

@@ -24,14 +24,14 @@ Source audit of commit `c4fece6` (ADM 0.5.21), 2026-12-23. It was done from sour
 | Browser Lab, Web Lab | Implemented | Test runners with isolated profiles. Not a general browser. |
 | Device Lab | Implemented | Emulators, physical Android, diagnostics, evidence. |
 | Android builds | Implemented | Signing pins, artifact checks, APK recovery. |
-| iOS builds | Incomplete | Development signing, exact-device install, runtime monitor. No simulator management or TestFlight. |
+| iOS builds | Incomplete | Development signing, exact-device install, runtime monitor. Simulators: see the unified Device Lab. No TestFlight. |
 | File Manager, terminal | Implemented | Rooted file plans with undo, host shell, native Terminal. |
 | Key Manager | Implemented | Values stay in macOS Keychain. |
 | Source management | Implemented | Five source types, reviewed replacement. |
 | Cloud sync and leases | Implemented | Leases need a signed-in cloud account. |
 | Regression Guard | Implemented | Protected features, pinned baseline. |
 | Releases and self-update | Implemented | Exact approvals, rollback. No unified view. |
-| Embedded browser workspace | Missing | Phase 2. |
+| Embedded browser workspace | Built, not on a Mac yet | [Browser workspace](ADM_BROWSER_WORKSPACE.md) |
 | Integration Manager, Backend Control Center | Missing | Supabase plan reader only. |
 | QA Studio | Incomplete | Scenarios and evidence exist. No defects, coverage or readiness report. |
 | Scheduler | Missing | Source polling only. |

@@ -36,6 +36,18 @@ A window belongs to one agent connection. Shells and jobs started inside it end 
 
 **ADM tests this on your Mac.** Before first use, and after each macOS or ADM update, it runs real escape attempts in throwaway folders. One pass leaves out the list of blocked programs and checks only what changed outside, so the result does not depend on that list. If one works, agent commands are refused and Settings → Approvals names it.
 
+## Agents can propose terminal boundaries
+
+With `request_adm_settings_change` and the category `agent_terminal`, an agent proposes folders, commands and network for one project. ADM reads which repository each folder is. A folder of another project is refused for everyone, and an agent can only name checkouts of its own project. The proposal shows the repository beside each folder. It is approved on the Mac, never in a chat or on a phone.
+
+Leave the command list empty in most cases. With a list, only those programs run, so `ls`, `cat` and `grep` stop working too.
+
+## One large build at a time
+
+A queued build, a command that declares `needs_gib`, and a command that starts Xcode, Gradle, Cargo, CocoaPods, Swift, Expo or a local EAS build share one slot across all projects. ADM also looks for such builds that run outside it. Work that has to wait says why and starts by itself. A build older than three hours outside ADM is ignored, so a hung one cannot hold the queue. A build hidden inside a script is seen once it runs, not before.
+
+An approved host command that waits uses up its approved time. It never starts after that. A waiting agent command is dropped when the owner changes that project's boundaries.
+
 ## Approve from your phone
 
 Off by default. Requests go to your ADM Cloud account and you decide on your own approval page (`remote/approvals`). The server accepts a decision only from a session that passed a second factor. The Mac's session never has, so an agent with the Mac's cloud token cannot decide, change or replace a request.

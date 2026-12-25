@@ -14,7 +14,7 @@ import adm_permissions as permissions
 from adm_store import database, project_row, put_setting, setting
 
 KEY = "admin_settings_reviews"
-KINDS = ("permissions", "project_access", "ai_workspace", "worker", "host_preferences")
+KINDS = ("permissions", "project_access", "ai_workspace", "worker", "host_preferences", "agent_terminal")
 TTL = 24 * 60 * 60
 MAX_REQUESTS = 100
 DELEGATED_OPERATION = "apply_reviewed_routine_settings"
@@ -69,6 +69,11 @@ def snapshot(db, ids, profile, kind):
         result["worker"] = {key: bool(setting(db, key, False)) for key in ("paused", "prevent_sleep")}
     elif kind == "host_preferences":
         result["terminal_mode"] = setting(db, "owner_host_access", {}).get("terminal_mode", "visible")
+    elif kind == "agent_terminal":
+        import adm_scoped
+        saved = adm_scoped.config(db, ids[0])
+        result["terminal"] = {**{key: saved[key] for key in adm_scoped.DEFAULT},
+                              "repositories": {place: adm_scoped.repository(place) or "No repository" for place in saved["folders"] + saved["read_only"]}}
     else:
         raise ValueError("Choose a supported settings category.")
     return result
@@ -114,6 +119,12 @@ def apply(db, ids, profile, scope, kind, patch, before):
             raise ValueError("Host preferences apply to all projects; choose visible or background terminal mode.")
         import adm_host
         adm_host.set_terminal_mode(patch["terminal_mode"], _db=db)
+    elif kind == "agent_terminal":
+        import adm_scoped
+        if scope == "*":
+            raise ValueError("Agent terminal boundaries are set per project.")
+        current = {key: before["terminal"][key] for key in adm_scoped.DEFAULT if key != "revision"}
+        adm_scoped.configure(scope, {**current, **patch}, before["terminal"]["revision"], True, _db=db, _proposed=True)
     else:
         raise ValueError("Unknown settings category.")
 
@@ -123,6 +134,8 @@ def inspect(project, scope, kind, actor):
         ids, profile = targets(db, project, scope, actor)
         if kind in ("worker", "host_preferences") and scope != "*":
             raise ValueError("Global preferences require All projects.")
+        if kind == "agent_terminal" and scope == "*":
+            raise ValueError("Agent terminal boundaries are set per project.")
         current = snapshot(db, ids, profile, kind)
         return {"scope": scope, "kind": kind, "profile": profile, "current": current, "revision": digest(current)}
 
