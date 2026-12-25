@@ -116,11 +116,13 @@ def browser(live, project, web):
             call("open", url=address)
             host = urllib.parse.urlsplit(address).hostname.split(".")[-2]
 
+            before = (found or {}).get("title")
+
             def arrived():
                 tab = next((t for t in call("status")["tabs"] if t["active"]), None)
                 place = urllib.parse.urlsplit(tab["url"]).hostname or "" if tab else ""
                 return tab if tab and host in place and tab["title"] and place not in tab["title"] and tab["title"] != before else None
-            before, found = (found or {}).get("title"), until(arrived, 30, 1)
+            found = until(arrived, 30, 1)
             shot = call("screenshot")
             check(f"{name} loads", found, title=(found or {}).get("title", "")[:80], host=urllib.parse.urlsplit((found or {}).get("url", "")).hostname, picture_kib=len(shot["png"]) * 3 // 4096)
     call("close")
@@ -130,7 +132,7 @@ def browser(live, project, web):
 def device(live, project, devices, identifier, platform):
     call = lambda operation, agent=False, **fields: live.request("device", project, operation, {**fields, "device": identifier}, agent)
     env = __import__("adm_worker").configured_env()
-    devices.operate(project, "launch", identifier, {}, env)
+    check(f"{platform}: opens the app", until(lambda: devices.operate(project, "launch", identifier, {}, env), 90, 3))  # A first start takes a while.
     began = time.monotonic()
     view = call("open")["view"]
     first = until(lambda: frames(view, 1)["per_second"] > 0, 30)

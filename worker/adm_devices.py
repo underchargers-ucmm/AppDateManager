@@ -7,6 +7,7 @@ import json
 import pathlib
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -195,7 +196,11 @@ def operate(project, action, identifier, fields, env, agent=False, authorize=Non
         elif action == "terminate":
             adb(env, device["serial"], "shell", "am", "force-stop", app)
         else:
-            adb(env, device["serial"], "shell", "monkey", "-p", app, "-c", "android.intent.category.LAUNCHER", "1", problem=FAILED["launch"])
+found = adb(env, device["serial"], "shell", "cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.LAUNCHER", app,
+                        problem=FAILED["launch"]).decode(errors="replace").split()
+            if not found or not re.fullmatch(re.escape(app) + r"/[A-Za-z0-9_.$]+", found[-1]):
+                raise ValueError(FAILED["launch"])
+            adb(env, device["serial"], "shell", "am", "start", "-n", shlex.quote(found[-1]), problem=FAILED["launch"])
     elif action == "install":
         simctl(env, "install", identifier, simulator_app(fields["path"], app_id(row, "ios")), timeout=300)
     elif action == "appearance":

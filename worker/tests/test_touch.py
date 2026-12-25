@@ -35,6 +35,7 @@ elif "dumpsys window" in text: print("mCurrentFocus=Window{{1 u0 " + state["fron
 elif "exec-out cat" in text: print('<hierarchy><node password="' + state["password"] + '"/></hierarchy>')
 elif "settings get system accelerometer_rotation" in text: print("1")
 elif "settings get" in text: print("null")
+elif "resolve-activity" in text: print("priority=0\n" + args[-1] + "/.Main" if state.get("installed", True) else "No activity found")
 elif "pidof" in text: print("4242")
 elif "logcat" in text: print("I App: ready\\nI App: GET https://api.example.com/me?token=abc\\nI App: SECRET_KEY=hunter2hunter2")
 elif "screenrecord" in text:
@@ -144,6 +145,14 @@ class AndroidTests(Case):
         rows = {d["id"]: d for d in devices.status(self.shop, self.env)["devices"] if d["platform"] == "android"}
         self.assertEqual({k: (v["kind"], v["runtime"], v["assigned"]) for k, v in rows.items()},
                          {AVD: ("emulator", "Android 15", True), "R5CT": ("phone", "Android 15", False)})
+
+    def test_the_app_opens_directly_and_no_device_setting_changes(self):
+        devices.operate(self.shop, "launch", AVD, {}, self.env)
+        self.assertIn(["emulator-5584", "shell", "am", "start", "-n", PACKAGE + "/.Main"], self.calls("adb"))
+        self.assertFalse(any("monkey" in c for c in self.calls("adb")))  # monkey turns auto-rotate back on.
+        self.android(installed=False)
+        with self.assertRaisesRegex(ValueError, "Install the app"):
+            devices.operate(self.shop, "launch", AVD, {}, self.env)
 
     def test_touch_scroll_keys_and_text_reach_the_exact_device(self):
         self.do("open")
