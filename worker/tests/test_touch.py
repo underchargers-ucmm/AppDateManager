@@ -64,6 +64,7 @@ class Api(http.server.BaseHTTPRequestHandler):
         path = self.path.removeprefix("/session/s1")
         if self.path == "/status": return self.reply({{}})
         if self.path == "/session" and state.get("refuse"): return self.reply({{"message": state["refuse"]}}, 500)
+        if self.path == "/session" and state.get("refuse_prebuilt") and "appium:usePreinstalledWDA" in body["capabilities"]["alwaysMatch"]: return self.reply({{"message": "old helper"}}, 500)
         if self.path == "/session":
             video = http.server.ThreadingHTTPServer(("127.0.0.1", body["capabilities"]["alwaysMatch"]["appium:mjpegServerPort"]), Video)
             threading.Thread(target=video.serve_forever, daemon=True).start(); return self.reply({{"sessionId": "s1"}})
@@ -263,6 +264,14 @@ class IphoneTests(Case):
         self.assertIn("Install Appium", self.do("status", fake.TWO)["input"])
         with self.assertRaisesRegex(ValueError, "Install Appium"):
             self.do("click", fake.TWO, x=1, y=1)
+
+    def test_a_built_helper_is_started_directly_and_rebuilt_only_if_that_fails(self):
+        runner = self.root / "appium-helper" / touch.RUNNER
+        runner.mkdir(parents=True)
+        self.iphone(refuse_prebuilt=True)
+        self.ready()
+        tried = [b["capabilities"]["alwaysMatch"] for m, p, b in self.calls("appium") if p == "/session"]
+        self.assertEqual([(c.get("appium:usePreinstalledWDA"), c.get("appium:prebuiltWDAPath")) for c in tried], [(True, str(runner)), (None, None)])
 
     def test_appiums_own_reason_is_shown_when_touch_cannot_start(self):
         self.iphone(refuse="xcodebuild failed with code 65\nstack trace")

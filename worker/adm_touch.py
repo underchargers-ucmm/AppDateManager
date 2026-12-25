@@ -34,6 +34,7 @@ KEYS = {"Enter": 66, "Tab": 61, "Backspace": 67, "Delete": 112, "Escape": 111, "
         "Home": 122, "End": 123, "PageUp": 92, "PageDown": 93}
 BUTTONS = {"home": 3, "back": 4, "recents": 187}
 WATCHED = 5
+RUNNER = "Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"
 RECORDING = 180
 PRIVATE = "The owner must finish this step on the device: it shows a password field, another app or a system screen. Work on something else."
 
@@ -159,10 +160,16 @@ class Iphone:
             wanted = {"platformName": "iOS", "appium:automationName": "XCUITest", "appium:udid": self.udid, "appium:noReset": True,
                       "appium:wdaLocalPort": free_port(), "appium:mjpegServerPort": video, "appium:newCommandTimeout": 0,
                       "appium:skipLogCapture": True, "appium:derivedDataPath": str(ROOT / "appium-helper"), "appium:shutdownOtherSimulators": False}
-            try:
-                session = self.call("POST", "/session", {"capabilities": {"alwaysMatch": wanted, "firstMatch": [{}]}}, timeout=600)["sessionId"]
-            except ValueError as error:
-                raise ValueError(f"Touch is not available. Appium says: {self.reason(error)}") from None
+            built = ROOT / "appium-helper" / RUNNER
+            ways = [{"appium:usePreinstalledWDA": True, "appium:prebuiltWDAPath": str(built)}] if built.exists() else []
+            for way in (*ways, {}):  # Starting the built helper takes seconds. Xcode builds it again if it no longer fits.
+                try:
+                    session = self.call("POST", "/session", {"capabilities": {"alwaysMatch": {**wanted, **way}, "firstMatch": [{}]}}, timeout=600)["sessionId"]
+                    break
+                except ValueError as error:
+                    problem = f"Touch is not available. Appium says: {self.reason(error)}"
+                    if not way or self.stopped.is_set():
+                        raise ValueError(problem) from None
             self.session = "/session/" + session
             self.measure()
             self.stream = f"http://127.0.0.1:{video}"
