@@ -254,6 +254,7 @@ def scenario(live, project, devices, identifier, platform, env):
         first = find()
         time.sleep(1)
         return first if first and first == find() else None
+    call("record", name=f"{platform} settings", target=identifier)  # Before scrolling, so the replay scrolls too.
     wanted = until(place, 12, .5)
     for _ in range(4):
         if wanted:
@@ -262,8 +263,8 @@ def scenario(live, project, devices, identifier, platform, env):
         device("scroll", x=width // 2, y=height // 2, dx=0, dy=height // 3)
         wanted = until(place, 5, .5)
     if not wanted:
+        call("discard")
         return check(f"{platform}: a recorded scenario replays", False, reason=f"{item} not found", screen=[e["shown"][:20] for e in boxes()][:30])
-    call("record", name=f"{platform} settings", target=identifier)
     device("click", x=wanted[0] + wanted[2] // 2, y=wanted[1] + wanted[3] // 2)
     if not until(lambda: device("check", kind="shows", text=shows)["holds"], 15, .5):
         step = call("status")["recording"]["steps"][-1]
