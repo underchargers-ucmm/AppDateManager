@@ -6,6 +6,9 @@
 - Local commits after bc18381 on feat/control-center-phase1. The owner approved pushing and native testing. Not installed, version not raised.
 - Devices: docs/DEVICE_LAB_UNIFIED.md. Browser: docs/ADM_BROWSER_WORKSPACE.md. Build slot and boundary proposals: docs/SMART_PERMISSIONS.md.
 - New grants, given to nobody by upgrading: `control_device`, `control_browser`. New tools: `get_devices`, `control_device`, `control_browser`.
+- Hashes in the native results below are from before the unpushed commits were rewritten on Dec 25, to remove a Stripe-shaped test value. Nothing else changed: 850432f is fce1322, a47846a is 553f1f2, 836851d is 2d22506, 6c5776f is 56d82ef, f4e003b is 5d11805.
+- Later on Dec 25: wider browser gate (docs/ADM_BROWSER_WORKSPACE.md), checked typing and repeated screen reading on Android, docs/QA_SCENARIOS.md, docs/AI_COORDINATION.md. On Linux, 522 worker tests passed, 6 skipped. Not yet run on the Mac.
+- Next on the Mac: scripts/native-owner-check.py in the owner's own Terminal: outside builds, the helper as its own process, Android three times, iPhone, browser, native acceptance.
 - **Linux:** 494 worker tests passed, 6 skipped, at 836851d; TypeScript and the rendered checks passed.
 - **Mac, Dec 25:** iPhone 12 of 12, browser 11 of 11 plus 20 of 21 tests, build queue 12 of 12 tests. Android: each check passed at least once, no single run passed all. Details in the two documents. Queue tests ran without ADM's inner sandbox, because macOS does not nest sandboxes; the outer one stayed on.
 - Not proven on the Mac: the live helper as a separate process, detection of builds outside ADM (the terminal cannot run ps), physical phones, native acceptance on the final commit.

@@ -12,6 +12,8 @@ A general ADM feature for every project.
 
 Open on Android: typing arrived in 1 of 4 runs. In two, Android restarted Google's search app during the first start of the new emulator; a plain `adb input text` showed the same. In one, the text was missing and the cause is unknown. An agent was refused the project's own app in 1 of 7 runs, cause unknown, on the safe side. The check now prints ADM's reason.
 
+Changed since, not yet run on a Mac: ADM checks that an agent's text shows in its field and says so if not; it reads a moving screen up to three times, and calls it moving instead of private. The native check now asks for 20 looks in a row, a filled-in form, and a recorded scenario.
+
 The check runs ADM's managers in one process, because ADM's approved terminal blocks the helper's socket. The helper as a separate process has run on Linux only. Physical phones were not tested. `scripts/native-live-check.py` repeats the check.
 
 Found on the Mac and fixed: simulators of model-specific iOS versions were hidden; Appium's normal start needs a socket that is closed here, so ADM starts the built helper itself, from its own folder; Android's video showed nothing, because one ffmpeg option dropped the only key frame.

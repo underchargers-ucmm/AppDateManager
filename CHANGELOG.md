@@ -7,7 +7,10 @@
 - Agents use devices and the browser only after the owner grants it and hands over control. They stop on password fields, sign-in pages and CAPTCHAs.
 - One large build at a time across all projects. Waiting work says why and starts by itself. ADM recognizes builds nobody declared, also outside ADM.
 - Agents can propose terminal boundaries for one project. ADM checks the repository, and the owner approves on the Mac.
-- A page change an agent starts waits for the owner, whatever the button is called.
+- A page change an agent starts waits for the owner, whatever the button is called. So do live connections (WebSocket) and page addresses that can change something.
+- QA scenarios: record what you or an agent does in the browser or on a device, add checks, replay, and see pictures, the failed step, logs and requests.
+- Shared tasks for Claude and ChatGPT: name a lead, take tasks with their files, hand over. ADM stops an AI from changing files another one has taken.
+- Agents learn when text they typed on Android did not arrive, and a moving screen is read again instead of refused.
 - Run on the owner's Mac, not installed. Results and open points: docs/DEVICE_LAB_UNIFIED.md and docs/ADM_BROWSER_WORKSPACE.md.
 
 ## 0.5.22 — Control Center Phase 1 (candidate)

@@ -60,7 +60,9 @@ def frames(view, seconds=5):
 
 def in_one_process(live, adm_touch, adm_video, adm_web):
     """ADM's approved terminal blocks the helper's socket, so the same managers run here. Everything they control is real."""
+    import adm_scenarios
     managers, stopping = {"browser": adm_web.Sessions(), "device": adm_touch.Screens()}, threading.Event()
+    managers["scenario"] = adm_scenarios.Runner(managers.copy())
     viewer = adm_video.VideoHTTPServer(live.Views(managers), "check", stopping)
     viewer.authorized_until = float("inf")
     threading.Thread(target=viewer.serve_forever, daemon=True).start()
@@ -179,31 +181,6 @@ def device(live, project, devices, identifier, platform):
         run("xcrun", "simctl", "launch", identifier, "com.apple.mobilesafari")  # Settings does not rotate on iPhone.
         time.sleep(4)
     else:
-        adb = lambda *args: run(devices.tool(env, "adb"), "-s", driver.serial, *args).stdout
-
-        def fields():
-            adb("shell", "uiautomator", "dump", "/sdcard/adm-check.xml")
-            nodes = re.findall(r"<node [^>]*>", adb("shell", "cat", "/sdcard/adm-check.xml"))
-            return [{k: (re.search(rf' {k}="([^"]*)"', n) or [0, ""])[1] for k in ("text", "focused", "package")} for n in nodes if "EditText" in n]
-        for attempt in range(1, 4):  # A new emulator restarts this app once by itself while it finishes its first start.
-            adb("shell", "am", "start", "-a", "android.settings.APP_SEARCH_SETTINGS")
-            until(lambda: any(f["focused"] == "true" for f in fields()), 20, 1)
-            call("type", text="Displayy")
-            call("key", key="Backspace")
-            time.sleep(1)
-            if found := fields():
-                break
-        check("Android: typing reaches the field", any(f["text"] == "Display" for f in found), attempt=attempt, fields=found)
-        devices.operate(project, "launch", identifier, {}, env)
-        time.sleep(2)
-        devices.set_agents(project, True)
-        try:
-            call("screenshot", agent=True)
-            print("     agent with the search app on top: sees it", flush=True)
-        except ValueError as error:
-            print("     agent with the search app on top:", error, "| front:", adb("shell", "dumpsys window | grep -m1 mCurrentFocus").strip(), flush=True)
-        devices.set_agents(project, False)
-        adb("shell", "am", "force-stop", "com.google.android.settings.intelligence")  # It belongs to another app, which agents must not see.
         call("button", name="home")
         devices.operate(project, "launch", identifier, {}, env)
         run(devices.tool(env, "adb"), "-s", driver.serial, "shell", "am", "start", "-a", "android.settings.SETTINGS")
@@ -238,6 +215,17 @@ def device(live, project, devices, identifier, platform):
     if platform == "Android":
         plain = run(devices.tool(env, "adb"), "-s", driver.serial, "shell", "screenrecord --time-limit 3 /sdcard/adm-plain.mp4; echo exit $?; ls -l /sdcard/adm-plain.mp4; rm -f /sdcard/adm-plain.mp4")
         print("     plain screenrecord:", plain.stdout.strip().replace("\n", " | "), plain.stderr.strip()[:200], flush=True)
+    seen, refused = 0, []
+    devices.set_agents(project, True)
+    for step in range(20):  # While the picture still moves, as an agent would.
+        call("scroll", x=width // 2, y=height // 2, dx=0, dy=(-1) ** step * height // 4)
+        try:
+            seen += bool(call("screenshot", agent=True))
+        except ValueError as error:
+            refused.append(str(error)[:80])
+    devices.set_agents(project, False)
+    check(f"{platform}: an agent is never refused its own app in 20 tries", seen == 20, seen=seen, refused=sorted(set(refused)))
+    scenario(live, project, devices, identifier, platform, env)
     call("record", on=True)
     time.sleep(1)
     for step in (-1, 1, -1):
@@ -249,6 +237,84 @@ def device(live, project, devices, identifier, platform):
     logs = until(lambda: call("logs")["lines"], 20, 2)
     check(f"{platform}: reads the app's logs", logs, lines=len(logs or []))
     call("close")
+
+
+def scenario(live, project, devices, identifier, platform, env):
+    """Record three steps on the real device, then replay them from a closed app."""
+    call = lambda operation, **fields: live.request("scenario", project, operation, fields)
+    device = lambda operation, **fields: live.request("device", project, operation, {**fields, "device": identifier})
+    item, shows = ("Display", "Brightness") if platform == "Android" else ("General", "About")
+    fresh = lambda: (devices.operate(project, "terminate", identifier, {}, env), time.sleep(1), devices.operate(project, "launch", identifier, {}, env), time.sleep(4))
+    fresh()
+    boxes = live.managers["device"].items[f"{project}-{identifier}"].driver.elements
+    wanted = until(lambda: next((e["box"] for e in boxes() if e["text"].startswith(item) and e["box"][3] > 0), None), 5, 1)
+    for _ in range(4):
+        if wanted:
+            break
+        width, height = device("status")["size"]
+        device("scroll", x=width // 2, y=height // 2, dx=0, dy=height // 3)
+        time.sleep(1.5)
+        wanted = next((e["box"] for e in boxes() if e["text"].startswith(item) and e["box"][3] > 0), None)
+    if not wanted:
+        return check(f"{platform}: a recorded scenario replays", False, reason=f"{item} not found")
+    call("record", name=f"{platform} settings", target=identifier)
+    device("click", x=wanted[0] + wanted[2] // 2, y=wanted[1] + wanted[3] // 2)
+    until(lambda: device("check", kind="shows", text=shows)["holds"], 15, .5)
+    call("check", kind="shows", text=shows)
+    steps = [s["do"] for s in call("status")["recording"]["steps"]]
+    call("finish")
+    chosen = next(s["id"] for s in call("status")["scenarios"] if s["name"] == f"{platform} settings")
+    for wrong in (False, True):
+        if wrong:  # The same scenario with a check that cannot pass must fail and say so.
+            path = next(pathlib.Path(os.environ["ADM_DATA_DIR"]).rglob(chosen + ".json"))
+            saved = json.loads(path.read_text())
+            saved["steps"][-1]["text"] = "Never on this screen"
+            path.write_text(json.dumps(saved))
+        devices.operate(project, "terminate", identifier, {}, env)
+        call("play", scenario=chosen, device="")
+        until(lambda: not call("status")["run"], 120, 1)
+        row = call("status")["history"][0]
+        found = call("evidence", run=row["id"])
+        if wrong:
+            check(f"{platform}: a failing scenario keeps evidence", row["state"] == "failed" and "failure.png" in found["pictures"] and shows in found.get("screen", ""),
+                  problem=row["problem"], logs=len(found.get("logs", [])))
+        else:
+            check(f"{platform}: a recorded scenario replays", row["state"] == "passed" and found["pictures"], steps=steps, seconds=row["seconds"], problem=row["problem"])
+
+
+def android_typing(live, project, devices, identifier, env, store):
+    """An agent fills in a form of the project's own app and must find every text in its field."""
+    app = "com.google.android.contacts"
+    with store.database() as db:
+        row = store.project_row(db, project)
+        store.save_project(db, {**row, "android": {**row["android"], "package": app}})
+    call = lambda operation, agent=False, **fields: live.request("device", project, operation, {**fields, "device": identifier}, agent)
+    call("open")
+    driver = live.managers["device"].items[f"{project}-{identifier}"].driver
+    adb = lambda *args: run(devices.tool(env, "adb"), "-s", driver.serial, "shell", *args).stdout
+    adb("am", "start", "-a", "android.intent.action.INSERT", "-t", "vnd.android.cursor.dir/contact")
+    devices.set_agents(project, True)
+    arrived, problems, wanted = 0, [], (("First name", "Ana Maria"), ("Last name", "Dela Cruz"), ("Company", "Shop 24/7"), ("Email", "ana@example.com"))
+    until(lambda: any(node.get("text") == "First name" for node in driver.tree().iter("node")), 30, 1)
+    for name, text in wanted:
+        for attempt in range(2):  # What an agent does when ADM says that the text did not arrive.
+            try:
+                box = next(e["box"] for e in driver.elements() if e["shown"] == name)
+                call("click", agent=True, x=box[0] + box[2] // 2, y=box[1] + box[3] // 2)
+                time.sleep(.5)
+                call("type", agent=True, text=text)
+                break
+            except (ValueError, StopIteration) as error:
+                problems.append(f"{name}: {type(error).__name__} {str(error)[:80]}")
+                width, height = driver.size
+                call("scroll", agent=True, x=width // 2, y=height // 3, dx=0, dy=height // 6)  # The keyboard can cover it.
+                time.sleep(1)
+        arrived += any(e["shown"] == text for e in driver.elements())
+    devices.set_agents(project, False)
+    check("Android: an agent's text arrives in every field", arrived == len(wanted), arrived=arrived, problems=problems)
+    call("close")
+    with store.database() as db:
+        store.save_project(db, {**store.project_row(db, project), "android": row["android"]})
 
 
 def existing():
@@ -280,7 +346,7 @@ def main():
         import adm_worker as worker
         assert str(store.ROOT).startswith(("/tmp/adm-lc-", "/private/tmp/adm-lc-")), store.ROOT
         managers = in_one_process(live, adm_touch, adm_video, web)
-        if sys.platform == "darwin":  # macOS does not nest sandboxes: ADM's own contains Chrome here. The real Keychain stays closed.
+        if sys.platform == "darwin" and not os.environ.get("ADM_OUTSIDE_SANDBOX"):  # macOS does not nest sandboxes: ADM's own contains Chrome here. The real Keychain stays closed.
             chrome = pathlib.Path(folder) / "chrome"
             chrome.write_text(f'#!/bin/bash\nexec "{web.MAC_CHROME}" --no-sandbox --use-mock-keychain "$@"\n')
             chrome.chmod(0o755)
@@ -318,7 +384,9 @@ def main():
                     adb = adm_android.tool(env, "adb")
                     check("Android: a new emulator starts", until(lambda: run(adb, "-s", "emulator-5600", "shell", "getprop", "sys.boot_completed").stdout.strip() == "1", 240, 2))
                     devices.assign(project, ["avd:" + NAME], env)
+                    run(adb, "-s", "emulator-5600", "shell", "am", "wait-for-broadcast-idle", timeout=180)  # Android restarts apps while it finishes its first start.
                     device(live, project, devices, "avd:" + NAME, "Android")
+                    android_typing(live, project, devices, "avd:" + NAME, env, store)
             except Exception as error:  # Every part reports, and every part cleans up.
                 check(f"{name}: finished", False, error=f"{type(error).__name__}: {str(error)[:300]}",
                       at=[f"{pathlib.Path(f.filename).name}:{f.lineno}" for f in traceback.extract_tb(error.__traceback__)][-5:])
@@ -331,7 +399,7 @@ def main():
                         emulator.wait(timeout=30)
                     emulator.kill()
                     run(adm_android.tool(env, "avdmanager"), "delete", "avd", "-n", NAME, env=env)
-        for manager in managers.values():
+        for manager in reversed(managers.values()):
             manager.close()
     after = existing()
     check("Existing simulators and Android devices are unchanged", before == after, simulators=len(before["simulators"]), android=before["android"])

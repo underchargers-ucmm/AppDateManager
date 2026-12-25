@@ -100,6 +100,26 @@ class TeamTests(PolicyCase):
         with self.assertRaisesRegex(ValueError, "credentials"):
             self.do(self.claude, "add", title="use ghp_" + "a" * 36, files=[], note="")
 
+    def test_the_agent_tools_go_through_the_guard_before_an_approval_is_used(self):
+        import mcp_server as server
+        one = self.add(self.claude, "Fix login", "src/login.tsx")
+        self.do(self.claude, "take", task=one)
+
+        def permit(client, tool, **arguments):
+            token = server.CALL.set({"tool": tool, "arguments": {"project": self.a, **arguments}, "client": client, "passed": {}})
+            try:
+                server.permit("write_project_file", self.a)
+            finally:
+                server.CALL.reset(token)
+        with patch.object(server.policy, "gate", return_value=None) as gate:
+            with self.assertRaisesRegex(ValueError, "Fix login"):
+                permit(self.chatgpt, "write_project_file", path="src/login.tsx")
+            gate.assert_not_called()
+            permit(self.claude, "write_project_file", path="src/login.tsx")
+            permit(self.chatgpt, "write_project_file", path="src/other.tsx")
+            permit(self.chatgpt, "update_project_tasks", operation="add")
+            self.assertEqual(gate.call_count, 3)
+
     def test_the_handoff_shows_the_shared_tasks(self):
         one = self.add(self.claude, "Fix login")
         self.do(self.claude, "take", task=one)
