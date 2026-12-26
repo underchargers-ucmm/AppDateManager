@@ -15,7 +15,7 @@ const forOwner = ['deferred', 'failed', 'owner_notified'];
 const atChatGPT = ['running', 'awaiting_chat', 'chat_sending', 'chat_sent', 'chat_uncertain'];
 const open = (item: Item) => item.question ? [...forOwner, ...atChatGPT].includes(item.question.state) && item.question.state !== 'running' && item.question.state !== 'chat_sending' : item.approval?.state === 'pending';
 /** Waits for the owner, and not only for ChatGPT. An old question of a chat that is long gone does not count. */
-const needsYou = (item: Item) => item.question ? item.question.policy_current && Date.now() / 1000 - item.at < 86400
+const needsYou = (item: Item) => item.question ? item.question.policy_current && (item.question.owner_approval_required || Date.now() / 1000 - item.at < 86400)
   && (forOwner.includes(item.question.state) || atChatGPT.includes(item.question.state) && item.question.owner_approval_required) : item.approval?.state === 'pending';
 const text = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value);
 const agent = ({client, agent: connection, session}: Request) => /chatgpt|openai/i.test(client) ? 'ChatGPT' : session === 'claude-app' || /claude/i.test(client) ? 'Claude' : client || connection;

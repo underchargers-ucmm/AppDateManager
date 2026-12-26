@@ -107,6 +107,7 @@
       "../worker/adm_browser.py": "worker/adm_browser.py",
       "../worker/adm_ai_bridge.py": "worker/adm_ai_bridge.py",
       "../worker/adm_chrome.py": "worker/adm_chrome.py",
+      "../worker/adm_finder.py": "worker/adm_finder.py",
       "../chrome-extension/manifest.json": "chrome-extension/manifest.json",
       "../chrome-extension/background.js": "chrome-extension/background.js",
       "../chrome-extension/page.js": "chrome-extension/page.js",

@@ -328,7 +328,11 @@ class SourceTests(unittest.TestCase):
         bridge.configure(p, True, True, 12, "", 0, True)
         for question, owner in (("Which screens next?", False), ("Approve one paid build?", True)):
             bridge.submit(p, str(uuid.uuid4()), "qa_plan", question, "", owner)
-        self.assertEqual(titles(), [(p, "source"), (p, "question")])
+        # Without ChatGPT the owner gets both. After a day only the one that nobody else may answer is left.
+        self.assertEqual(titles(), [(p, "source"), (p, "question"), (p, "question")])
+        with bridge.ledger() as db:
+            db.execute("UPDATE requests SET created=created-90000")
+        self.assertEqual([item["title"] for item in worker.call("attention", {}) if item["kind"] == "question"], ["Approve one paid build?"])
         self.apply(p, self.stage(p, first)["pending"])
         self.assertEqual(titles(), [(p, "question")])
         with self.assertRaisesRegex(ValueError, "local to ADM"):

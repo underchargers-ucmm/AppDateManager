@@ -1642,7 +1642,7 @@ def attention():
         if project["id"] in asked:
             for row in bridge.status(project["id"])["requests"]:
                 if row["policy_current"] and (row["owner_approval_required"] and row["state"] in ("deferred", "owner_notified", "awaiting_chat")
-                                              or row["state"] == "deferred" and row["created"] > time.time() - 86400):
+                                              or row["state"] in ("deferred", "failed") and row["created"] > time.time() - 86400):
                     add("question", row["request"]["question"])
     import adm_policy as policy
     for row in policy.requests():
