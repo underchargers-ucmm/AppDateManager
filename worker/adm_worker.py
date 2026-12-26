@@ -1288,7 +1288,7 @@ LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mo
                       "host_registration_revoke", "host_terminal_sessions", "host_terminal_open", "host_terminal_control",
                       "host_maintenance_status", "host_source_access", "host_maintenance_start", "host_maintenance_reconnect",
                       "full_terminal_status", "full_terminal_set", "full_terminal_tunnel", "full_terminal_run", "full_terminal_job",
-                      "terminal_tab", "autopilot_status", "autopilot_start", "autopilot_stop", "autopilot_remove",
+                      "terminal_tab", "finder", "autopilot_status", "autopilot_start", "autopilot_stop", "autopilot_remove",
                       "autopilot_setup", "autopilot_setup_act", "autopilot_setup_save", "autopilot_rehearse",
                       "space_list", "space_remove", "autopilot_login_accept",
                       "autopilot_enable", "autopilot_resume", "autopilot_chat_stop", "autopilot_chat_allow", "always_status", "always_set",
@@ -1376,6 +1376,9 @@ def local_host_action(action, data):
                 return adm_host.cancel_job("owner", job)
             raise ValueError("Unsupported command operation")
         raise ValueError("Unsupported terminal action")
+    if action == "finder":
+        import adm_finder
+        return adm_finder.run(data)
     if action == "terminal_tab":  # Without a project it is one of the owner's own tabs.
         import adm_shell
         project = data.get("project") or adm_shell.OWNER
@@ -1901,10 +1904,12 @@ def call(action, data):
         if action == "cloud_discard_conflict":
             return cloud.discard_conflict(data["project"], data["operation"], data.get("approved"))
         raise ValueError("Unsupported ADM Cloud action")
-    if action in ("regression_status", "regression_save", "regression_save_local", "regression_pin_baseline"):
+    if action in ("regression_status", "regression_changes", "regression_save", "regression_save_local", "regression_pin_baseline"):
         import adm_regression as regression
         if action == "regression_status":
             return regression.status(data["project"])
+        if action == "regression_changes":
+            return regression.changes(data["project"])
         if action == "regression_pin_baseline":
             return regression.pin_baseline(data["project"], data["sha"], data["expected_revision"], data.get("approved"))
         return regression.save(data["project"], data["expected_revision"], data["feature"],

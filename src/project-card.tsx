@@ -100,7 +100,7 @@ export function ProjectCard({project: p, jobs, busy, full, work, edit, open, sav
     ['Source', <>
       <button disabled={locked || !!pending || !!status?.replaced} title={status?.replaced ? blocker?.title : undefined}
         onClick={() => work('fetch')}>{refreshing ? 'Refreshing source…' : 'Refresh source'}</button>
-      {managed && <button disabled={locked} onClick={() => work('prepare_workspace', {sha})}>Prepare workspace</button>}</>],
+      <button disabled={locked} title="A separate copy that AI tools may edit" onClick={() => work('prepare_workspace', {sha: sha ?? undefined})}>Prepare copy for AI</button></>],
     ['Validate', <>
       {(!ios || android) && run('Preflight', 'preflight')}
       {ios && run('iOS preflight', 'preflight', {format: 'ios-app'})}

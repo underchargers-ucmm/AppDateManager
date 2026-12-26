@@ -15,7 +15,7 @@ import {McpPermissions} from './mcp-permissions';
 import {PermissionRules} from './permission-rules';
 import {ResourceStatus} from './resources';
 import {AndroidSdk, NodeToolchain, ProjectEnvironment} from './toolchain';
-import {WorkspaceFiles} from './workspace-files';
+import {Finder} from './finder';
 import {RegressionGuard} from './regression-guard';
 import {CloudSync} from './cloud-sync';
 import {AiWorkspace} from './ai-workspace';
@@ -699,12 +699,10 @@ function App() {
 
       {page === 'Files' && (selected
         ? <ModuleSections key={selected.id} label="Development sections" sections={[
-          {label: 'Files', icon: 'Files', content: <WorkspaceFiles project={selected}
-            prepare={() => work(selected, 'prepare_workspace', {sha: selected.remote_sha ?? undefined})}
-            edit={() => {go('Projects'); setEditing(selected);}}/>},
-          {label: 'Protected features', icon: 'Shield', content: <RegressionGuard project={selected}/>},
+          {label: 'Files', icon: 'Files', content: <Finder project={selected}/>},
+          {label: 'Protected features', icon: 'Shield', content: <RegressionGuard project={selected} jobs={allJobs.filter(job => job.project === selected.id)} fetch={() => work(selected, 'fetch')}/>},
         ]}/>
-        : projectChooser('Choose a project to manage its development files.'))}
+        : projectChooser('Choose a project to see its files.'))}
 
       {page === 'Terminal' && <Suspense fallback={<section className="panel">Loading terminal…</section>}><Terminal projects={projects}/></Suspense>}
 

@@ -28,28 +28,26 @@ class TunnelTests(unittest.TestCase):
             handle.start()
             self.addCleanup(handle.stop)
 
-    def test_through_the_tunnel_every_full_terminal_tool_waits_for_the_owner(self):
+    def test_through_the_tunnel_chatgpt_uses_the_terminal_the_owner_opened(self):
         names, answers, left = native.through_tunnel(self.base)
         self.assertEqual(names, ["tunnel"])
-        self.assertEqual({name: "Waiting for the owner" in text for name, text in answers.items()}, dict.fromkeys(answers, True), answers)
-        self.assertGreaterEqual(len(answers), 3)
-        self.assertEqual(left, ["keep.txt"])
+        self.assertIn("unavailable", answers["host_shell"])  # A tab it did not open.
+        self.assertEqual(left, ["job.txt", "keep.txt", "ran.txt"])
 
-    def test_the_same_connection_counted_as_claude_would_run_them(self):
-        """Shows that the check above can fail: only the answers to "who is it" and "is a tunnel running" are different here."""
+    def test_the_same_connection_from_an_unknown_program_waits_for_the_owner(self):
+        """Shows that the check above can fail: only the answer to "who is it" is different here."""
         server = self.base / "server.py"
         worker = SCRIPT.parents[1] / "worker"
-        server.write_text(f"import runpy, sys\nsys.path.insert(0, {str(worker)!r})\nimport adm_caller\nadm_caller.identify = lambda pid=None: 'claude'\nadm_caller.tunnel_running = lambda: False\n"
-                          "import adm_chats\nadm_chats.known = lambda given, code=adm_chats.new(): code\n"
+        server.write_text(f"import runpy, sys\nsys.path.insert(0, {str(worker)!r})\nimport adm_caller\nadm_caller.identify = lambda pid=None: 'unknown'\n"
                           f"sys.argv[0] = {str(worker / 'mcp_server.py')!r}\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
         _, answers, left = native.through_tunnel(self.base, server)
-        self.assertNotIn("Waiting for the owner", answers["host_run"])
-        self.assertIn("ran.txt", left)
+        self.assertIn("Waiting for the owner", answers["host_run"])
+        self.assertEqual(left, ["keep.txt"])
 
     def test_a_running_tunnel_must_not_carry_anthropics_signature(self):
         import adm_caller
         table = {9: (1, "/opt/homebrew/bin/tunnel-client run --profile x"), 10: (1, "/bin/zsh -c echo tunnel-client")}
-        with patch.object(adm_caller, "processes", return_value=table), patch.object(native, "through_tunnel", return_value=(["tunnel"], {"host_run": "Waiting for the owner"}, ["keep.txt"])):
+        with patch.object(adm_caller, "processes", return_value=table), patch.object(native, "through_tunnel", return_value=(["tunnel"], {"host_run": "ran"}, ["job.txt", "keep.txt", "ran.txt"])):
             for status, expected in ((-67050, True), (0, False)):
                 native.results.clear()
                 with patch.object(adm_caller, "signed", return_value=status):

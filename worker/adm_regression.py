@@ -133,6 +133,44 @@ def check_commit(runner, checkout, project, sha, git, ensure_commit):
     runner.log("Regression Guard: protected paths match reviewed source baseline")
 
 
+def changes(project):
+    """What differs in the protected files between the version the owner accepted and the newest one. Reads a checkout that has both."""
+    import subprocess
+    import adm_finder
+    import adm_sources
+    import adm_store
+    with database() as db:
+        data, current = snapshot(db, project), project_row(db, project)
+        baseline = setting(db, "regression_baseline:" + project, None)
+    paths, head = protected_rules(data), current.get("remote_sha")
+    result = {"head": head, "files": [], "features": [], "diff": ""}
+    if not paths or not head:
+        return {**result, "state": "nothing" if not paths else "not_fetched"}
+    if not baseline or baseline["revision"] != data["revision"]:
+        return {**result, "state": "not_accepted"}
+    if baseline["sha"] == head:
+        return {**result, "state": "same"}
+    env = {**adm_sources.local_git_env(), "GIT_OPTIONAL_LOCKS": "0"}
+
+    def git(place, *argv):
+        return subprocess.run(["git", "-c", "core.fsmonitor=false", "--literal-pathspecs", *argv], cwd=place, env=env, capture_output=True, text=True, errors="replace", timeout=30)
+    for place in [*adm_finder.places(project), str(adm_sources.checkout(adm_store.ROOT, current))]:
+        try:
+            if any(git(place, "cat-file", "-e", sha + "^{commit}").returncode for sha in (baseline["sha"], head)):
+                continue
+            tail = [baseline["sha"], head, "--", *(path.rstrip("/") for path in paths)]
+            names = git(place, "diff", "--name-only", "--no-renames", "--no-ext-diff", *tail)
+            text = git(place, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", *tail)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if names.returncode or text.returncode:
+            continue
+        found = names.stdout.splitlines()
+        return {**result, "state": "changed" if found else "same", "files": found[:200], "diff": text.stdout[:60000],
+                "features": sorted({row["name"] for path in found for row in blockers(data, path)})}
+    return {**result, "state": "unknown"}
+
+
 def require_terminal_unlocked(project):
     with database() as db:
         if protected_rules(snapshot(db, project)):
