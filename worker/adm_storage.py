@@ -70,6 +70,16 @@ def unsaved(repo):
     return bool(adm_full.changes(repo))
 
 
+def checkouts(entry):
+    repos = []
+    if entry.is_dir() and not entry.is_symlink():
+        for here, names, files in os.walk(entry):
+            if ".git" in names or ".git" in files:
+                repos.append(pathlib.Path(here))
+            names[:] = [name for name in names if name not in (".git", "node_modules")]
+    return repos
+
+
 def folder(saved):
     place = pathlib.Path(saved["folder"])
     if not place.is_dir():
@@ -85,12 +95,7 @@ def folder(saved):
                 if item.is_symlink() or item.suffix.lower() not in PICTURES:
                     item.unlink()
             continue
-        repos = []
-        if entry.is_dir() and not entry.is_symlink():
-            for here, names, files in os.walk(entry):
-                if ".git" in names or ".git" in files:
-                    repos.append(pathlib.Path(here))
-                names[:] = [name for name in names if name not in (".git", "node_modules")]
+        repos = checkouts(entry)
         lost = [repo for repo in repos if unsaved(repo)]
         if lost:
             kept.append(f"{entry}: it has changes that are saved nowhere else.")
@@ -185,6 +190,9 @@ def surplus():
     items += [("Older copy of the ADM app", path, None) for path in older((maintain / "backups").glob("*/"))]
     items += [("Older ADM database backup", path, None) for path in older((ROOT / "database-backups").glob("jobs-*.sqlite")) if path.name != unfinished]
     items += [("Older ADM build", path, None) for path in older((maintain / "artifacts").glob("*.zip"))]
+    import adm_chats
+    items += [("Work folder of an ended chat, all committed", path, None) for path in sorted((home / "ADM-Jobs").glob("chat-*"))
+              if path.is_dir() and not path.is_symlink() and adm_chats.over(path.name) and not any(map(unsaved, checkouts(path)))]
     seen = {}
     for row in rows:
         path = pathlib.Path(row["path"])

@@ -6,7 +6,9 @@ import argparse
 import asyncio
 import base64
 import contextvars
+import functools
 import hashlib
+import inspect
 import os
 import time
 import sys
@@ -17,6 +19,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
+from anyio import to_thread
 from mcp.server.fastmcp import FastMCP, Image, Context
 from pydantic import BaseModel, Field
 from mcp.types import ToolAnnotations
@@ -25,6 +28,7 @@ from adm_store import ACTIVE, database, integer, project_row, setting
 from adm_worker import bundle_version, call as worker_call, project_environment, worker_active
 import adm_android
 import adm_autopilot as autopilot
+import adm_chats as chats
 import adm_remote
 import adm_sources as sources
 import adm_permissions as permissions
@@ -38,12 +42,31 @@ CALL = contextvars.ContextVar("adm_call", default=None)
 
 
 class AdmServer(FastMCP):
-    """Remember the exact tool and arguments so a permission rule can bind an approval to them."""
+    """Remember the exact tool and arguments so a permission rule can bind an approval to them, and which chat asks."""
+    def add_tool(self, fn, *args, **more):
+        """One connection serves many chats. A tool that takes minutes runs beside the others, not before them."""
+        if inspect.iscoroutinefunction(fn):
+            return super().add_tool(fn, *args, **more)
+
+        @functools.wraps(fn)
+        async def beside(*values, **named):
+            return await to_thread.run_sync(functools.partial(fn, *values, **named))
+        return super().add_tool(beside, *args, **more)
+
+    async def list_tools(self):
+        """Every tool takes the chat's code, so it is described once here."""
+        tools = await super().list_tools()
+        for tool in [] if autopilot.MINE else tools:
+            tool.inputSchema = {**tool.inputSchema, "properties": {**tool.inputSchema.get("properties", {}), "chat": CHAT}}
+        return tools
+
     async def call_tool(self, name, arguments):
         client = self.get_context().session.client_params
+        arguments = dict(arguments)
+        who, task = await to_thread.run_sync(begin, name, arguments, arguments.pop("chat", None), client.clientInfo.name[:80] if client else None)
         current_call = {"tool": name, "arguments": arguments, "client": client.clientInfo.name[:80] if client else None, "passed": {}}
         token, succeeded = CALL.set(current_call), False
-        task = autopilot.CHAT.set(autopilot.enter(name, arguments))
+        task, who = autopilot.CHAT.set(task), chats.NOW.set(who)
         try:
             result = await super().call_tool(name, arguments)
             succeeded = True
@@ -51,12 +74,36 @@ class AdmServer(FastMCP):
         finally:
             CALL.reset(token)
             autopilot.CHAT.reset(task)
+            chats.NOW.reset(who)
             for ticket in filter(None, current_call["passed"].values()):
                 policy.finish(ticket, succeeded)
 
 
-mcp = AdmServer("AppDateManager", instructions="When the owner says continue, or starts a long task: call job_state first. It has the goal, the progress and the rules of the open task. "
-                "Save progress with job_progress after every step, and end with job_finish. The owner starts, continues and stops tasks in the ADM app, under Tasks.")
+CHAT = {"type": "string", "description": "This chat's own code from ADM, then a few words on what you are doing. ADM gives the code in its first answer. Send it with every call. Never use a code from another chat."}
+
+
+def begin(name, arguments, chat, client):
+    """Whose call this is. All chats of the Claude app share what the owner allows; the code only keeps them out of each other's way."""
+    import adm_full
+    if autopilot.MINE:
+        return {"id": "task:" + autopilot.MINE["id"]}, None
+    if adm_full.caller() != "claude":
+        import adm_team
+        return {"id": f"other:{adm_team.name(client)}/{SESSION}"}, None
+    policy.SESSION = "claude-app"
+    code = chats.known(chat)
+    if code is None and not reads_only(name):
+        raise ValueError(chats.introduce())
+    task, own = autopilot.enter(name, arguments, code)
+    if code and not own:
+        chats.update(code, now=name, **({"project": arguments["project"]} if isinstance(arguments.get("project"), str) else {}))
+    return {"id": f"task:{task}" if own else f"chat:{code}" if code else None, "chat": code}, task
+
+
+mcp = AdmServer("AppDateManager", instructions="Several chats use ADM at the same time. ADM gives this chat a code: send it as chat with every call. "
+                "When the owner says continue, or starts a long task: call job_state first, with the project he names. It has the goal, the progress and the rules of the open task. "
+                "Save progress with job_progress after every step, and end with job_finish. The owner starts, continues and stops tasks in the ADM app, under Tasks. "
+                "When ADM says that another chat uses something, use what is free or wait. Free what you no longer need with free_things.")
 # Clients such as ChatGPT treat a tool without this hint as a write and ask before every call.
 # Use it only for tools that change nothing in a project, on the host or in ADM settings.
 read_tool = mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
@@ -86,7 +133,7 @@ def caller():
 
 def call(action, data):
     if action in ("queue", "queue_project_checks"):
-        data = {**data, "_actor": {**caller(), "session": policy.SESSION}}
+        data = {**data, "_actor": {**caller(), "session": policy.SESSION, **({"by": chats.me()} if chats.me() else {})}}
     return worker_call(action, data)
 
 
@@ -102,7 +149,7 @@ def require_release_route(project):
 
 
 START_VERSION = bundle_version()
-policy.SESSION = uuid.uuid4().hex  # One MCP connection. "Allow for this session" ends with it.
+SESSION = policy.SESSION = uuid.uuid4().hex  # One MCP connection. "Allow for this session" ends with it, except for the Claude app: there it holds for every chat.
 
 
 def permit(tool, project, unisolated=False, full=False, effect=None):
@@ -111,8 +158,9 @@ def permit(tool, project, unisolated=False, full=False, effect=None):
     if (tool, project) not in active["passed"]:
         import adm_handoff
         import adm_team
-        adm_handoff.note_activity(project, caller(), policy.SESSION, active["client"], active["tool"])
+        adm_handoff.note_activity(project, caller(), chats.me() or SESSION, active["client"], active["tool"])
         adm_team.guard(project, active["client"], active["tool"], active["arguments"])  # Before an approval is used up.
+        chats.guard(project, active["tool"], active["arguments"], full)
         active["passed"][tool, project] = policy.gate(caller(), project, tool, active["tool"], active["arguments"],
                                                       policy.SESSION, active["client"], reads=reads_only(active["tool"]), unisolated=unisolated,
                                                       full=full, effect=effect)
@@ -379,7 +427,7 @@ def get_project_handoff(project: str) -> dict:
     commands, your open approval requests, open AI questions, and other sessions active in this project."""
     scoped(project)
     import adm_handoff
-    return adm_handoff.read(project, caller(), policy.SESSION, (CALL.get() or {}).get("client"))
+    return adm_handoff.read(project, caller(), chats.me() or SESSION, (CALL.get() or {}).get("client"))
 
 
 @mcp.tool()
@@ -1666,7 +1714,7 @@ def host_shell(project: str, operation: Literal["open", "list", "read", "command
     if operation == "command":
         host.audit(project, "shell_command", session=session, command=host.redact(text or ""))
         notes = adm_full.keep_unsaved(project) if full else []
-    result = adm_shell.request(operation, data, {**caller(), "app": "claude" if full else "other"})
+    result = adm_shell.request(operation, data, {**caller(), "app": "claude" if full else "other", **({"by": chats.me()} if chats.me() else {})})
     return {**result, "notes": notes} if operation == "command" and notes else result
 
 
@@ -1859,10 +1907,20 @@ def register_project(project: str, definition: dict) -> dict:
 # ---- the open task: for the owner's Claude chat, or for the Claude Code that ADM itself started ----
 
 @read_tool
-def job_state() -> dict:
-    """Start here when the owner starts a task or says "continue", also in a new chat: the goal, the rules, the tasks and everything saved so far.
-    While a task is open, commands and devices of its project work without approvals. What ADM refuses stays refused."""
-    return autopilot.state()
+def job_state(project: str | None = None, task: str | None = None) -> dict:
+    """Start here when the owner starts a task or says "continue", in any chat: the goal, the rules, the tasks and everything saved so far.
+    project is the name he used, or an ID. This chat then works on the task, in place of the chat that had it before. Several tasks can be open:
+    without a clear answer you get the list. While a task is open, commands and devices of its project work without approvals. What ADM refuses stays refused."""
+    return autopilot.state(project, task)
+
+
+@mcp.tool()
+def free_things(kinds: list[Literal["device", "browser", "tab", "folder"]] | None = None) -> dict:
+    """Free the devices, browser profiles, terminal tabs and folders that this chat uses, so other chats can have them. kinds limits it.
+    Free a folder only after you committed your work. Without this ADM frees them some time after the last use, and at the end of a task."""
+    if not chats.me():
+        raise ValueError(chats.introduce())
+    return {"freed": chats.release(chats.me(), kinds)}
 
 
 @mcp.tool()

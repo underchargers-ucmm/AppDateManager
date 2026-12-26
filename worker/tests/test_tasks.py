@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import adm_autopilot as tasks
+import adm_chats as chats
 import adm_full as full
 import adm_host as host
 import adm_policy as policy
@@ -21,20 +22,31 @@ class TaskCase(Case):
         super().setUp()
         with store.database() as db:
             store.put_setting(db, tasks.KEY + "_enabled", False)
-        self.who = "claude"
+        self.who, self.chat = "claude", chats.new()
         real = full.caller
         self.replace(full, "caller", lambda: "claude" if tasks.mine() else self.who)
 
     @contextlib.contextmanager
-    def call(self, name, **arguments):
-        token = tasks.CHAT.set(tasks.enter(name, arguments))
+    def call(self, name, chat=None, **arguments):
+        """One tool call, the way mcp_server.begin() prepares it."""
+        with patch.object(mcp.autopilot, "MINE", {}):
+            who, task = mcp.begin(name, arguments, chat or self.chat, "claude-ai")
+        tokens = tasks.CHAT.set(task), chats.NOW.set(who)
         try:
             yield
         finally:
-            tasks.CHAT.reset(token)
+            tasks.CHAT.reset(tokens[0])
+            chats.NOW.reset(tokens[1])
 
-    def task(self, minutes=60):
-        return tasks.start(self.a, "Test all of TRIF", True, minutes)["id"]
+    def join(self, chat=None, **which):
+        with self.call("job_state", chat):
+            return tasks.state(**which)
+
+    def task(self, minutes=60, project=None, join=True):
+        identifier = tasks.start(project or self.a, "Test all of TRIF", True, minutes)["id"]
+        if join:
+            self.join(task=identifier)
+        return identifier
 
 
 class RuleTests(TaskCase):
@@ -55,14 +67,11 @@ class RuleTests(TaskCase):
         tasks.enable(False, True)
         self.assertEqual((tasks.row(chat)["state"], tasks.row(job)["state"]), ("running", "stopped"))
 
-    def test_the_owner_chooses_a_time_and_has_one_task(self):
+    def test_the_owner_chooses_a_time(self):
         for minutes in (0, 4, 1441, "60", True, 1.5):
             with self.assertRaisesRegex(ValueError, "time"):
                 tasks.start(self.a, "Test it", True, minutes)
         with patch.object(full, "tunnel", lambda: True), self.assertRaisesRegex(ValueError, "tunnel"):
-            self.task()
-        self.task()
-        with self.assertRaisesRegex(ValueError, "already has a task"):
             self.task()
 
     def test_only_claude_and_only_its_project(self):
@@ -118,28 +127,26 @@ class RuleTests(TaskCase):
         for number in range(45):
             with self.call("host_run", project=self.a, command=f"echo {number} TOKEN=abcdefabcdef"):
                 pass
-        with self.call("job_state"):
-            state = tasks.state()
+        state = self.join()
         self.assertEqual(state["last_steps"][-1]["tool"], "host_run")
         self.assertIn("echo 44", state["last_steps"][-1]["what"])
         self.assertEqual((tasks.row(identifier)["steps"], len(tasks.row(identifier)["trail"])), (45, 40))
         self.assertIn("job_progress", state["rules"])
 
     def test_paused_and_missing_tasks_say_what_to_do(self):
-        with self.call("job_state"), self.assertRaisesRegex(ValueError, "No task is open"):
-            tasks.state()
+        with self.assertRaisesRegex(ValueError, "No task is open"):
+            self.join()
         identifier = self.task()
         tasks.change(identifier, until=time.time() - 1)
-        with self.call("job_state"), self.assertRaisesRegex(ValueError, "time is up"):
-            tasks.state()
+        with self.assertRaisesRegex(ValueError, "time of this task is up"):
+            self.join()
         tasks.tick()
-        with self.call("job_state"), self.assertRaisesRegex(ValueError, "press Continue"):
-            tasks.state()
+        with self.assertRaisesRegex(ValueError, "press Continue"):
+            self.join()
         with self.assertRaises(ValueError):
             tasks.resume(identifier, 30, False)
         tasks.resume(identifier, 30, True)
-        with self.call("job_state"):
-            self.assertGreater(tasks.state()["minutes_left"], 28)
+        self.assertGreater(self.join()["minutes_left"], 28)
         tasks.stop(identifier)
         with self.assertRaises(tasks.Ended):
             tasks.resume(identifier, 30, True)
@@ -158,7 +165,7 @@ class ConnectionTests(Case):
         self.replace(native, "HOME", self.home)
         native.chat_task(self.base)
         self.assertEqual([row for row in native.results if not row["passed"]], [])
-        self.assertEqual(len(native.results), 12)
+        self.assertEqual(len(native.results), 19)
         self.assertEqual(list((self.home / "ADM-Jobs").iterdir()), [])
 
 

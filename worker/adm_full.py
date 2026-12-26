@@ -14,9 +14,11 @@ import shlex
 import shutil
 import subprocess
 import time
+import uuid
 
 import adm_autopilot as autopilot
 import adm_caller
+import adm_chats as chats
 import adm_host as host
 import adm_resources as resources
 import adm_sandbox as sandbox
@@ -272,7 +274,7 @@ def keep_unsaved(project):
         try:
             if not changes(repo):
                 continue
-            index = pathlib.Path(git(repo, "rev-parse", "--absolute-git-dir").stdout.decode().strip()) / f"adm-index-{os.getpid()}"
+            index = pathlib.Path(git(repo, "rev-parse", "--absolute-git-dir").stdout.decode().strip()) / f"adm-index-{uuid.uuid4().hex}"
             real = index.with_name("index")
             if real.exists():
                 shutil.copyfile(real, index)
@@ -315,9 +317,14 @@ def start(project, command, cwd=None, name="", shell_name="zsh", env=None, timeo
     with database() as db:
         require(db)
         places = folders(db, project)
+    own_work = job if job and chats.me() in (None, "task:" + job["id"]) else None  # Another chat may use the full terminal of a task, and not its folder.
+    mine = pathlib.Path(own_work["folder"]) if own_work else chats.place(chats.me())
+    if mine:
+        mine.mkdir(parents=True, mode=0o700, exist_ok=True)
     if job:
-        env = {**(env or {}), "TMPDIR": job["folder"] + "/tmp"}
-        os.makedirs(env["TMPDIR"], mode=0o700, exist_ok=True)
+        if own_work:
+            env = {**(env or {}), "TMPDIR": job["folder"] + "/tmp"}
+            os.makedirs(env["TMPDIR"], mode=0o700, exist_ok=True)
         if job.get("until"):
             timeout = max(1, min(timeout, int(job["until"] - time.time())))  # Ends with the owner's time, also when ADM's worker does not run.
     place = pathlib.Path(cwd).expanduser() if cwd else (places or [host.HOME])[0]
@@ -330,8 +337,10 @@ def start(project, command, cwd=None, name="", shell_name="zsh", env=None, timeo
     if not job:
         import adm_logins
         variables.update(adm_logins.environment(project, command))  # Not into env: that is saved with the command.
-    argv = checked(*plain) if plain else sandbox.full([host.shell(shell_name), "-lc", command], [*places, *([pathlib.Path(job["folder"])] if job else [])], own(project), autopilot.SIGN_INS if job else ())
+    argv = checked(*plain) if plain else sandbox.full([host.shell(shell_name), "-lc", command], [*places, *([mine] if mine else [])], own(project), autopilot.SIGN_INS if job else (), closed_ := chats.closed(chats.me()))
     notes = keep_unsaved(project)
+    if not plain and (other := next((item for item in closed_ if host.within(place.resolve(), item)), None)):
+        notes.append(f"Another chat or task uses {other}, so this command could read it and not change it. {chats.copy(other)}")
     marks = {"autopilot": job["id"]} if job else {}
     job = host.start_job(project, command, str(place), name, needs_gib=needs_gib, timeout=timeout, prepared=(argv, variables), stdin=stdin,
                          full=True, unprotected=plain is not None, keep=keep is True, notes=notes, **marks)

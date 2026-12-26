@@ -3,7 +3,7 @@ import {NavIcon, type IconName} from './nav-icon';
 
 export const guides = {
   Dashboard: ['See what’s running and what finished.', 'Open Build Queue to manage jobs, or open Logs on a recent run to see its output.'],
-  Tasks: ['Give your Claude chat one long task without approvals.', 'Write what should be done, choose the time and press Start. Then type continue in your Claude chat. ADM saves the progress, stops at your time and shows one report at the end.'],
+  Tasks: ['Give your Claude chats long tasks without approvals.', 'Write what should be done, choose the time and press Start. Then type continue in any Claude chat and name the project. ADM saves the progress, stops each task by itself when its time is over, and keeps the others on. In use now shows which chat or task uses which device, browser profile or folder, with a stop button for each.'],
   'Task setup': ['Everything a task needs, checked once.', 'Use the buttons for what needs you, then run the rehearsal until macOS asks nothing. READY is saved for all later tasks.'],
   Projects: ['Enroll sources and run local project pipelines.', 'Choose a project to check its environment or access. Use its card to fetch, validate, build, or edit the configuration.'],
   'Development Files': ['Edit approved files in a separate checkout.', 'Prepare the checkout, open an approved path, then use Regression Guard to check protected features before accepting a change.'],

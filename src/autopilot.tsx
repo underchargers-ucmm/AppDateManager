@@ -6,7 +6,8 @@ import {ModuleTitle} from './module-guide';
 type Run = {id: string; project: string; project_name: string; goal: string; state: 'queued' | 'running' | 'waiting' | 'paused' | 'done' | 'failed' | 'stopped'; created: number;
   started?: number; finished?: number; next?: number; until?: number; folder: string; steps: number; now: string; why?: string; report?: string; tasks: {title: string; done: boolean}[];
   notes: {at: number; text: string}[]; blocked: {what: string; needed: string}[]; refused: {what: string}[]; resumed: {at: number; why: string}[]; popups?: string[]};
-type Status = {autopilot: boolean; jobs: Run[]};
+type User = {id: string; kind: string; title: string; project_name: string; now: string; at: number | null; stopped: boolean; chat: string; uses: string[]; commands: string[]};
+type Status = {autopilot: boolean; jobs: Run[]; in_use: User[]};
 type Item = {id: string; group: string; title: string; status: 'ok' | 'todo' | 'unknown' | 'extra'; detail: string; button: string | null; project?: string};
 type Answers = {backend?: string; accounts?: string; sites?: string[]};
 type Space = {items: {why: string; path: string; bytes: number}[]; bytes: number; digest: string; freed?: number; problems?: string[]};
@@ -53,9 +54,9 @@ function JobCard({job, reload}: {job: Run; reload: () => Promise<void>}) {
         {open(job) ? <button className="danger" disabled={busy} onClick={() => void act('autopilot_stop', 'The task stopped. Its report is ready.')}>Stop</button>
           : <button disabled={busy} onClick={async () => {if (await confirmAction('Remove this task from the list? Its folder and report stay.')) await act('autopilot_remove', 'Removed.');}}>Remove</button>}</div></div>
     {error && <p className="error" role="alert">{error}</p>}
-    {job.until && job.state === 'running' && <p role="status"><b>The full terminal is on for this task until {stamp(job.until)}.</b>{job.steps === 0 ? ' Now type "continue" in your Claude chat.' : ''}</p>}
+    {job.until && job.state === 'running' && <p role="status"><b>The full terminal is on for this task until {stamp(job.until)}.</b>{job.steps === 0 ? ' Now type "continue" in any Claude chat, and name the project.' : ''}</p>}
     {job.state === 'paused' && <div className="actions"><TimeChoice name={'More time for task ' + job.id} value={minutes} change={setMinutes}/>
-      <button className="primary" disabled={busy} onClick={() => void act('autopilot_resume', 'The task goes on. Type "continue" in your Claude chat.', {minutes, confirmed: true})}>Continue</button></div>}
+      <button className="primary" disabled={busy} onClick={() => void act('autopilot_resume', 'The task goes on. Type "continue" in any Claude chat, and name the project.', {minutes, confirmed: true})}>Continue</button></div>}
     {job.now && open(job) && <p role="status">{job.now}{job.state === 'waiting' && job.next ? ` Next try: ${stamp(job.next)}.` : ''}</p>}
     {job.why && !open(job) && <p>{job.why}</p>}
     {job.report && <pre className="device-receipt" aria-label="Report">{job.report}</pre>}
@@ -67,6 +68,30 @@ function JobCard({job, reload}: {job: Run; reload: () => Promise<void>}) {
       <b>Progress</b><ul>{[...job.notes].reverse().map((item, index) => <li key={index}>{stamp(item.at)}: {item.text}</li>)}</ul></details>}
     <small>Folder: {job.folder}</small>
   </article>;
+}
+
+function InUse({rows, reload}: {rows: User[]; reload: () => Promise<void>}) {
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const act = async (row: User, action: string, done: string) => {
+    setBusy(row.id); setError('');
+    try {await adm(action, {id: row.id, confirmed: true}); await reload(); actionFeedback(done);} catch (reason) {setError(String(reason));} finally {setBusy('');}
+  };
+  return <section className="panel" aria-label="In use now">
+    <h3>In use now</h3>
+    {error && <p className="error" role="alert">{error}</p>}
+    {rows.map(row => <div className="setting-row" key={row.id}>
+      <div><b>{row.title}</b><small>{[row.chat, row.kind !== 'task' && row.project_name, row.at && `last step ${stamp(row.at)}`].filter(Boolean).join(' · ')}</small>
+        {row.uses.map(text => <small key={text}>{text}</small>)}
+        {row.commands.map((text, index) => <small key={index}>Runs: {text}</small>)}
+        {!row.uses.length && !row.commands.length && <small>{row.stopped ? 'Stopped by you. ADM refuses its calls.' : 'Uses nothing that others must wait for.'}</small>}</div>
+      <div className="actions">{row.stopped ? <button disabled={!!busy} onClick={() => void act(row, 'autopilot_chat_allow', 'This chat can work again.')}>Allow again</button>
+        : <button className="danger" aria-label={'Stop ' + row.title} disabled={!!busy} onClick={async () => {
+          if (await confirmAction(row.kind === 'task' ? 'Stop this task? Its commands end and it writes its report.'
+            : `Stop ${row.title}? Its commands end, and what it uses is free again.${row.kind === 'chat' ? ' Its calls are refused until you allow it again.' : ''}`))
+            await act(row, 'autopilot_chat_stop', 'Stopped.');
+        }}>Stop</button>}</div></div>)}
+  </section>;
 }
 
 export function Tasks({projects, project, setup}: {projects: Project[]; project?: Project; setup: () => void}) {
@@ -93,21 +118,22 @@ export function Tasks({projects, project, setup}: {projects: Project[]; project?
     try {
       if (tunnel) {await adm('full_terminal_tunnel', {on: false, confirmed: true}); setTunnel(false);}
       await adm('autopilot_start', {project: target, goal, confirmed: true, ...(auto ? {} : {minutes})});
-      setGoal(''); await load(); actionFeedback(auto ? 'The task is in the queue.' : 'The task is open. Type "continue" in your Claude chat.');
+      setGoal(''); await load(); actionFeedback(auto ? 'The task is in the queue.' : 'The task is open. Type "continue" in any Claude chat, and name the project.');
     } catch (reason) {setProblem(String(reason));} finally {setBusy(false);}
   };
   return <>
     <section className="panel" aria-label="Start a task">
       <div className="section-heading"><ModuleTitle topic="Tasks" icon="Tasks"/>{ready !== undefined && <button onClick={setup}>{ready ? 'READY' : 'Finish the setup'}</button>}</div>
       {(problem || error) && <p className="error" role="alert">{problem || error}</p>}
-      <p className="muted">Start a task here, then type "continue" in your Claude chat. Claude works without approvals until the task is done or your time is over.</p>
+      <p className="muted">Start a task here, then type "continue" in any Claude chat and name the project. Claude works without approvals until the task is done or your time is over. Several tasks can run at the same time.</p>
       <label className="ai-field">What should be done?<textarea rows={4} value={goal} disabled={busy} placeholder="Test all of TRIF and give me a report" onChange={event => setGoal(event.target.value)}/></label>
       <div className="actions">
         <label className="ai-field">Project<select aria-label="Project of the task" value={target} disabled={busy} onChange={event => setTarget(event.target.value)}>{projects.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label>
         {!auto && <TimeChoice name="Time for the task" value={minutes} change={setMinutes}/>}
-        {status?.autopilot && <label className="toggle"><input type="checkbox" checked={alone} onChange={event => setAlone(event.target.checked)}/> Use Claude Code instead of my chat</label>}</div>
+        {status?.autopilot && <label className="toggle"><input type="checkbox" checked={alone} onChange={event => setAlone(event.target.checked)}/> Use Claude Code instead of my chats</label>}</div>
       <div className="actions"><button className="primary" disabled={busy || goal.trim().length < 3 || !target} onClick={() => void start()}>Start task</button></div>
     </section>
+    {status && status.in_use.length > 0 && <InUse rows={status.in_use} reload={load}/>}
     {status?.jobs.map(job => <JobCard key={job.id} job={job} reload={load}/>)}
     {status && !status.jobs.length && <div className="empty">No tasks yet.</div>}
   </>;
@@ -118,9 +144,9 @@ function Optional() {
   const [error, setError] = useState('');
   useEffect(() => {void adm<Status>('autopilot_status').then(value => setOn(value.autopilot)).catch(reason => setError(String(reason)));}, []);
   return <section className="panel" aria-label="Optional: Claude Code">
-    <div className="setting-row"><div><b>Optional: Autopilot with Claude Code</b><small>{on ? 'On. Tasks can also run without a chat. It needs a sign-in to Claude Code.' : 'Off. ADM works fully without it, from your Claude chat.'}</small></div>
+    <div className="setting-row"><div><b>Optional: Autopilot with Claude Code</b><small>{on ? 'On. Tasks can also run without a chat. It needs a sign-in to Claude Code.' : 'Off. ADM works fully without it, from your Claude chats.'}</small></div>
       <button disabled={on === undefined} onClick={async () => {
-        if (!await confirmAction(on ? 'Turn Autopilot off? Its own running task stops. Your chat task goes on.' : 'Turn Autopilot on? ADM can then run Claude Code by itself, with your Claude plan.')) return;
+        if (!await confirmAction(on ? 'Turn Autopilot off? Its own running task stops. Tasks of your chats go on.' : 'Turn Autopilot on? ADM can then run Claude Code by itself, with your Claude plan.')) return;
         try {setOn((await adm<Status>('autopilot_enable', {on: !on, confirmed: true})).autopilot); setError('');} catch (reason) {setError(String(reason));}
       }}>{on ? 'Turn off' : 'Turn on'}</button></div>
     {error && <p className="error" role="alert">{error}</p>}
@@ -192,7 +218,7 @@ export function TaskSetup({projects, project}: {projects: Project[]; project?: P
       {status.rehearsal && <p>Last rehearsal: {status.rehearsal.passed ? 'passed.' : status.rehearsal.state === 'done' ? 'did not pass.' : sentence(status.rehearsal.state) + '.'}</p>}
       {status.rehearsal && status.rehearsal.problems.length > 0 && <ul>{status.rehearsal.problems.map(text => <li key={text}>{text}</li>)}</ul>}
       {test && <div className="actions"><button className="primary" disabled={!!busy} onClick={async () => {
-        if (await confirmAction(`Run the rehearsal with ${test.name}? This turns on the full terminal for it, for up to 1 hour. Then type "continue" in your Claude chat. Stay at the Mac, allow what macOS asks, and repeat it until nothing is asked.`)) await run('rehearsal', 'autopilot_rehearse', {project: test.id, confirmed: true});
+        if (await confirmAction(`Run the rehearsal with ${test.name}? This turns on the full terminal for it, for up to 1 hour. Then type "continue" in any Claude chat. Stay at the Mac, allow what macOS asks, and repeat it until nothing is asked.`)) await run('rehearsal', 'autopilot_rehearse', {project: test.id, confirmed: true});
       }}>Run the rehearsal</button></div>}
     </section>
     {[...new Set(items.map(item => item.group))].map(group => <section className="panel" key={group} aria-label={group}>

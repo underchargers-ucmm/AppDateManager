@@ -218,11 +218,12 @@ class Session:
         import adm_host
         login = [adm_host.shell(data.get("shell")), "-l", "-i"]
         if self.full:
+            import adm_chats
             import adm_full
             import adm_sandbox
             with database() as db:
                 places = adm_full.folders(db, self.project)
-            argv = adm_sandbox.full(login, places, adm_full.own(self.project))
+            argv = adm_sandbox.full(login, places, adm_full.own(self.project), held=adm_chats.closed((self.actor or {}).get("by")))
             data = {**data, "cwd": data.get("cwd") or (str(places[0]) if places else None)}
         else:
             argv = guarded(login, simulators=True)

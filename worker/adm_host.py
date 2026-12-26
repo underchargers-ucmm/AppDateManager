@@ -585,6 +585,7 @@ def start_job(project, command, cwd=None, name="", shell_name="zsh", env=None, t
     check_command(command)
     timeout = integer(timeout, 1, 7 * 86400, "Timeout seconds")
     folder = pathlib.Path(cwd) if scoped or prepared else directory(cwd)
+    import adm_chats
     import adm_resources
     integer(needs_gib, 0, 500, "Needed disk space (GiB)")
     if needs_gib and (free := adm_resources.shutil.disk_usage(ROOT).free / adm_resources.GIB) < needs_gib:
@@ -593,7 +594,7 @@ def start_job(project, command, cwd=None, name="", shell_name="zsh", env=None, t
     identifier = uuid.uuid4().hex[:16]
     meta = {"id": identifier, "project": project, "name": str(name)[:80], "command": redact(command),
             "cwd": str(folder), "started": time.time(), "state": "running", "timeout": timeout,
-            "scoped": scoped is not None, "boot": boot(), **marks, "needs_gib": needs_gib, "large": bool(needs_gib) or adm_resources.heavy_command(command)}
+            "scoped": scoped is not None, "boot": boot(), **adm_chats.marks(command), **marks, "needs_gib": needs_gib, "large": bool(needs_gib) or adm_resources.heavy_command(command)}
     base = job_dir() / identifier
     with database() as db:
         db.execute("BEGIN IMMEDIATE")

@@ -39,6 +39,7 @@ class TunnelTests(unittest.TestCase):
         server = self.base / "server.py"
         worker = SCRIPT.parents[1] / "worker"
         server.write_text(f"import runpy, sys\nsys.path.insert(0, {str(worker)!r})\nimport adm_caller\nadm_caller.identify = lambda pid=None: 'claude'\nadm_caller.tunnel_running = lambda: False\n"
+                          "import adm_chats\nadm_chats.known = lambda given, code=adm_chats.new(): code\n"
                           f"sys.argv[0] = {str(worker / 'mcp_server.py')!r}\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
         _, answers, left = native.through_tunnel(self.base, server)
         self.assertNotIn("Waiting for the owner", answers["host_run"])

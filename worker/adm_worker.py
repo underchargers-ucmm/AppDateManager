@@ -1276,7 +1276,7 @@ LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mo
                       "full_terminal_tab", "autopilot_status", "autopilot_start", "autopilot_stop", "autopilot_remove",
                       "autopilot_setup", "autopilot_setup_act", "autopilot_setup_save", "autopilot_rehearse",
                       "space_list", "space_remove", "autopilot_login_accept",
-                      "autopilot_enable", "autopilot_resume")
+                      "autopilot_enable", "autopilot_resume", "autopilot_chat_stop", "autopilot_chat_allow")
 
 
 def local_host_action(action, data):
@@ -1315,6 +1315,10 @@ def local_host_action(action, data):
             return adm_autopilot.enable(data.get("on"), data.get("confirmed"))
         if action == "autopilot_stop":
             return adm_autopilot.stop(data["job"])
+        if action in ("autopilot_chat_stop", "autopilot_chat_allow"):
+            import adm_chats
+            (adm_chats.stop if action.endswith("stop") else adm_chats.allow)(data["id"], data.get("confirmed"))
+            return adm_autopilot.status()
         if action == "autopilot_remove":
             adm_autopilot.remove(data["job"])
         return adm_autopilot.status()

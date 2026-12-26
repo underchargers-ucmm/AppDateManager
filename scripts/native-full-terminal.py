@@ -375,8 +375,8 @@ def chat_task(base):
     full._tunnel.clear()
     server = ROOT / "worker/mcp_server.py"
 
-    def connect(who, calls):
-        """One connection. who is what ADM takes it for; None leaves that to macOS."""
+    def connect(who, calls, chat=None, together=False):
+        """One connection. who is what ADM takes it for; None leaves that to macOS. chat is the code that a chat sends along."""
         wrapper = base / f"chat-{who}.py"
         wrapper.write_text(f"import runpy, sys\nsys.path.insert(0, {str(server.parent)!r})\nimport adm_caller\nadm_caller.tunnel_running = lambda: False\n"
                            + (f"adm_caller.identify = lambda pid=None: {who!r}\n" if who else "")
@@ -388,44 +388,77 @@ def chat_task(base):
             params = StdioServerParameters(command=sys.executable, args=[str(wrapper), "--permission-profile", "work"], env=env)
             async with stdio_client(params) as (receive, send), ClientSession(receive, send) as session:
                 await session.initialize()
-                return [(await session.call_tool(name, arguments)).content[0].text for name, arguments in calls]
+                call = lambda name, arguments: session.call_tool(name, {**({"chat": chat} if chat else {}), **arguments})
+                if together:
+                    return [answer.content[0].text for answer in await asyncio.gather(*(call(*item) for item in calls))]
+                return [(await call(*item)).content[0].text for item in calls]
         return asyncio.run(asyncio.wait_for(ask(), 180))
     run = lambda command, target=project, **more: ("host_run", {"project": target, "command": command, "mode": "background", **more})
     waits = "Waiting for the owner"
+    code = lambda text: (re.search(r"\d+-[0-9a-f]{6}", text) or [""])[0]
     try:
-        check("without a task, a command waits for you", waits in connect("claude", [run("echo x")])[0])
+        first = code(connect("claude", [run("echo x")])[0])
+        check("a new chat gets its own code by itself, and without a task a command waits for you", first and waits in connect("claude", [run("echo x")], first)[0])
         task = tasks.start(project, "A check of ADM itself.", True, 10)
         folder, app = pathlib.Path(task["folder"]), pathlib.Path(task["folder"]) / "work/app"
         done = connect("claude", [("job_state", {}), run(f"git -C '{repo}' worktree add '{app}' -b adm/check && cd '{app}' && echo ok > check.txt && git add . && git commit -qm check"),
                                   run(f"touch '{folder}/x' && rm '{folder}/x' && echo removed"), run("sudo ls"), run("git push origin main"), run("echo x", other),
-                                  ("job_progress", {"note": "Half done", "tasks": [{"title": "One", "done": True}, {"title": "Two", "done": False}]})])
+                                  ("job_progress", {"note": "Half done", "tasks": [{"title": "One", "done": True}, {"title": "Two", "done": False}]})], first)
         check("your Claude chat works on the task without a question", "A check of ADM itself." in done[0] and '"exit_code": 0' in done[1] and "removed" in done[2], answers=[text[-160:] for text in done[1:3]])
         check("sudo and a push to main are refused at once", all("Refused in a job" in text for text in done[3:5]))
         check("another project still waits for you", waits in done[5])
         check("ChatGPT and other programs get nothing from the task", all(waits in connect(who, [run("echo x")])[0] for who in ("tunnel", None)))
-        again = connect("claude", [("job_state", {})])[0]  # The first connection has ended, like a chat that stops.
-        check("after the chat stops, a new one goes on from the saved progress", all(text in again for text in ("Half done", '"Two"', "sudo ls")))
-        job = connect("claude", [("host_job_start", {"project": project, "command": "sleep 300"})])[0]
+        again = connect("claude", [("job_state", {"project": "task check"})])[0]  # The first connection has ended, like a chat that stops.
+        chat = json.loads(again)["chat"]
+        check("after the chat stops, a new one goes on from the saved progress, by the name of the project", chat != first and all(text in again for text in ("Half done", '"Two"', "sudo ls")))
+        check("the chat before it cannot go on beside it", "Another chat goes on" in connect("claude", [run("echo x")], first)[0])
+        helper, began = code(connect("claude", [run("echo x")])[0]), time.monotonic()
+        side = connect("claude", [run("sleep 6", chat=chat), run("echo quick", chat=helper), ("get_project", {"project": project, "chat": helper})], together=True)
+        check("two chats work at the same time over one connection", '"exit_code": 0' in side[0] and "quick" in side[1] and time.monotonic() - began < 30)
+        connect("claude", [run("echo mine", cwd=str(repo))], chat)
+        import adm_chats
+        extra = adm_chats.place("chat:" + helper) / "second"
+        seen_ = connect("claude", [run(f"cat a.txt; echo bad > a.txt; touch new.txt; git stash; git add -A; git checkout -q -b taken; git worktree add '{extra}' -b adm/second && echo ok > '{extra}/b.txt' && echo separate", cwd=str(repo))], helper)[0]
+        if sys.platform == "darwin":
+            check("a second chat can read a folder that another uses, and macOS stops it from changing anything there",
+                  (repo / "a.txt").read_text() == "a" and not (repo / "new.txt").exists() and git("status", "--porcelain") == "" and git("branch", "--show-current").strip() == "main", answer=seen_[-600:])
+        else:
+            (repo / "a.txt").write_text("a"), (repo / "new.txt").unlink(missing_ok=True), git("checkout", "-q", "main"), git("reset", "-q", "--hard"), git("clean", "-qfd")
+        check("it is told who has the folder, and can work in its own copy", "Another chat or task uses" in seen_ and "separate" in seen_ and (extra / "b.txt").exists(), answer=seen_[-600:])
+        busy = ("host_run", {"project": project, "command": "echo emulator-5999", "mode": "background"})
+        connect("claude", [busy], chat)
+        taken = connect("claude", [busy], helper)[0]
+        check("a device has one user: the second chat waits, then hears who has it", "is in use by the task" in taken and "waited" in taken, answer=taken[-300:])
+        second = tasks.start(other, "A second task.", True, 10)
+        third = json.loads(connect("claude", [("job_state", {"task": second["id"]})])[0])["chat"]
+        job = connect("claude", [("host_job_start", {"project": project, "command": "sleep 300"})], chat)[0]
         number = json.loads(job)["id"]
         deadline = time.monotonic() + 15
         while not host.job(number, limit=1).get("pid") and time.monotonic() < deadline:
             time.sleep(.2)
         tasks.change(task["id"], until=time.time() - 1)
-        late = connect("claude", [run("echo x")])[0]
+        late = connect("claude", [run("echo x")], chat)[0]
         tasks.tick()
         check("when your time is over, the full terminal goes off and what runs stops", "time is up" in late and tasks.row(task["id"])["state"] == "paused" and host.job(number, limit=1)["state"] not in host.LIVE
               and app.is_dir(), state=tasks.row(task["id"])["state"])
         tasks.resume(task["id"], 10, True)
-        end = connect("claude", [("job_state", {}), ("job_finish", {"report": "The check is done."}), run("echo x")])
+        end = connect("claude", [("job_state", {"task": task["id"]}), ("job_finish", {"report": "The check is done."}), run("echo x")], chat)
         row = tasks.row(task["id"])
         check("after Continue it goes on, and the end of the task turns the full terminal off", "Half done" in end[0] and row["state"] == "done" and waits in end[2] and "The check is done." in (folder / "report.md").read_text())
         check("the task's branch is saved, and your checkout did not change", "check.txt" in git("ls-tree", "--name-only", "adm/check") and git("status", "--porcelain") == "" and git("branch", "--show-current").strip() == "main")
         check("after the task only its report is left", [item.name for item in folder.iterdir()] == ["report.md"] and not row["kept"], left=[item.name for item in folder.iterdir()], kept=row["kept"])
         with store.database() as db:
             check("the full terminal for everything else never changed", full.config(db)["enabled"] == before)
-        stopped = tasks.stop(tasks.start(project, "Stop me.", True, 10)["id"])
-        check("the stop button ends a task", stopped["state"] == "stopped" and waits in connect("claude", [run("echo x")])[0])
+        check("the end of one task leaves the other on", "still on" in connect("claude", [run("echo still on", other)], third)[0])
+        in_use = {row["id"]: row for row in tasks.status()["in_use"]}
+        check("ADM shows which task and chat use what", "task:" + second["id"] in in_use and in_use.get("chat:" + helper, {}).get("title", "").startswith("Chat "), rows=[row["title"] for row in in_use.values()])
+        stopped = tasks.stop(second["id"])
+        check("the stop button ends a task", stopped["state"] == "stopped" and waits in connect("claude", [run("echo x", other)], third)[0])
+        adm_chats.stop("chat:" + helper, True)
+        check("the stop button of a chat stops that chat", "owner stopped this chat" in connect("claude", [run("echo x")], helper)[0])
         storage.erase(pathlib.Path(stopped["folder"]))
+        for item in (first, chat, helper, third):
+            storage.erase(adm_chats.place("chat:" + item))
         storage.erase(folder)
     finally:
         full.adm_caller.tunnel_running = seen

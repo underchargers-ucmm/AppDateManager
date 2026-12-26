@@ -71,6 +71,15 @@ class Case(unittest.TestCase):
         self.fail("Timed out: " + json.dumps(autopilot.rows(), indent=1)[:3000])
 
 
+class LimitTests(Case):
+    def test_the_exact_reset_time_is_kept_when_the_error_text_comes_later(self):
+        saved, news = {"steps": 0, "limit": 5000.0}, {}
+        autopilot.understand({"type": "result", "is_error": True, "result": "You've hit your session limit"}, news, saved)
+        self.assertNotIn("limit", news)
+        autopilot.understand({"type": "result", "is_error": True, "result": "You've hit your session limit"}, news, {**saved, "limit": None})
+        self.assertGreater(news["limit"], time.time())
+
+
 @unittest.skipUnless(CLAUDE and (sys.platform != "darwin" or os.environ.get("ADM_TEST_CLAUDE_CODE")), "Claude Code is optional")
 class RealClaudeTests(Case):
     def model(self, script):

@@ -4,10 +4,14 @@
 
 One version with everything below that is not installed yet.
 
-- Tasks: the owner starts one long task in ADM, for one project and for a time he chooses. His Claude chat then works on it without approvals. The full terminal goes off when the task ends, is stopped, or the time is over.
-- Only the Claude app gets the task, by its macOS signature. ChatGPT, other programs and other projects keep their ordinary rules.
+- Tasks: the owner starts a long task in ADM, for one project and for a time he chooses. Any Claude chat then works on it without approvals. Several tasks run at the same time. The full terminal goes off for a task when it ends, is stopped, or its time is over, and stays on for the others.
+- Every chat of the Claude app can use all of ADM. What the owner allows holds for all of them. ADM gives each chat a code by itself, so it can tell them apart.
+- A device, browser profile, terminal tab or folder belongs to one chat or task at a time. Another waits up to 20 seconds, then hears who has it and what is free. In the full terminal macOS keeps a command from changing a folder that another chat uses.
+- In use now, under Tasks: which chat or task uses what, with a stop button for each.
+- A slow tool call no longer holds up the other chats of the same connection.
+- Only the Claude app gets this, by its macOS signature. ChatGPT, other programs and other projects keep their ordinary rules.
 - What ADM does not allow is refused at once and goes into the report: sudo, releases, pushes to main, online databases, deleting outside the project.
-- Every step is saved in ADM. When a chat stops, "continue" in any Claude chat goes on from there. When the time is over the task pauses and its files stay.
+- Every step is saved in ADM. When a chat stops, "continue" and the name of the project in any Claude chat goes on from there. When the time is over the task pauses and its files stay.
 - Setup page: every permission, login and tool that tasks need, with its status and a button. READY needs a rehearsal without a question from macOS. Claude can read the page and propose answers, which the owner approves.
 - After a task, ADM deletes what the task made: its temporary files, videos, builds, and the emulators with its number. The report and pictures of failures stay, and so does work that is saved nowhere else.
 - No new build starts with less than 15 GB of free space.

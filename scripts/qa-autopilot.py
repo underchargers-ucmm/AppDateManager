@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import importlib
 import json
+import re
 import os
 import pathlib
 import shutil
@@ -37,7 +38,11 @@ def chat(fixture, *calls):
         params = StdioServerParameters(command=sys.executable, args=[str(wrapper), "--permission-profile", "work"], env=fixture.env)
         async with stdio_client(params) as (receive, send), ClientSession(receive, send) as session:
             await session.initialize()
-            return [(await session.call_tool(name, arguments)).content[0].text for name, arguments in calls]
+            said, code = [], None
+            for name, arguments in calls:
+                said.append((await session.call_tool(name, {**arguments, **({"chat": code + " Tests the screen"} if code else {})})).content[0].text)
+                code = code or (re.search(r"\b\d+-[0-9a-f]{6}\b", said[-1]) or [None])[0]
+            return said
     with ThreadPoolExecutor(1) as other:  # Playwright already has an event loop in this thread.
         return other.submit(lambda: asyncio.run(asyncio.wait_for(ask(), 60))).result()
 
@@ -84,7 +89,7 @@ def main():
             ui.nav(page, "Tasks")
             page.get_by_role("button", name="Finish the setup").click(timeout=20000)
             expect(page.get_by_text("ADM may work on this Mac")).to_be_visible(timeout=20000)
-            expect(page.get_by_text("Off. ADM works fully without it, from your Claude chat.")).to_be_visible()
+            expect(page.get_by_text("Off. ADM works fully without it, from your Claude chats.")).to_be_visible()
             expect(page.get_by_text("Claude Code", exact=True)).to_have_count(0)
             page.get_by_role("button", name="Turn on: ADM may work on this Mac").click()
             expect(page.get_by_role("button", name="Turn on: ADM may work on this Mac")).to_have_count(0, timeout=15000)
@@ -117,11 +122,21 @@ def main():
             page.get_by_role("button", name="Start task").click()
             page.screenshot(path=options.out / "2-chat-confirm.png")
             ui.confirm(page)
-            expect(page.get_by_text('Now type "continue" in your Claude chat.')).to_be_visible(timeout=20000)
+            expect(page.get_by_text('Now type "continue" in any Claude chat, and name the project.')).to_be_visible(timeout=20000)
             said = chat(fixture, ("job_state", {}), ("host_run", {"project": fixture.mobile, "command": "echo works-$((6*7))", "mode": "background"}),
                         ("job_progress", {"note": "Opened the app", "tasks": [{"title": "Open the app", "done": True}, {"title": "Check the photo", "done": False}]}), ("get_setup", {}))
             assert "Test the profile screen" in said[0] and "works-42" in said[1] and "TEST backend" in said[0] and '"ready": false' in said[3], said
             expect(page.get_by_text("Check the photo")).to_be_visible(timeout=20000)
+            chat(fixture, ("control_device", {"project": fixture.mobile, "device": "avd:Pixel", "operation": "click"}), ("control_device", {"project": fixture.mobile, "device": "avd:Pixel", "operation": "click"}))
+            used = page.get_by_label("In use now")
+            expect(used.get_by_text("The device Pixel")).to_be_visible(timeout=20000)
+            page.screenshot(path=options.out / "3b-in-use.png", full_page=True)
+            used.get_by_role("button", name=re.compile("Stop Chat")).click()
+            ui.confirm(page)
+            expect(used.get_by_text("Stopped by you. ADM refuses its calls.")).to_be_visible(timeout=20000)
+            expect(used.get_by_text("The device Pixel")).to_have_count(0)
+            used.get_by_role("button", name="Allow again").click()
+            expect(used.get_by_role("button", name="Allow again")).to_have_count(0, timeout=20000)
             page.screenshot(path=options.out / "3-chat-running.png", full_page=True)
             import sqlite3
             base = sqlite3.connect(fixture.dir / "adm/jobs.sqlite", timeout=20)  # The hour passes.
@@ -144,7 +159,7 @@ def main():
             ui.confirm(page)
             expect(page.get_by_text("Signed in with your Claude plan (max).")).to_be_visible(timeout=20000)
             page.get_by_role("tab", name="Tasks").click()
-            page.get_by_text("Use Claude Code instead of my chat").click(timeout=20000)
+            page.get_by_text("Use Claude Code instead of my chats").click(timeout=20000)
             page.get_by_label("What should be done?").fill("Test all of the mobile app")
             page.get_by_label("Project of the task").select_option(fixture.mobile)
             page.screenshot(path=options.out / "2-goal.png")

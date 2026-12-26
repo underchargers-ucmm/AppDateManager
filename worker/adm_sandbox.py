@@ -167,9 +167,9 @@ def guard_profile(state, home, app=APP, session=None, writable=(), tools=(), sim
 """
 
 
-def full_profile(state, home, app=APP, folders=(), places=None, own=(), launchers=False, closed=()):
+def full_profile(state, home, app=APP, folders=(), places=None, own=(), launchers=False, closed=(), held=()):
     """folders are the project's, places are where tools clean up after themselves. Everywhere else files can be made and edited, not removed.
-    own is what this project keeps inside ADM's private state."""
+    own is what this project keeps inside ADM's private state. held belongs to another chat: it can be read, and Git can add a worktree from it."""
     places = (*TEMPORARY, *PACKAGES, *(home / name for name in CACHES)) if places is None else places
     fixed = [home / name for name in TRUSTED_HOME]
     kept = [*folders, *(folder / ".git" for folder in folders)]
@@ -200,7 +200,20 @@ def full_profile(state, home, app=APP, folders=(), places=None, own=(), launcher
 (deny job-creation)
 (deny mach-priv-task-port)
 {"" if launchers else NO_LAUNCHERS}
-"""
+{"".join(map(held_rule, held))}"""
+
+
+def held_rule(folder):
+    """Nothing in the folder changes. Of its Git folder, what belongs to its own checkout stays closed: the index, HEAD and running operations."""
+    link, kept = folder / ".git", []
+    if link.is_file():  # A worktree keeps these inside the main repository.
+        found = re.match(r"gitdir: (.+)", link.read_text())
+        kept = [path_rule(folder / found[1])] if found else []
+        free = ""
+    else:
+        kept = [literal(link / name) for base in ("index", "HEAD", "ORIG_HEAD", "MERGE_HEAD") for name in (base, base + ".lock")] + [path_rule(link / "hooks")]
+        free = f"(require-not {path_rule(link)})" if link.is_dir() else ""
+    return f"(deny file-write* (require-all {path_rule(folder)} {free}))\n" + (f"(deny file-write* {' '.join(kept)})\n" if kept else "")
 
 
 # ---- self-test ----
@@ -384,13 +397,13 @@ def guarded(argv, writable=(), simulators=False):
     return [SANDBOX, "-p", profile, "/bin/sh", "-c", PREPARE, str(home / ".gradle/adm-daemon"), *argv]
 
 
-def full(argv, folders, own=(), closed=()):
+def full(argv, folders, own=(), closed=(), held=()):
     """Wrap a command of the full terminal. Only what the project owns can be deleted without the owner."""
     if sys.platform != "darwin":
         return list(argv)
     require("full")
     home = pathlib.Path.home().resolve()
-    return [SANDBOX, "-p", full_profile(ROOT, home, folders=folders, own=own, closed=closed), "/bin/sh", "-c", PREPARE, str(home / ".gradle/adm-daemon"), *argv]
+    return [SANDBOX, "-p", full_profile(ROOT, home, folders=folders, own=own, closed=closed, held=held), "/bin/sh", "-c", PREPARE, str(home / ".gradle/adm-daemon"), *argv]
 
 
 def status():
