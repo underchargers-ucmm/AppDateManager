@@ -38,6 +38,9 @@ MAX_SESSIONS = 12
 LOG_LIMIT = 256 * 1024 * 1024
 SOCKET = ROOT / "tty.sock"
 SHELL = "/bin/zsh"
+OWNER = ""  # The project of a tab that the owner opened. It is an ordinary shell of this Mac, and no AI sees it.
+AIS = ("claude", "chatgpt")
+CWD = re.compile(r"\x1b\]7;file://[^/\x07\x1b]*(/[^\x07\x1b]*)(?:\x07|\x1b\\)")  # The shell says where it is.
 HISTORY_NAME = re.compile(r"[\w .()/-]{1,60}", re.ASCII)
 
 
@@ -50,10 +53,14 @@ def enabled(host=False):
 def check(db, project, actor, host=False):
     if setting(db, "self_update_pending", None):
         raise ValueError("Finish the ADM update before using the terminal")
+    if project == OWNER:
+        if actor["source"] != "local" or not host:
+            raise ValueError("Only the owner uses these tabs")
+        return 0
     if host:
         import adm_host
         adm_host.require(db)
-        if actor["source"] == "mcp" and "host_terminal" not in permissions.mcp_grants(db, project, actor):
+        if actor["source"] == "mcp" and "host_terminal" not in permissions.mcp_grants(db, project, actor) and actor.get("app") not in AIS:
             raise ValueError("Grant host_terminal to this project in local ADM permissions")
         return permissions.development(db, project)["revision"]
     return permissions.terminal_identity(db, project, actor["source"], actor.get("profile"), actor.get("legacy", ()))
@@ -131,6 +138,12 @@ class Session:
         self.secret_tail = ""
         self.host = data.get("host") is True
         self.full = self.host and data.get("full") is True
+        self.owner = self.project == OWNER
+        self.raw, self.place = self.owner, ""
+        self.by = (data.get("restore") or {}).get("by") or (actor or {}).get("app") or ("" if (actor or {}).get("source") == "local" else "ai")
+        if self.full and not self.owner:
+            import adm_full
+            self.raw = adm_full.opened()
         self.shell = data.get("shell")
         if self.host:
             if self.full:
@@ -217,13 +230,15 @@ class Session:
         """Owner login shell on the host: real HOME and toolchains, no project sandbox."""
         import adm_host
         login = [adm_host.shell(data.get("shell")), "-l", "-i"]
-        if self.full:
+        if self.owner:
+            argv = login
+        elif self.full:
             import adm_chats
             import adm_full
             import adm_sandbox
             with database() as db:
                 places = adm_full.folders(db, self.project)
-            argv = adm_sandbox.full(login, places, adm_full.own(self.project), held=adm_chats.closed((self.actor or {}).get("by")))
+            argv = adm_sandbox.full(login, places, adm_full.own(self.project), held=adm_chats.closed((self.actor or {}).get("by")), keys=self.raw)
             data = {**data, "cwd": data.get("cwd") or (str(places[0]) if places else None)}
         else:
             argv = guarded(login, simulators=True)
@@ -231,6 +246,8 @@ class Session:
         self.root, self.home = pathlib.Path("/"), None
         cwd = adm_host.directory(data.get("cwd"))
         self.cwd = str(cwd)
+        # Apple's own zsh settings then report the folder after every command. They need no session files here.
+        extra = {"TERM_PROGRAM": "Apple_Terminal", "SHELL_SESSIONS_DISABLE": "1"} if self.full else {}
         self.master, slave = pty.openpty()
         read, self.latch = os.pipe()
         try:
@@ -238,7 +255,7 @@ class Session:
             self.process = subprocess.Popen(
                 [sys.executable, str(HERE), "guard-host", str(read), str(self.lifetime),
                  *argv],
-                cwd=cwd, env=adm_host.environment(data.get("env")), start_new_session=True, pass_fds=(read,),
+                cwd=cwd, env=adm_host.environment({**(data.get("env") or {}), **extra}), start_new_session=True, pass_fds=(read,),
                 stdin=slave, stdout=slave, stderr=slave)
         except BaseException:
             os.close(self.latch)
@@ -271,7 +288,7 @@ class Session:
         if self.full and record:
             with contextlib.suppress(OSError), self.log().open("a", errors="replace") as out:
                 if out.tell() < LOG_LIMIT:  # A program that prints without end must not fill the disk.
-                    out.write(text)
+                    out.write(files.PRIVATE_TEXT.sub("[REDACTED]", text) if self.raw else text)
 
     @staticmethod
     def validate_name(name):
@@ -281,7 +298,8 @@ class Session:
 
     def summary(self):
         return {"id": self.id, "project": self.project, "name": self.name, "status": self.status,
-                "cwd": self.cwd, "protected": self.protected, "created": self.created, "host": self.host, "full": self.full, "shell": self.shell,
+                "cwd": self.cwd, "protected": self.protected, "created": self.created, "host": self.host, "full": self.full, "owner": self.owner,
+                "by": self.by, "shell": self.shell,
                 "exit_code": self.exit_code, "command_exit": self.command_exit,
                 "command_count": len(self.history)}
 
@@ -320,7 +338,13 @@ class Session:
                     break
                 position = text.find(secret[0], position + 1)
         self.secret_tail, text = text[boundary:], text[:boundary]
-        text = files.PRIVATE_TEXT.sub("[REDACTED]", text)
+        if not self.raw:
+            text = files.PRIVATE_TEXT.sub("[REDACTED]", text)
+        if self.full:
+            self.place = (self.place + text)[-2000:]
+            if (found := CWD.findall(self.place)) and (place := urllib.parse.unquote(found[-1])) != self.cwd:
+                self.cwd = place
+                self.save()
         if text:
             self.show(text)
 
@@ -394,8 +418,8 @@ def guard(latch, lifetime, argv, host=False):
 
 
 def may_see(actor, row):
-    """ChatGPT and unknown programs neither see nor use the full terminal's tabs."""
-    return actor["source"] == "local" or not (row.get("protected") or row.get("full") and actor.get("app") != "claude")
+    """No AI sees the owner's own tabs, and unknown programs none of the full terminal."""
+    return actor["source"] == "local" or not (row.get("owner") or row.get("protected") or row.get("full") and actor.get("app") not in AIS)
 
 
 def restore(sessions, watch, actor, current, revision, identifier):
@@ -404,8 +428,9 @@ def restore(sessions, watch, actor, current, revision, identifier):
         row = setting(db, f"shell_receipt:{current['id']}:{identifier}", None)
         if not row or not row.get("full") or row["status"] not in ("running", "interrupted", "revoked") or not may_see(actor, row):
             return None
-        import adm_full
-        adm_full.require(db)
+        if not row.get("owner"):
+            import adm_full
+            adm_full.require(db)
     place = row["cwd"] if os.path.isdir(row["cwd"]) else None
     session = Session(current, actor, revision, {"host": True, "full": True, "name": row["name"], "cwd": place, "shell": row.get("shell"), "restore": row}, None)
     sessions[session.id] = session
@@ -419,28 +444,33 @@ def handle(sessions, watch, actor, action, data):
     host = data.get("host") is True
     with database() as db:
         revision = check(db, project, actor, host)
-        current = project_row(db, project)
-        if data.get("full") is True:
+        current = {"id": OWNER, "revision": 0} if project == OWNER else project_row(db, project)
+        if data.get("full") is True and project != OWNER:
             import adm_full
             adm_full.require(db)
         if action == "list":
             receipts = {row["id"]: row for row in
                         (json.loads(r["value"]) for r in db.execute("SELECT value FROM settings WHERE key LIKE ?",
-                                                                  ("shell_receipt:" + project + ":%",)))}
+                                                                  ("shell_receipt:%" if project == OWNER else "shell_receipt:" + project + ":%",)))}
     if action == "list":
         for item in receipts.values():
             if item["status"] == "running":
                 item["status"] = "interrupted"
         for session in sessions.values():
-            if session.project == project and session.host == host:
+            if project == OWNER or session.project == project and session.host == host:
                 receipts[session.id] = session.summary()
+        if project == OWNER:  # Everything that is open on this Mac, for the owner's page. A tab that ended with ADM opens again when it is read.
+            import adm_full
+            on = adm_full.enabled()
+            return sorted((item for item in receipts.values() if item["status"] == "running" or item["status"] == "interrupted"
+                           and item.get("full") and (item.get("owner") or on)), key=lambda row: row["created"])
         return sorted((item for item in receipts.values() if item.get("host", False) == host and may_see(actor, item)),
                       key=lambda row: row["created"], reverse=True)
     if action == "open" and host:
         data = {name: value for name, value in data.items() if name != "restore"}
         if not may_see(actor, data):
-            raise ValueError("Only Claude and the owner can open a tab of the full terminal")
-        running = [item for item in sessions.values() if item.status == "running"]
+            raise ValueError("Only Claude, ChatGPT and the owner can open a tab of the full terminal")
+        running = [item for item in sessions.values() if item.status == "running" and item.owner == (project == OWNER)]
         if len(running) >= MAX_SESSIONS:
             raise ValueError("Close an existing terminal session before opening another")
         session = Session(current, actor, revision, data, None)
@@ -467,7 +497,7 @@ def handle(sessions, watch, actor, action, data):
         raise ValueError("The terminal session is unavailable to this connection")
     with database() as db:
         check(db, project, session.actor, host)
-        if session.full:
+        if session.full and not session.owner:
             import adm_full
             adm_full.require(db)
     if action == "read":
@@ -505,11 +535,11 @@ def handle(sessions, watch, actor, action, data):
             session.cwd = str(target.relative_to(session.root))
         else:
             command = data["text"]
-        if not isinstance(command, str) or any(ord(c) < 32 for c in command) or files.PRIVATE_TEXT.search(command):
+        if not isinstance(command, str) or any(ord(c) < 32 for c in command) or not session.raw and files.PRIVATE_TEXT.search(command):
             raise ValueError("Use a single command and protected input for credentials")
         write(session.master, command + "\n")
         if not session.protected:
-            session.history.append(command)
+            session.history.append(files.PRIVATE_TEXT.sub("[REDACTED]", command))
     elif action == "protected_input":
         if not session.protected or actor["source"] != "local" or termios.tcgetattr(session.master)[3] & termios.ECHO:
             raise ValueError("Wait for a non-echoing prompt in the protected local terminal")
@@ -596,6 +626,8 @@ def serve():
                             if time.time() - session.touched > 900:
                                 sessions.pop(session.id)
                             continue
+                        if session.owner:
+                            continue
                         status = None
                         try:
                             with database() as db:
@@ -637,9 +669,10 @@ def request(action, data, actor=None):
         if action == "list":
             return []
         raise ValueError("Interactive terminals require macOS with the ADM sandbox runtime available")
-    if host and data.get("full") is True and action == "open" and sys.platform == "darwin":
+    if host and data.get("full") is True and action == "open" and data["project"] != OWNER and sys.platform == "darwin":
+        import adm_full
         import adm_sandbox
-        adm_sandbox.require("full")  # The first proof after an update takes seconds. The broker must not wait for it.
+        adm_sandbox.require("open" if adm_full.opened() else "full")  # The first proof after an update takes seconds. The broker must not wait for it.
     if len(os.fsencode(SOCKET)) > 103:
         raise ValueError("ADM data directory is too long for the local terminal socket")
     payload = json.dumps({"action": action, "data": data, "actor": actor}).encode() + b"\n"

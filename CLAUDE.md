@@ -8,6 +8,7 @@ Read `SESSION_STATE.md` first. It is the single authoritative continuation recor
 - Version lives in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and the `appdatemanager` entry of `src-tauri/Cargo.lock`. Keep them identical.
 - Validation: `PYTHONPATH=worker python3 -m pytest -q worker/tests` (MCP tests need `pip install -r worker/requirements-mcp.txt`, i.e. `mcp<2`), `npm ci && npm run build` (typecheck + Vite), `cargo check` in `src-tauri/` on macOS.
 - Never weaken permission grants, release approvals, signing pins, exact-device authorization or credential-form protection. Never touch the Owner's local ADM database, Keychain or signing keys from source changes.
+- The Owner opened the terminal (`adm_full`) to Claude and ChatGPT on 2026-12-26: any folder, and `.env` and key files can be read there. That is for this terminal only. The Keychain, browser passwords and ADM's own records stay closed in it, key files stay read-only, and no other tool or page shows secret values.
 - Do not publish GitHub releases, OTA updates or install over the Owner's running ADM without explicit approval.
 
 # STRICT MAIN-ONLY DEVELOPMENT POLICY

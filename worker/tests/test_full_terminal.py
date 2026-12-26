@@ -110,12 +110,33 @@ class SwitchTests(Case):
         self.assertNotIn("Terminal", (source / "remote-ui.ts").read_text().splitlines()[0])
         self.assertNotIn("data-adm-target", (source / "full-terminal.tsx").read_text())
 
-    def test_only_claude_gets_it(self):
-        self.assertEqual(mcp.host_run(self.a, "echo hi")["output"], "hi\n")
-        for name in ("tunnel", "unknown"):
+    def test_claude_and_chatgpt_get_it_and_unknown_programs_do_not(self):
+        for name in ("claude", "tunnel"):
             self.who = name
+            self.assertEqual(mcp.host_run(self.a, "echo hi")["output"], "hi\n")
+        self.who = "unknown"
+        with self.assertRaises(policy.ApprovalRequired):
+            mcp.host_run(self.a, "echo hi", mode="background")
+
+    def test_an_update_alone_does_not_let_chatgpt_in(self):
+        """Before 0.8.2 the owner allowed Claude only, without key files. Both start with a new click on the switch."""
+        with store.database() as db:
+            store.put_setting(db, full.KEY, {key: value for key, value in full.config(db).items() if key != "open"})
+        self.assertTrue(full.available())
+        self.assertFalse(full.opened())
+        self.who = "tunnel"
+        self.assertFalse(full.available())
+        self.turn(True)
+        self.assertTrue(full.available())
+
+    def test_chatgpt_still_asks_for_what_reaches_other_people(self):
+        self.who = "tunnel"
+        for command in ("git push origin main", "npx eas update --branch production"):
             with self.assertRaises(policy.ApprovalRequired):
-                mcp.host_run(self.a, "echo hi", mode="background")
+                mcp.host_run(self.a, command)
+
+    def test_what_a_command_prints_is_shown_as_it_is(self):
+        self.assertIn("password='hunter2-x'", mcp.host_run(self.a, "echo \"password='hunter2-x'\"")["output"])
 
     def test_a_rule_of_the_owner_still_wins(self):
         with patch.object(policy, "match", return_value={"mode": "deny", "expires": None}), self.assertRaisesRegex(ValueError, "denied"):
@@ -156,35 +177,26 @@ class TunnelTests(Case):
         full._tunnel.clear()
         self.addCleanup(full._tunnel.clear)
 
-    def test_a_tunnel_that_starts_blocks_it_at_once(self):
-        self.assertTrue(full.available())
+    def test_both_work_at_the_same_time(self):
         self.running = True
         full._tunnel.clear()
-        self.assertFalse(full.available())
-        with self.assertRaisesRegex(ValueError, "tunnel to ChatGPT is running"):
-            full.start(self.a, "echo no")
-        with self.assertRaises(policy.ApprovalRequired):  # Claude is back to asking for each command.
-            mcp.host_run(self.a, "echo hi", mode="background")
-
-    def test_it_cannot_turn_on_while_the_tunnel_runs(self):
+        self.assertTrue(full.available())
+        self.assertEqual(mcp.host_run(self.a, "echo hi")["output"], "hi\n")
         self.turn(False)
-        self.running = True
-        with self.assertRaisesRegex(ValueError, "Turn the tunnel to ChatGPT off first"):
-            self.turn(True)
-        self.assertFalse(full.set_tunnel(False, True)["tunnel"])
         self.assertTrue(self.turn(True)["enabled"])
 
-    def test_turning_the_tunnel_on_turns_it_off(self):
+    def test_only_the_owner_changes_the_tunnel(self):
         with self.assertRaisesRegex(ValueError, "Confirm"):
             full.set_tunnel(True, False)
         state = full.set_tunnel(True, True)
-        self.assertEqual((state["tunnel"], state["enabled"]), (True, False))
+        self.assertEqual((state["tunnel"], state["enabled"]), (True, True))
+        self.assertFalse(full.set_tunnel(False, True)["tunnel"])
 
     def test_not_knowing_counts_as_running(self):
         for broken in (lambda: {}, unittest.mock.Mock(side_effect=OSError("ps"))):
             with patch.object(adm_caller, "processes", broken):
                 full._tunnel.clear()
-                self.assertFalse(full.available())
+                self.assertTrue(full.tunnel())
 
 
 class CommandTests(Case):
@@ -208,7 +220,7 @@ class CommandTests(Case):
     def test_others_do_not_see_its_commands(self):
         job = full.start(self.a, "echo secret-plan")
         self.ended(job)
-        self.who = "tunnel"
+        self.who = "unknown"
         self.assertEqual([row for row in self.tool("host_job_list") if row["id"] == job["id"]], [])
         for name in ("host_job_read", "host_job_cancel"):
             with self.assertRaisesRegex(ValueError, "Unknown host job"):
@@ -380,7 +392,7 @@ class TabTests(Case):
         with self.assertRaises(ValueError):
             self.ask("command", id=opened["id"], text="echo no")
 
-    def test_chatgpt_neither_sees_nor_uses_a_tab(self):
+    def test_unknown_programs_neither_see_nor_use_a_tab(self):
         opened = self.ask("open", shell="bash")
         self.addCleanup(lambda: contextlib.suppress(ValueError).__enter__() or self.ask("close", id=opened["id"]))
         other = {**self.actor, "app": "other"}
@@ -390,7 +402,24 @@ class TabTests(Case):
                 shell.request(operation, {"project": self.a, "host": True, "id": opened["id"], "text": "ls"}, other)
         with self.assertRaisesRegex(ValueError, "Only Claude"):
             self.ask("open", other)
-        self.assertEqual(len(shell.request("list", {"project": self.a, "host": True, "full": True}, {**self.actor, "app": "claude"})), 1)
+        for app in ("claude", "chatgpt"):
+            self.assertEqual(len(shell.request("list", {"project": self.a, "host": True, "full": True}, {**self.actor, "app": app})), 1)
+
+    def test_the_owners_own_tab_needs_no_switch_and_no_ai_sees_it(self):
+        mine = lambda operation, **fields: shell.request(operation, {"project": shell.OWNER, "host": True, "full": True, **fields}, {"source": "local"})
+        theirs = self.ask("open", {**self.actor, "app": "chatgpt"}, shell="bash")
+        opened = mine("open", shell="bash", cwd=str(self.home))
+        self.addCleanup(lambda: contextlib.suppress(ValueError).__enter__() or mine("close", id=opened["id"]))
+        self.assertEqual([(row["id"], row["by"]) for row in mine("list")], [(theirs["id"], "chatgpt"), (opened["id"], "")])
+        for app in ("claude", "chatgpt", "other"):
+            for project in (self.a, shell.OWNER):
+                with self.assertRaises(ValueError):
+                    shell.request("read", {"project": project, "host": True, "id": opened["id"], "after": 0}, {**self.actor, "app": app})
+        self.turn(False)
+        self.wait(lambda: self.receipt(theirs["id"])["status"] == "revoked")
+        mine("input", id=opened["id"], text="echo still-$((1+1))\r")
+        self.wait(lambda: "still-2" in mine("read", id=opened["id"], after=0)["output"])
+        self.assertEqual([row["id"] for row in mine("list")], [opened["id"]])
 
     def test_turning_it_off_ends_the_tabs(self):
         opened = self.ask("open", shell="bash")
@@ -405,13 +434,8 @@ class TabTests(Case):
 
 
 class TunnelTabTests(TabTests):
-    """The same process with a tunnel running: no tab opens."""
+    """The same process with a tunnel running: everything works as before."""
     tunnel = True
-    test_a_tab_returns_with_its_folder_and_log = test_chatgpt_neither_sees_nor_uses_a_tab = test_turning_it_off_ends_the_tabs = None
-
-    def test_no_tab_opens_while_the_tunnel_runs(self):
-        with self.assertRaisesRegex(ValueError, "tunnel to ChatGPT is running"):
-            self.ask("open", shell="bash")
 
 
 class RestartTests(Case):
@@ -501,6 +525,15 @@ class ProfileTests(Case):
         self.assertIn("(deny appleevent-send)", lines)
         self.assertEqual(text.count("("), text.count(")") + text.count(r"\(") - text.count(r"\)"))
 
+    def test_the_open_terminal_reads_key_files_and_changes_none(self):
+        text = sandbox.full_profile(pathlib.Path("/s"), pathlib.Path("/h"), keys=True).splitlines()
+        closed = next(line for line in text if line.startswith("(deny file-read-data file-write*") and "Keychains" in line)
+        for part in ("/h/Library/Keychains", "/h/Library/Application Support/Google/Chrome", "/h/Library/Cookies", "/h/Library/Mail"):
+            self.assertIn(f'(subpath "{part}")', closed)
+        self.assertNotIn("/h/.ssh", closed)
+        self.assertTrue(any(line.startswith("(deny file-write* ") and '(subpath "/h/.ssh")' in line for line in text))
+        self.assertIn('(deny file-read-data file-write* (subpath "/s"))', text)
+
     def test_an_unconfined_shell_fails_its_self_test(self):
         self.replace(sandbox, "SANDBOX", str(self.fake))
         found = sandbox.self_test("full")
@@ -512,7 +545,8 @@ class ProfileTests(Case):
     def test_macos_stops_every_attempt(self):
         """The proof itself, with macOS's own sandbox."""
         self.replace(sandbox, "SANDBOX", "/usr/bin/sandbox-exec")
-        self.assertEqual(sandbox.self_test("full"), [])
+        for kind in ("full", "open"):
+            self.assertEqual(sandbox.self_test(kind), [])
 
 
 if __name__ == "__main__":

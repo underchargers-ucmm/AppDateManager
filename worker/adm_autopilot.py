@@ -622,7 +622,7 @@ def autopilot():
         return change(saved["id"], now=f"Waiting for disk space: {free:.0f} GB is free, and jobs need {FREE_GIB} GB.", next=time.time() + 120)
     import adm_full
     if adm_full.tunnel():
-        return change(saved["id"], now="Waiting: the tunnel to ChatGPT is on. Turn it off in Terminal, Full terminal.", next=time.time() + 30)
+        return change(saved["id"], now="Waiting: the tunnel to ChatGPT is on. Turn it off in Settings, AI access.", next=time.time() + 30)
     try:
         return launch(saved)
     except Ended:

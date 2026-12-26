@@ -1,4 +1,4 @@
-"""The full terminal: any command in any folder for Claude, without an approval for each one. Only the owner turns it on, in the ADM app.
+"""The full terminal: any command in any folder for Claude and ChatGPT, without an approval for each one. Only the owner turns it on, in the ADM app.
 
 It uses the host terminal's tools, tabs and jobs. This module adds who may use it, what still needs the owner, and what survives a restart.
 Deleting works in the project's folders, temporary folders and tool caches. adm_sandbox.full_profile() enforces that, not the text of a command.
@@ -27,7 +27,7 @@ import adm_scoped as scoped
 from adm_store import ROOT, database, project_row, put_setting, setting
 
 KEY = "full_terminal"
-DEFAULT = {"enabled": False, "revision": 0, "folders": {}}
+DEFAULT = {"enabled": False, "revision": 0, "folders": {}, "open": False}  # open: the owner has also let ChatGPT in, and both may read key files.
 EMULATOR_GIB = resources.BUILD_GIB  # Less free disk than this, and emulators do not start by themselves.
 SETTLE = 20
 _identity, _tunnel = {}, {}
@@ -41,11 +41,17 @@ def config(db):
 
 def enabled():
     with database() as db:
-        return config(db)["enabled"] and host.setting(db, host.KEY, {}).get("enabled") is True and not tunnel()
+        return config(db)["enabled"] and host.setting(db, host.KEY, {}).get("enabled") is True
+
+
+def opened():
+    with database() as db:
+        value = config(db)
+    return value["enabled"] and value["open"] and not autopilot.mine()
 
 
 def tunnel():
-    """ChatGPT reaches ADM through the tunnel. The owner does not want both at the same time."""
+    """ChatGPT reaches ADM through the tunnel. Only long tasks wait for it."""
     if time.monotonic() - _tunnel.get("at", -9) > 2:
         _tunnel.update(at=time.monotonic(), running=adm_caller.tunnel_running())
     return _tunnel["running"]
@@ -55,29 +61,25 @@ def require(db):
     """A job that the owner started has the full terminal for as long as it runs."""
     if always.NOW.get():  # Checked for this call: the Claude app itself, so a tunnel beside it changes nothing.
         return host.require(db)
+    host.require(db)
     if autopilot.mine():
-        host.require(db)
+        if tunnel():
+            raise ValueError("The tunnel to ChatGPT is running, so this task is blocked. The owner can turn the tunnel off in Settings, AI access.")
     elif not config(db)["enabled"]:
         raise ValueError("The full terminal is off. Only the owner can turn it on, in ADM.")
-    if tunnel():
-        raise ValueError("The tunnel to ChatGPT is running, so the full terminal is blocked. The owner can turn the tunnel off in Terminal, Full terminal.")
 
 
 def set_tunnel(on, confirmed):
-    """Local only. Turning the tunnel on turns the full terminal off."""
+    """Local only."""
     if confirmed is not True or type(on) is not bool:
         raise ValueError("Confirm the tunnel change in ADM.")
-    with database() as db:
-        current = config(db)
-    if on and current["enabled"]:
-        configure(False, current["folders"], current["revision"], True)
     host.set_tunnel(on)
     until = time.monotonic() + 15
     while not on and adm_caller.tunnel_running() and time.monotonic() < until:
         time.sleep(.5)
     _tunnel.clear()
     if not on and tunnel():
-        raise ValueError("The tunnel is still running, so the full terminal stays off. Something else started it.")
+        raise ValueError("The tunnel is still running. Something else started it.")
     return status()
 
 
@@ -92,12 +94,12 @@ def caller():
 
 
 def available():
-    """Claude only. ChatGPT connects through the tunnel, and anything unclear counts as unknown."""
+    """Claude, and ChatGPT when the owner let it in too. It connects through the tunnel. Anything unclear counts as unknown, and gets nothing."""
     if always.NOW.get():
         return True
     if autopilot.mine():
         return not tunnel()
-    return enabled() and caller() == "claude"
+    return enabled() and (caller() == "claude" or caller() == "tunnel" and opened())
 
 
 def folders(db, project):
@@ -142,11 +144,8 @@ def configure(on, chosen, revision, confirmed):
     chosen = {project: sorted({folder(item) for item in places}) for project, places in chosen.items() if places}
     if on:
         host.require()
-        _tunnel.clear()
-        if tunnel():
-            raise ValueError("Turn the tunnel to ChatGPT off first.")
         if sandbox.sys.platform == "darwin":
-            sandbox.require("full")
+            sandbox.require("open")
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         current = config(db)
@@ -155,7 +154,7 @@ def configure(on, chosen, revision, confirmed):
         known = {row["id"] for row in db.execute("SELECT id FROM projects")}
         if not set(chosen) <= known:
             raise ValueError("Choose folders of an existing project.")
-        put_setting(db, KEY, {"enabled": on, "revision": revision + 1, "folders": chosen, "changed": time.time()})
+        put_setting(db, KEY, {"enabled": on, "revision": revision + 1, "folders": chosen, "open": on, "changed": time.time()})
     host.audit("owner", "full_terminal", enabled=on, folders=chosen)
     if not on:
         stop_all()
@@ -245,6 +244,8 @@ def review(project, command, guarded=True):
     found = next((effect for pattern, effect in ASK if pattern.search(command)), None)
     if guarded and always.NOW.get() and (what := " ".join(filter(None, [always.effect(command), found]))):
         always.hold(what)
+    if guarded and caller() == "tunnel":  # What Claude asks for under Always allow, ChatGPT asks for as well.
+        return " ".join(filter(None, [always.effect(command), found])) or None
     return found
 
 
@@ -347,13 +348,13 @@ def start(project, command, cwd=None, name="", shell_name="zsh", env=None, timeo
     if not job:
         import adm_logins
         variables.update(adm_logins.environment(project, command))  # Not into env: that is saved with the command.
-    argv = checked(*plain) if plain else sandbox.full([host.shell(shell_name), "-lc", command], [*places, *([mine] if mine else [])], own(project), autopilot.SIGN_INS if job else (), closed_ := chats.closed(chats.me()))
+    argv = checked(*plain) if plain else sandbox.full([host.shell(shell_name), "-lc", command], [*places, *([mine] if mine else [])], own(project), autopilot.SIGN_INS if job else (), closed_ := chats.closed(chats.me()), keys=opened())
     notes = keep_unsaved(project, more)
     if not plain and (other := next((item for item in closed_ if host.within(place.resolve(), item)), None)):
         notes.append(f"Another chat or task uses {other}, so this command could read it and not change it. {chats.copy(other)}")
     marks = {"autopilot": job["id"]} if job else {"always": project} if always.NOW.get() else {}
     job = host.start_job(project, command, str(place), name, needs_gib=needs_gib, timeout=timeout, prepared=(argv, variables), stdin=stdin,
-                         full=True, unprotected=plain is not None, keep=keep is True, notes=notes, **marks)
+                         full=True, unprotected=plain is not None, raw=opened(), app={"claude": "claude", "tunnel": "chatgpt"}.get(caller(), ""), keep=keep is True, notes=notes, **marks)
     exact = host.job_dir() / (job["id"] + ".again")  # The record shows a redacted command, so the exact one is kept apart.
     exact.touch(mode=0o600)
     exact.write_text(json.dumps({"project": project, "command": command, "cwd": str(place), "name": name, "shell_name": shell_name, "env": env,

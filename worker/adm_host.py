@@ -713,7 +713,7 @@ def job(identifier, offset=0, limit=OUTPUT):
         with log.open("rb") as stream:
             stream.seek(offset)
             raw = stream.read(limit)
-    return {**{k: v for k, v in meta.items() if k not in ("supervisor",)}, "output": redact(raw.decode(errors="replace")),
+    return {**{k: v for k, v in meta.items() if k not in ("supervisor",)}, "output": raw.decode(errors="replace") if meta.get("raw") else redact(raw.decode(errors="replace")),
             "offset": offset, "next_offset": offset + len(raw), "output_size": size}
 
 

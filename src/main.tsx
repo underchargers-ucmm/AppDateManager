@@ -22,7 +22,7 @@ import {AiWorkspace} from './ai-workspace';
 import {AllAiWorkspace} from './all-ai-workspace';
 import {TeamTasks} from './team';
 import {StandaloneQA} from './standalone-qa';
-import {Terminal} from './terminal';
+import {TerminalAccess} from './full-terminal';
 import {KeyManager} from './key-manager';
 import {Accounts} from './accounts';
 import {BrowserProfiles} from './browser-profiles';
@@ -31,8 +31,7 @@ import {AlwaysAllow, FreeSpace, InUse, MacSetup, ProjectSetup} from './project-w
 import {DevelopmentAccess, AllDevelopmentAccess} from './development-access';
 import {ArtifactRecovery, ReleaseApprovals, OtaClassification} from './development-operations';
 
-const FullTerminal = lazy(() => import('./full-terminal').then(module => ({default: module.FullTerminal})));
-const ProjectShell = lazy(() => import('./project-shell').then(module => ({default: module.ProjectShell})));
+const Terminal = lazy(() => import('./terminal').then(module => ({default: module.Terminal})));
 
 const navigation = ['Dashboard', 'Projects', 'Files', 'Terminal', 'Browser', 'AI Workspace', 'Builds', 'Testing', 'Accounts', 'Settings'] as const;
 type Page = typeof navigation[number];
@@ -707,17 +706,7 @@ function App() {
         ]}/>
         : projectChooser('Choose a project to manage its development files.'))}
 
-      {page === 'Terminal' && (selected
-        ? <ModuleSections key={selected.id} label="Terminal sections" sections={[
-          {label: 'Full terminal', icon: 'Terminal', content:
-            <Suspense fallback={<section className="panel">Loading terminal…</section>}><FullTerminal project={selected}/></Suspense>},
-          {label: 'Interactive', icon: 'Terminal', content:
-            <Suspense fallback={<section className="panel">Loading terminal…</section>}><ProjectShell project={selected}/></Suspense>},
-          {label: 'Recipes', icon: 'Logs', content: <Terminal project={selected}
-            prepare={() => work(selected, 'prepare_workspace', {sha: selected.remote_sha ?? undefined})}
-            edit={() => {go('Projects'); setEditing(selected);}}/>},
-        ]}/>
-        : projectChooser('Choose a project to open its terminal.'))}
+      {page === 'Terminal' && <Suspense fallback={<section className="panel">Loading terminal…</section>}><Terminal projects={projects}/></Suspense>}
 
       {snapshot && page === 'Settings' && <ModuleSections key={settingsStart} initial={settingsStart} label="Settings sections" sections={[
         {label: 'General', icon: 'Settings', content: <>
@@ -747,7 +736,7 @@ function App() {
           : <Empty>Check Git, Node, Java, Android SDK, connected devices, and available emulators.</Empty>}
         <p className="muted">Gradle wrapper validation runs in each project. Emulator results and physical-device acceptance are tracked separately.</p>
       </section></>},
-        {label: 'AI access', icon: 'Shield', content: <><AlwaysAllow/><McpPermissions projects={projects}/>
+        {label: 'AI access', icon: 'Shield', content: <><TerminalAccess/><AlwaysAllow/><McpPermissions projects={projects}/>
           <AllDevelopmentAccess key={'all:' + projects.map(p => p.id).join(',')} projects={projects}/></>},
         {label: 'Cloud', icon: 'Cloud', content: <CloudSync projects={projects}/>},
         {label: 'Templates', icon: 'Projects', content:

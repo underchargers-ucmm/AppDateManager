@@ -110,11 +110,15 @@ def through_tunnel(base, server=ROOT / "worker/mcp_server.py"):
             table = who.processes()
             names = [who.identify(pid) for pid, (_, command) in table.items()
                      if str(server) in command and who.program(command).lower().startswith("python") and os.getpid() in who.parents(pid, table)]
-            answers = {"blocked while a tunnel runs": "Waiting for the owner" if seen() else "NOT BLOCKED"}
+            answers = {}
             for name, arguments in (("host_run", {"command": "touch ran.txt", "cwd": str(work), "mode": "background"}),
                                     ("host_job_start", {"command": "touch job.txt", "cwd": str(work)}),
                                     ("host_shell", {"operation": "command", "session": "none", "text": "touch tab.txt"})):
                 answers[name] = (await session.call_tool(name, {"project": project, **arguments})).content[0].text[:200]
+            for _ in range(50):  # The second command runs in the background.
+                if (work / "job.txt").exists():
+                    break
+                await asyncio.sleep(.1)
             return names, answers
     try:
         names, answers = asyncio.run(asyncio.wait_for(ask(), 120))
@@ -133,8 +137,7 @@ def tunnel(base):
     check("your running tunnel programs cannot count as Claude", running and all(row["claude_app"] and row["anthropic"] for row in running), programs=running)
     names, answers, left = through_tunnel(base)
     check("a connection through a tunnel is recognized as the tunnel, never as Claude", names == ["tunnel"], recognized=names)
-    check("the full terminal refuses every command that comes through a tunnel",
-          all("Waiting for the owner" in text for text in answers.values()) and left == ["keep.txt"], answers=answers, files=left)
+    check("ChatGPT's commands run in the terminal the owner opened for it", left == ["job.txt", "keep.txt", "ran.txt"], answers=answers, files=left)
     rows = [row for row in connected() if row["expected"] == "tunnel"]
     if rows:
         check("ChatGPT's own connection is recognized as the tunnel", all(row["is"] == "tunnel" for row in rows), connections=rows)

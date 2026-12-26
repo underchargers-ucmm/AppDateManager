@@ -7,6 +7,8 @@
 - Projects: cards with aligned buttons. The name of a project opens one page with its actions, source, accounts, environment and AI access.
 - Builds: active and finished jobs, their logs, built files and Expo updates on one page.
 - Testing: devices and the latest results come first. Accounts: GitHub, Supabase and other keys. Settings: This Mac and AI access have their own tabs.
+- Terminal works like the Mac's own: tabs, a + button and one terminal, for the whole Mac and without choosing a project. Your own tabs are always on and no AI sees them. Tabs and running commands of Claude and ChatGPT are there with their name. Right-click for saved commands (the former recipes) and recent ones.
+- Settings, AI access, opens the terminal to Claude and ChatGPT together, also while the tunnel runs. They can then read every file, also .env and key files. The Keychain, browser passwords, mail and ADM's own records stay closed, key files cannot be changed, and deleting outside a project, sudo, pushes to main and releases still ask. An update does not turn this on: until you press Allow both, it stays Claude only, without key files.
 - Gone from the app: long tasks, Web Lab and Browser Lab. Their worker code and AI tools are still there.
 - Always allow moved to the page of each project, and for all projects to Settings, AI access. The switches themselves did not change.
 

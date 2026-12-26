@@ -1288,7 +1288,7 @@ LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mo
                       "host_registration_revoke", "host_terminal_sessions", "host_terminal_open", "host_terminal_control",
                       "host_maintenance_status", "host_source_access", "host_maintenance_start", "host_maintenance_reconnect",
                       "full_terminal_status", "full_terminal_set", "full_terminal_tunnel", "full_terminal_run", "full_terminal_job",
-                      "full_terminal_tab", "autopilot_status", "autopilot_start", "autopilot_stop", "autopilot_remove",
+                      "terminal_tab", "autopilot_status", "autopilot_start", "autopilot_stop", "autopilot_remove",
                       "autopilot_setup", "autopilot_setup_act", "autopilot_setup_save", "autopilot_rehearse",
                       "space_list", "space_remove", "autopilot_login_accept",
                       "autopilot_enable", "autopilot_resume", "autopilot_chat_stop", "autopilot_chat_allow", "always_status", "always_set",
@@ -1375,8 +1375,17 @@ def local_host_action(action, data):
             if operation == "stop":
                 return adm_host.cancel_job("owner", job)
             raise ValueError("Unsupported command operation")
+        raise ValueError("Unsupported terminal action")
+    if action == "terminal_tab":  # Without a project it is one of the owner's own tabs.
         import adm_shell
-        return adm_shell.request(data["operation"], {**data, "host": True, "full": True}, {"source": "local"})
+        project = data.get("project") or adm_shell.OWNER
+        own = project == adm_shell.OWNER
+        until = time.monotonic() + (1.5 if data["operation"] == "read" and data.get("wait") is True else 0)
+        while True:  # Each call from the window starts a new process, so one that finds nothing new waits a moment for it.
+            page = adm_shell.request(data["operation"], {**data, "project": project, "host": own or data.get("host") is True, "full": own}, {"source": "local"})
+            if time.monotonic() >= until or page["output"] or page["status"] != "running":
+                return page
+            time.sleep(.03)
     if action == "host_terminal_mode":
         return adm_host.set_terminal_mode(data.get("mode"))
     if action == "host_emergency_stop":

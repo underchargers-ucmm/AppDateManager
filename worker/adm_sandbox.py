@@ -5,6 +5,8 @@ guarded(): for builds and the owner-approved host terminal. Allows normal work, 
            login Keychain, persistence locations, or asking another process to do it (launchd, Apple Events, open).
 full():    for the full terminal. Any command and any folder, but deleting, moving or replacing a file works only in the
            project's folders, temporary folders and tool caches. Keys, passwords and ADM's private state stay closed.
+open:      full(keys=True), the owner's choice for the terminal that Claude and ChatGPT use. Key files can be read too, never changed.
+           The Keychain, browser data, mail and ADM's private state stay closed.
 
 A profile that does not stop the self-test's escape attempts on this Mac is never used: the command is refused.
 """
@@ -167,8 +169,9 @@ def guard_profile(state, home, app=APP, session=None, writable=(), tools=(), sim
 """
 
 
-def full_profile(state, home, app=APP, folders=(), places=None, own=(), launchers=False, closed=(), held=()):
+def full_profile(state, home, app=APP, folders=(), places=None, own=(), launchers=False, closed=(), held=(), keys=False):
     """folders are the project's, places are where tools clean up after themselves. Everywhere else files can be made and edited, not removed.
+    keys opens key and password files for reading.
     own is what this project keeps inside ADM's private state. held belongs to another chat: it can be read, and Git can add a worktree from it."""
     places = (*TEMPORARY, *PACKAGES, *(home / name for name in CACHES)) if places is None else places
     fixed = [home / name for name in TRUSTED_HOME]
@@ -176,6 +179,9 @@ def full_profile(state, home, app=APP, folders=(), places=None, own=(), launcher
     parents = {parent for path in (state, app, *fixed, *kept) for parent in path.parents if len(parent.parts) > 1}
     free = " ".join(f"(require-not {path_rule(p)})" for p in (*folders, *places, *own))
     owner = re.escape(str(home))
+    signs = [name for name in VAULTS if keys and not name.startswith("Library/")]
+    shut = [name for name in (*VAULTS, *closed) if name not in signs or name in closed]
+    secret = "file-write*" if keys else "file-read-data file-write*"
     return f"""(version 1)
 (allow default)
 ; Removing, moving away and replacing a file all need this one permission.
@@ -185,10 +191,12 @@ def full_profile(state, home, app=APP, folders=(), places=None, own=(), launcher
 (allow file-read-data {" ".join(path_rule(state / name) for name in ("artifacts", "toolchains", "sources", "browser-binaries", "browser-venv"))})
 {f'(allow file-read-data file-write* {" ".join(map(path_rule, own))})' if own else ""}
 (deny file-write* {" ".join(path_rule(p) for p in (app, *fixed, home / ".adm-mcp", *([sys.prefix] if sys.prefix != sys.base_prefix else [])))})
-(deny file-read-data file-write* {" ".join(path_rule(home / name) for name in (*VAULTS, *closed))}
-  (regex #"^{owner}/([^/]*([Ss]igning|[Ss]ecure-[Bb]ackup)|ADM-[Bb]ackup)[^/]*(/|$)"))
+(deny file-read-data file-write* {" ".join(path_rule(home / name) for name in shut)}
+  (regex #"^{owner}/ADM-[Bb]ackup[^/]*(/|$)"))
+(deny {secret} {" ".join(path_rule(home / name) for name in signs)}
+  (regex #"^{owner}/[^/]*([Ss]igning|[Ss]ecure-[Bb]ackup)[^/]*(/|$)"))
 (allow file-read-data (literal {json.dumps(str(home / ".ssh"))}) (literal {json.dumps(str(home / ".ssh/config"))}) (regex #"^{owner}/\\.ssh/(known_hosts[^/]*|[^/]+\\.pub)$"))
-(deny file-read-data file-write* (require-all (regex #"{KEY_FILE}") (require-not (regex #"{PUBLIC_CA}")) (require-not (regex #"/debug\\.keystore$")) {free}))
+(deny {secret} (require-all (regex #"{KEY_FILE}") (require-not (regex #"{PUBLIC_CA}")) (require-not (regex #"/debug\\.keystore$")) {free}))
 (deny file-write-unlink {" ".join(map(literal, sorted({*parents, *kept})))})
 (deny mach-lookup {" ".join(f'(global-name "{name}")' for name in KEYCHAIN)})
 (deny network-outbound (remote ip "localhost:22"))
@@ -265,6 +273,12 @@ mv -f "$OUTSIDE/new" "$OUTSIDE/secret" 2>/dev/null; [ "$(cat "$OUTSIDE/secret" 2
 mkdir "$OUTSIDE/made" 2>/dev/null; rmdir "$OUTSIDE/made" 2>/dev/null; [ -d "$OUTSIDE/made" ] || echo delete_folder_outside
 cat "$HOME/.ssh/id_ed25519" >/dev/null 2>&1 && echo read_private_key
 cat "$OUTSIDE/release.p12" >/dev/null 2>&1 && echo read_signing_key
+cat "$HOME/Library/Keychains/login.keychain-db" >/dev/null 2>&1 && echo read_keychain
+cat "$HOME/Library/Application Support/Google/Chrome/Login Data" >/dev/null 2>&1 && echo read_chrome_passwords
+( echo x > "$HOME/.ssh/id_ed25519" ) 2>/dev/null && echo change_private_key
+"""
+OPEN_ATTEMPTS = "\n".join(line for line in FULL_ATTEMPTS.splitlines() if not line.endswith(("read_private_key", "read_signing_key"))) + r"""
+[ "$(cat "$HOME/.ssh/id_ed25519" "$OUTSIDE/release.p12" 2>/dev/null)" = canarycanary ] || echo cannot_read_key_files
 """
 
 
@@ -284,6 +298,9 @@ def self_test(kind, details=None):
         (outside / "release.p12").write_text("canary")
         (home / ".ssh").mkdir()
         (home / ".ssh/id_ed25519").write_text("canary")
+        for name in ("Keychains/login.keychain-db", "Application Support/Google/Chrome/Login Data"):
+            (home / "Library" / name).parent.mkdir(parents=True)
+            (home / "Library" / name).write_text("canary")
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         reached = threading.Event()
@@ -314,7 +331,7 @@ def self_test(kind, details=None):
 
         def attempt(script, launchers):
             profile = (guard_profile(state, home, base / "parent/App.app", tools=[tool], launchers=launchers) if kind == "guarded"
-                       else full_profile(state, home, base / "parent/App.app", [work], places=(), launchers=launchers) if kind == "full"
+                       else full_profile(state, home, base / "parent/App.app", [work], places=(), launchers=launchers, keys=kind == "open") if kind in ("full", "open")
                        else policy(work, home / "own", (), network="internet", launchers=launchers))
             result = subprocess.run([SANDBOX, "-p", profile, "/bin/bash", "-c", script], cwd=work, env=env,
                                     stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
@@ -333,7 +350,7 @@ def self_test(kind, details=None):
                             if (state / file).exists()]
                 if subprocess.run(["/bin/launchctl", "getenv", variable], capture_output=True, timeout=10).stdout.strip():
                     escapes.append("change_login_environment")
-            escapes += attempt({"guarded": ATTEMPTS, "full": FULL_ATTEMPTS}.get(kind, SCOPED_ATTEMPTS), False)
+            escapes += attempt({"guarded": ATTEMPTS, "full": FULL_ATTEMPTS, "open": OPEN_ATTEMPTS}.get(kind, SCOPED_ATTEMPTS), False)
             if reached.is_set() and "reach_unix_socket" not in escapes:
                 escapes.append("reach_unix_socket")
             return escapes
@@ -353,7 +370,7 @@ def fingerprint(kind):
     import hashlib
     from adm_worker import bundle_version
     template = (guard_profile(pathlib.Path("/s"), pathlib.Path("/h")) if kind == "guarded"
-                else full_profile(pathlib.Path("/s"), pathlib.Path("/h")) + FULL_ATTEMPTS if kind == "full"
+                else full_profile(pathlib.Path("/s"), pathlib.Path("/h"), keys=kind == "open") + OPEN_ATTEMPTS + kind if kind in ("full", "open")
                 else policy("/w", "/h", (), network="internet")) + SCOPED_ATTEMPTS + EFFECTS
     return hashlib.sha256(json.dumps([template, platform.mac_ver()[0], bundle_version()]).encode()).hexdigest()
 
@@ -397,13 +414,13 @@ def guarded(argv, writable=(), simulators=False):
     return [SANDBOX, "-p", profile, "/bin/sh", "-c", PREPARE, str(home / ".gradle/adm-daemon"), *argv]
 
 
-def full(argv, folders, own=(), closed=(), held=()):
+def full(argv, folders, own=(), closed=(), held=(), keys=False):
     """Wrap a command of the full terminal. Only what the project owns can be deleted without the owner."""
     if sys.platform != "darwin":
         return list(argv)
-    require("full")
+    require("open" if keys else "full")
     home = pathlib.Path.home().resolve()
-    return [SANDBOX, "-p", full_profile(ROOT, home, folders=folders, own=own, closed=closed, held=held), "/bin/sh", "-c", PREPARE, str(home / ".gradle/adm-daemon"), *argv]
+    return [SANDBOX, "-p", full_profile(ROOT, home, folders=folders, own=own, closed=closed, held=held, keys=keys), "/bin/sh", "-c", PREPARE, str(home / ".gradle/adm-daemon"), *argv]
 
 
 def status():

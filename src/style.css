@@ -212,8 +212,8 @@ td small { margin-top: 2px; }
 .loading-ring { width: 15px; height: 15px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 760ms linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .muted { color: var(--muted); }
-.mono, code, textarea, .terminal { font-family: var(--mono); font-size: 12px; }
-.terminal, .terminal-output {
+.mono, code, textarea, .terminal:not(.xterm) { font-family: var(--mono); font-size: 12px; }
+.terminal:not(.xterm), .terminal-output {
   background: #20241f; border: 1px solid #353a31; border-radius: 10px; padding: 15px; min-height: 230px; max-height: 58vh;
   overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.6; color: #e2ecdb;
 }
@@ -344,8 +344,6 @@ button.file-entry:hover:not(:disabled) { background: #ece9e1; }
 button.file-entry[aria-current="true"] { color: var(--accent); background: var(--accent-soft); }
 .workspace-editor { margin-top: 0; }
 .workspace-editor textarea { font-family: var(--mono); line-height: 1.55; }
-.shell-surface { background: #121824; border-radius: 9px; padding: 10px; min-height: 280px; height: min(52vh, 560px); margin: 12px 0; }
-.shell-surface .xterm { height: 100%; }
 .shell-settings { margin: 12px 0; }
 .shell-settings label { display: flex; flex-direction: column; gap: 5px; max-width: 100%; }
 .key-editor { margin: 16px 0; padding: 16px; border: 1px solid var(--border); border-radius: 9px; background: var(--subtle); }
@@ -538,3 +536,23 @@ button.metric { width: 100%; margin-bottom: 14px; }
 .card-actions button { white-space: normal; }
 .project-back { margin-bottom: 12px; }
 .project-details > h2 { margin: 22px 0 10px; }
+.mac-terminal { position: relative; display: flex; flex-direction: column; height: calc(100dvh - 112px); min-height: 320px; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 10px; background: #fff; }
+.mac-tabs { display: flex; flex: 0 0 auto; background: #e4e3e1; border-bottom: 1px solid #cbc9c5; }
+.mac-tabs > [role="tablist"] { display: flex; flex: 1; min-width: 0; overflow-x: auto; }
+.mac-tab { position: relative; display: flex; flex: 1 0 130px; min-width: 0; border-right: 1px solid #cbc9c5; }
+.mac-tab.active { background: #f7f6f5; }
+.mac-tabs button { min-height: 30px; border: 0; border-radius: 0; background: transparent; font-weight: 500; color: #56534d; }
+.mac-tab > [role="tab"] { flex: 1; display: block; overflow: hidden; text-overflow: ellipsis; padding: 0 26px; }
+.mac-tab.active > [role="tab"] { color: #1d1d1f; }
+.mac-tabs .mac-close { position: absolute; left: 4px; top: 5px; min-height: 20px; width: 20px; padding: 0; border-radius: 4px; }
+.mac-tabs .mac-close:hover { background: #cfcdc9; }
+.mac-tabs button:focus-visible { outline-offset: -2px; }
+.mac-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 5px 10px; background: #f7f6f5; border-bottom: 1px solid #dddbd7; font-size: 12px; }
+.mac-note span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mac-note button { min-height: 26px; padding: 2px 9px; }
+.mac-screen { flex: 1; min-height: 0; padding: 6px 2px 4px 8px; }
+.mac-xterm { height: 100%; }
+.mac-shade { position: absolute; inset: 0; z-index: 9; }
+.mac-menu { position: absolute; z-index: 10; width: 320px; max-width: 100%; max-height: 60%; overflow: auto; padding: 6px; border: 1px solid var(--border-strong); border-radius: 9px; background: #fff; box-shadow: 0 8px 28px #0003; }
+.mac-menu b, .mac-menu > small { display: block; padding: 5px 8px; font-size: 12px; }
+.mac-menu button { display: block; width: 100%; border: 0; text-align: left; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }

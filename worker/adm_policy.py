@@ -372,7 +372,7 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
         everything = opened(db, tool, operation, arguments)
         granted = operation in permissions.mcp_grants(db, project, actor, adjusted=False)
         lent = not granted and all_on(db) and operation in adm_always.operations()
-        granted = granted or lent
+        granted = granted or lent or full  # The owner opened the terminal itself, so a separate grant is not needed.
         rule = match(active_rules(db, project), agent, project, operation, session, resources)
         mode = rule["mode"] if rule else "allow" if granted else None
         harmless = reads or tool == "host_job_cancel" or arguments.get("operation") in SAFE

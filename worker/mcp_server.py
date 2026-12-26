@@ -1660,7 +1660,8 @@ def host_run(project: str, command: str, cwd: str | None = None, timeout_seconds
              shell: Literal["zsh", "bash", "sh"] = "zsh", env: dict[str, str] | None = None, stdin: str | None = None,
              mode: Literal["preference", "visible", "background"] = "preference") -> dict:
     """Run a command on the Mac outside the project boundaries. The owner approves each call or a one-hour window.
-    When the owner turned on the full terminal for Claude, any command in any folder runs without asking. Deleting then works in the project's
+    When the owner opened the terminal for Claude and ChatGPT, any command in any folder runs without asking, and key files can be read.
+    The Keychain and browser passwords stay closed. Deleting then works in the project's
     folders, temporary folders and tool caches. Elsewhere use host_file_operation delete, which asks the owner. Put sudo, docker, brew, swift,
     xcodebuild and emulator in a plain command of their own.
     For routine development use dev_run, which needs no approval.
@@ -1726,7 +1727,7 @@ def host_shell(project: str, operation: Literal["open", "list", "read", "command
                session: str | None = None, text: str | None = None, cwd: str | None = None, name: str | None = None,
                after: int = 0, rows: int = 24, columns: int = 120, seconds: int = 14400,
                shell: Literal["zsh", "bash"] = "zsh") -> dict | list[dict]:
-    """Persistent interactive owner PTY on the host. Open, then command/input; reconnect with list and read by cursor.
+    """A terminal tab that the owner sees in ADM. Open, then command/input; reconnect with list and read by cursor. The owner's own tabs are not listed.
     In the full terminal a tab has no time limit. After a restart it reopens in its folder with its log, and without its running programs."""
     full = host_grant("host_terminal", project, command=text if operation == "command" else None)
     import adm_full
@@ -1742,7 +1743,7 @@ def host_shell(project: str, operation: Literal["open", "list", "read", "command
     if operation == "command":
         host.audit(project, "shell_command", session=session, command=host.redact(text or ""))
         notes = adm_full.keep_unsaved(project) if full else []
-    result = adm_shell.request(operation, data, {**caller(), "app": "claude" if full else "other", **({"by": chats.me()} if chats.me() else {})})
+    result = adm_shell.request(operation, data, {**caller(), "app": {"claude": "claude", "tunnel": "chatgpt"}.get(adm_full.caller(), "other") if full else "other", **({"by": chats.me()} if chats.me() else {})})
     return {**result, "notes": notes} if operation == "command" and notes else result
 
 

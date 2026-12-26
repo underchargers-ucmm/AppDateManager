@@ -6,13 +6,24 @@ use std::{
     process::{Command, Stdio},
 };
 use tauri_plugin_updater::UpdaterExt;
-use std::{sync::atomic::{AtomicBool, Ordering}, time::Duration};
+use std::{sync::{atomic::{AtomicBool, Ordering}, OnceLock}, time::Duration};
 use tauri::{menu::MenuBuilder, tray::TrayIconBuilder, AppHandle, Manager, WindowEvent};
 
 const PYTHON_ERROR: &str =
     "Install Python 3.11 or later (for example brew install python@3.12), then restart ADM.";
 
+/// Every key typed in the terminal is a call, so the search for Python runs once.
 fn python() -> Result<PathBuf, String> {
+    static FOUND: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(path) = FOUND.get().filter(|path| path.is_file()) {
+        return Ok(path.clone());
+    }
+    let path = find_python()?;
+    let _ = FOUND.set(path.clone());
+    Ok(path)
+}
+
+fn find_python() -> Result<PathBuf, String> {
     let mut candidates = env::var_os("ADM_PYTHON")
         .map(PathBuf::from)
         .into_iter()
