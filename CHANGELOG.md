@@ -1,8 +1,10 @@
 # Changelog
 
-## 0.8.0 — Always allow, and long tasks from every Claude chat (in development, not installed)
+## 0.8.1 — Allow all requests for a time (in development, not installed)
 
-One version with everything below that is not installed yet.
+- Allow all requests, under Settings, Approvals: for 30 minutes to 24 hours no agent asks, also not ChatGPT, and also not for pushing to main, deploying or live databases. It ends by itself or with Stop now. ADM still asks for sudo, store releases, payments and its own updates, and a Deny rule still holds.
+
+## 0.8.0 — Always allow, and long tasks from every Claude chat (installed on the owner's Mac)
 
 - Always allow: one switch per project, or one click for all, under Tasks, Setup. Every Claude chat then does normal development there without asking. It has no end date and depends on nothing that expires: not on an approval, a session, a version or the full terminal. Only the owner turns it off.
 - It still asks for pushing to main, deploying, live databases, store releases, sudo, spending and deleting outside the project, in one request with the reason.
@@ -12,7 +14,6 @@ One version with everything below that is not installed yet.
 - Setup says where to turn on ADM's access to this Mac, and Always allow waits for it instead of failing. Both Stop buttons of a task ask first.
 - A number in a folder's name is no longer taken for a simulator, so two chats no longer wait for a device that does not exist.
 - An update waits up to 10 seconds for the restarted tunnel. It looked once, too early, and put the old version back.
-- Allow all requests, under Settings, Approvals: for 30 minutes to 24 hours no agent asks, also not ChatGPT, and also not for pushing to main, deploying or live databases. It ends by itself or with Stop now. ADM still asks for sudo, store releases, payments and its own updates, and a Deny rule still holds.
 
 - Tasks: the owner starts a long task in ADM, for one project and for a time he chooses. Any Claude chat then works on it without approvals. Several tasks run at the same time. The full terminal goes off for a task when it ends, is stopped, or its time is over, and stays on for the others.
 - Every chat of the Claude app can use all of ADM. What the owner allows holds for all of them. ADM gives each chat a code by itself, so it can tell them apart.

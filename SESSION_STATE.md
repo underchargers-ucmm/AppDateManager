@@ -4,6 +4,7 @@
 
 - 79872e2 is installed on the owner's Mac: before-install.py compare 8 of 8, signature valid, both tunnels run on the new bridge. Always allow is still off.
 - New after that, not installed: adm_policy.allow_all, setting "allow_all" {since, until}. The owner chose the widest scope: every agent, ChatGPT too, also main, deploys and live databases. Kept out: adm_policy.STILL_ASKED (by the text of the command, so a script can hide it), ALWAYS_ASK, releases, Deny rules, and tasks (their own rules).
+- 507dfc1 still said 0.8.0, so the updater refused it before it changed anything. The version is now 0.8.1. Every commit to install needs a new version: open connections notice an update only by it.
 - A rollback closes it first. Otherwise restrict_for_downgrade would save the temporary access as lasting grants.
 - Known: a sudo request made while it was on, by an agent without its own terminal grant, needs "Allow for 1 hour" after it ends. "Allow once" is not enough then. Stop now cancels background commands, not a program already running in an open terminal tab.
 - Clicked in a throwaway ADM with a stand-in for ChatGPT. Not run on this commit: the whole check-0.8.0.sh.
