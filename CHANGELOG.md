@@ -1,6 +1,6 @@
 # Changelog
 
-## Next version (not installed)
+## 0.8.3 — ChatGPT's new page (not installed yet)
 
 - Adding a Supabase account says which permissions the token needs. New Supabase tokens only do what you tick when you make them.
 - Questions to ChatGPT work with its page as changed in December 2026: ADM finds the new message box and buttons and waits while the page loads. It says a question was sent only after ChatGPT took it out of the message box. The new names come from a real test message in the owner's Chrome.
