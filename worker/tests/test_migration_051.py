@@ -158,7 +158,7 @@ class MigrationTests(unittest.TestCase):
             with mock.patch.object(worker, "ensure_worker", side_effect=start_worker), \
                     mock.patch.object(worker, "worker_active", return_value=True), \
                     mock.patch.object(worker, "worker_identity", return_value=True), \
-                    mock.patch.object(permissions, "service_running", return_value=True), \
+                    mock.patch.object(permissions, "service_running", side_effect=[False, False, True]), \
                     mock.patch.object(permissions, "restart", side_effect=[False, True]):
                 with self.assertRaisesRegex(ValueError, "could not restart"):
                     worker.finish_update(target, pending)

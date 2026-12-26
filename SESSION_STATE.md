@@ -1,5 +1,12 @@
 # Repository Session State
 
+## 0.8.0: the first installation went back to 0.5.22 · 2026-12-26
+
+- The owner approved a13019f. Fetch, 667 tests, build, signing and the swap passed. Then finish_update reported "Homebrew could not restart the configured ADM tunnel service" and the updater restored 0.5.22. before-install.py compare: 8 of 8, nothing lost.
+- Cause: finish_update looked at the tunnel once, right after brew returned. launchd then still says xpcproxy (25 of 25 with a dummy service, running within 0.03 s). The tunnel's log starts 0.04 s after ADM gave up. Now it waits up to 10 seconds.
+- 0.5.22 has the same code. Before Roll back to 0.5.22, stop the Homebrew tunnel first (brew services stop openai/tools/tunnel-client), and start it afterwards. Otherwise the rollback itself is undone.
+- The installation of the fixed commit needs a new approval by the owner.
+
 ## 0.8.0: the new screens clicked through, and the four cd75238 failures · 2026-12-26
 
 - Clicked in a throwaway ADM with test projects: Always allow on, for all, off; a task; In use now; stop a chat, a task, a command under Always allow; Allow again. Fixed: src/autopilot.tsx, src/style.css.

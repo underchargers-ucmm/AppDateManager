@@ -1241,8 +1241,12 @@ def finish_update(version, pending):
             if name != installed_tunnel():
                 raise ValueError("Start the configured ADM tunnel service and retry the health check.")
             started = time.time()
-            if not permissions.restart(name) or not permissions.service_running():
-                raise ValueError("Homebrew could not restart the configured ADM tunnel service.")
+            restarted = permissions.restart(name)
+            deadline = time.monotonic() + 10  # For a moment after a start, macOS reports "xpcproxy" and not "running".
+            while not restarted or not permissions.service_running():
+                if not restarted or time.monotonic() > deadline:
+                    raise ValueError("Homebrew could not restart the configured ADM tunnel service.")
+                time.sleep(0.1)
             with database() as db:
                 put_setting(db, "mcp_restarted:" + name, started)
         with database() as db:
