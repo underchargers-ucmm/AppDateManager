@@ -58,6 +58,7 @@
       "../worker/adm_live.py": "worker/adm_live.py",
       "../worker/adm_web.py": "worker/adm_web.py",
       "../worker/adm_scenarios.py": "worker/adm_scenarios.py",
+      "../worker/adm_caller.py": "worker/adm_caller.py",
       "../worker/adm_team.py": "worker/adm_team.py",
       "../worker/adm_store.py": "worker/adm_store.py",
       "../worker/adm_sources.py": "worker/adm_sources.py",

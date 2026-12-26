@@ -27,7 +27,7 @@ AVD = HOME / ".android/avd"
 results = []
 
 
-def check(name, passed, **facts):
+def check(name, passed, /, **facts):
     results.append({"check": name, "passed": bool(passed), **facts})
     print("PASS" if passed else "FAIL", name, facts or "", flush=True)
     return passed
@@ -57,7 +57,7 @@ def records(path):
 
 
 def backup():
-    place = HOME / f"ADM-backup-{version(APP)}-{time.strftime('%Y%m%d-%H%M')}"
+    place = HOME / f"ADM-backup-{version(APP)}-{time.strftime('%Y%m%d-%H%M%S')}"
     place.mkdir(mode=0o700)
     copied = run("/usr/bin/ditto", APP, place / APP.name)
     signed = run("/usr/bin/codesign", "--verify", "--deep", "--strict", place / APP.name)
@@ -108,10 +108,14 @@ def beside_an_emulator():
     if not (serials := connected()):
         name = min((p.stem for p in AVD.glob("*.ini") if (AVD / f"{p.stem}.avd").is_dir()), key=lambda n: sum(f.stat().st_size for f in (AVD / f"{n}.avd").rglob("*") if f.is_file()))
         folder, clone = AVD / f"{name}.avd", AVD / f".adm-safety-{name}"
-        if run("/usr/bin/pgrep", "-f", f"qemu-system.* {name} ").stdout or clone.exists():
-            return check("an existing emulator starts", False, reason=f"{name} is busy, or {clone} is left from an earlier run")
+        if run("/usr/bin/pgrep", "-f", f"qemu-system.* {name} ").stdout:
+            return check("an existing emulator starts", False, reason=f"{name} is busy")
         print(f"Reading the data of {name}. This takes a minute.", flush=True)
         before = disks(folder)
+        if clone.exists():  # An earlier run was interrupted. An identical copy protects nothing.
+            if disks(clone) != before:
+                return check("an existing emulator starts", False, reason=f"{clone} from an earlier run differs from {name}. Nothing was changed.")
+            shutil.rmtree(clone)
         copied = run("/bin/cp", "-Rc", folder, clone)  # An APFS clone takes no space, and is a way back if anything goes wrong.
         if copied.returncode:
             shutil.rmtree(clone, ignore_errors=True)
