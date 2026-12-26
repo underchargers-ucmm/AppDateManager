@@ -46,7 +46,9 @@ def account(service, value):
         with urllib.request.build_opener(adm_cloud.NoRedirect()).open(request, timeout=15) as reply:
             answer = json.loads(reply.read(200_000))
     except urllib.error.HTTPError as error:
-        raise ValueError(f"{title} refused this project's login ({error.code}). Replace the token in Key Manager.") from None
+        if service == "supabase" and error.code == 403:  # Tokens made in Supabase's dashboard only do what was ticked there.
+            raise ValueError("Supabase knows this token, but it may not do enough (403). Give it Organizations and Project settings, both at least Read only, then add it again.") from None
+        raise ValueError(f"{title} refused this login ({error.code}). " + ("The token is wrong, incomplete or expired. Copy the whole token again, or make a new one." if error.code == 401 else "Try again later.")) from None
     except (OSError, ValueError):
         raise ValueError(f"{title} did not answer, so ADM cannot check the account. Nothing was started.") from None
     found = answer.get("login") if service == "github" else ", ".join(sorted(item["name"] for item in answer)) if isinstance(answer, list) else None

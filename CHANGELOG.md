@@ -1,5 +1,9 @@
 # Changelog
 
+## Next version (not installed)
+
+- Adding a Supabase account says which permissions the token needs. New Supabase tokens only do what you tick when you make them.
+
 ## 0.8.2 — New layout, chats, and websites in your Chrome (installed on the owner's Mac)
 
 - Ten pages instead of seventeen: Dashboard, Projects, Files, Terminal, Browser, AI Workspace, Builds, Testing, Accounts, Settings.

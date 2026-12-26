@@ -63,7 +63,8 @@ export function Accounts({service, project}: {service: Service; project?: string
         <button className="quiet" disabled={busy} onClick={() => void act('accounts_cancel', {})}>Cancel</button></div></div>}
     {token !== undefined && <form className="notice account-sign-in" aria-label={`Add a ${title} account`} data-adm-private onSubmit={event => {
       event.preventDefault(); void act('accounts_add', {value: token}, 'Account added.').then(ok => {if (ok) setToken(undefined);});}}>
-      <p>1. Open this link in the browser where the account you want to add is signed in, and generate a token:<br/><strong className="account-link">{page}</strong></p>
+      <p>1. Open this link in the browser where the account you want to add is signed in, and generate a token:<br/><strong className="account-link">{page}</strong><br/>
+        Give it the permissions Organizations and Project settings, both at least Read only. An AI can do with this token what you allow here.</p>
       <label>2. Paste it here<input type="password" autoComplete="off" spellCheck={false} placeholder="sbp_…" value={token} disabled={busy} onChange={event => setToken(event.target.value)}/></label>
       <div className="actions"><button type="button" onClick={() => void copy(page, 'Link copied.')}>Copy link</button>
         <button className="primary" disabled={busy || !token.trim()}>Add</button>

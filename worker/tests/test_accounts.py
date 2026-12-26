@@ -6,6 +6,8 @@ import subprocess
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -27,6 +29,16 @@ while [ ! -e "$HOME/answer" ]; do sleep 0.05; done
 [ -s "$HOME/answer" ] || exit 1
 cat "$HOME/answer" > "$GH_CONFIG_DIR/token"
 """
+
+
+class RefusedTests(unittest.TestCase):
+    def test_a_refused_token_says_what_to_do(self):
+        """A token from Supabase's dashboard only does what was ticked there, so 403 is not a wrong token."""
+        for service, code, words in (("supabase", 403, "Organizations and Project settings"), ("supabase", 401, "Copy the whole token"), ("github", 403, "Try again later")):
+            refuse = SimpleNamespace(open=lambda request, timeout: (_ for _ in ()).throw(urllib.error.HTTPError("", code, "", {}, None)))
+            with self.subTest(service=service, code=code), patch.object(urllib.request, "build_opener", lambda *_: refuse), self.assertRaisesRegex(ValueError, words) as caught:
+                logins.account(service, "sbp_fc_private")
+            self.assertNotIn("private", str(caught.exception))
 
 
 class AccountTests(StorageCase):
