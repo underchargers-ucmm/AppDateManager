@@ -131,6 +131,7 @@ class Session:
         self.secret_tail = ""
         self.host = data.get("host") is True
         self.full = self.host and data.get("full") is True
+        self.shell = data.get("shell")
         if self.host:
             if self.full:
                 self.deadline, self.lifetime = float("inf"), 10 * 365 * 86400
@@ -279,7 +280,7 @@ class Session:
 
     def summary(self):
         return {"id": self.id, "project": self.project, "name": self.name, "status": self.status,
-                "cwd": self.cwd, "protected": self.protected, "created": self.created, "host": self.host, "full": self.full,
+                "cwd": self.cwd, "protected": self.protected, "created": self.created, "host": self.host, "full": self.full, "shell": self.shell,
                 "exit_code": self.exit_code, "command_exit": self.command_exit,
                 "command_count": len(self.history)}
 
@@ -405,7 +406,7 @@ def restore(sessions, watch, actor, current, revision, identifier):
         import adm_full
         adm_full.require(db)
     place = row["cwd"] if os.path.isdir(row["cwd"]) else None
-    session = Session(current, actor, revision, {"host": True, "full": True, "name": row["name"], "cwd": place, "restore": row}, None)
+    session = Session(current, actor, revision, {"host": True, "full": True, "name": row["name"], "cwd": place, "shell": row.get("shell"), "restore": row}, None)
     sessions[session.id] = session
     watch.register(session.master, selectors.EVENT_READ, session)
     session.save()
@@ -635,6 +636,9 @@ def request(action, data, actor=None):
         if action == "list":
             return []
         raise ValueError("Interactive terminals require macOS with the ADM sandbox runtime available")
+    if host and data.get("full") is True and action == "open" and sys.platform == "darwin":
+        import adm_sandbox
+        adm_sandbox.require("full")  # The first proof after an update takes seconds. The broker must not wait for it.
     if len(os.fsencode(SOCKET)) > 103:
         raise ValueError("ADM data directory is too long for the local terminal socket")
     payload = json.dumps({"action": action, "data": data, "actor": actor}).encode() + b"\n"

@@ -97,7 +97,7 @@ def configure(on, chosen, revision, confirmed):
     chosen = {project: sorted({folder(item) for item in places}) for project, places in chosen.items() if places}
     if on:
         host.require()
-        if not sandbox.verified("full")["ok"] and sandbox.sys.platform == "darwin":
+        if sandbox.sys.platform == "darwin":
             sandbox.require("full")
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -124,6 +124,7 @@ def stop_all():
 # ---- what still needs the owner ----
 
 TOOLS = {"xcodebuild", "swift", "docker", "emulator", "brew", "sudo", "open"}
+PLACES = ("/usr/bin", "/opt/homebrew", "/usr/local", "/Applications")
 APPS = {"Simulator", "Xcode", "Docker", "Android Studio", "Google Chrome"}
 PLAIN = re.compile(r"[;&|<>`$(){}*?\[\]\n\\]")  # A plain command: one program and its values, nothing for a shell to do.
 NEVER_ROOT = {"rm", "rmdir", "unlink", "srm", "dd", "find", "diskutil", "newfs_apfs", "sh", "bash", "zsh", "env", "python", "python3", "perl", "ruby", "node",
@@ -155,7 +156,7 @@ def program(command, env):
         return None
     found = shutil.which(words[0], path=env["PATH"])
     sdk = env.get("ANDROID_HOME")
-    places = ("/usr/bin", "/opt/homebrew", "/usr/local", "/Applications", *([os.path.realpath(sdk)] if sdk else []))
+    places = (*PLACES, *([os.path.realpath(sdk)] if sdk else []))
     if not found or not any(pathlib.Path(os.path.realpath(found)).is_relative_to(place) for place in places):
         return None
     return [found, *words[1:]], os.path.basename(words[0])

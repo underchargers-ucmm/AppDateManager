@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """What only the owner's Mac can prove about the full terminal. Installs nothing and does not touch the running ADM.
 
-Usage: ~/.adm-mcp/bin/python scripts/native-full-terminal.py [REPORT.json]
+Usage: ~/.adm-mcp/bin/python scripts/native-full-terminal.py REPORT.json [failed]
+failed repeats only the parts that did not pass in REPORT.json, and writes its result beside it.
 Everything runs in a throwaway ADM and throwaway folders. macOS may ask once to use your signing key: choose Always Allow.
 """
 import contextlib
@@ -29,27 +30,51 @@ def check(name, passed, /, **facts):
 
 def attempt(name, work):
     """One broken check must not hide the others."""
+    start = len(results)
     try:
         work()
     except Exception as error:
         check(name, False, error=f"{type(error).__name__}: {error}"[:400])
+    for row in results[start:]:
+        row["part"] = name
 
 
-def connections():
+def connected():
     import adm_caller as who
     table = who.processes()
     rows = []
     for pid in [pid for pid, (_, command) in table.items() if who.SERVER in command and who.program(command).lower().startswith("python")]:
         chain = [{"program": os.path.basename(table[p][1].split(" -")[0])[:60], "claude_app": who.signed(p, who.CLAUDE), "anthropic": who.signed(p, who.ANTHROPIC)}
                  for p in who.parents(pid, table)]
-        rows.append({"is": who.identify(pid), "started_by": chain})
-    # The names only decide what to expect here. ADM itself goes by the signatures.
-    expected = lambda row: "tunnel" if any(p["program"] == "tunnel-client" for p in row["started_by"]) else "claude" if any(p["program"] == "Claude" for p in row["started_by"]) else "unknown"
+        # The names only decide what to expect here. ADM itself goes by the signatures.
+        names = {p["program"] for p in chain}
+        rows.append({"is": who.identify(pid), "expected": "tunnel" if "tunnel-client" in names else "claude" if "Claude" in names else "unknown", "started_by": chain})
+    return rows
+
+
+def connections():
+    import adm_caller as who
+    rows = connected()
+    expected = lambda row: row["expected"]
     check("Claude's connections are recognized as Claude", any(expected(r) == "claude" for r in rows) and all(r["is"] == "claude" for r in rows if expected(r) == "claude"),
           connections=[r for r in rows if expected(r) == "claude"])
-    check("the tunnel is recognized as the tunnel, never as Claude", any(expected(r) == "tunnel" for r in rows) and all(r["is"] == "tunnel" for r in rows if expected(r) == "tunnel"),
-          connections=sum(expected(r) == "tunnel" for r in rows))
     check("nothing else counts as Claude", who.identify() == "unknown" and all(r["is"] != "claude" for r in rows if expected(r) == "unknown"))
+
+
+def tunnel():
+    """Needs a real connection of ChatGPT. Without one nothing was tested, which is not the same as a failure, and not a pass either."""
+    name = "the tunnel is recognized as the tunnel, never as Claude"
+    find = lambda: [row for row in connected() if row["expected"] == "tunnel"]
+    if not (rows := find()):
+        print("CONNECT CHATGPT FIRST: ask ChatGPT to list your ADM projects. Waiting up to 5 minutes.", flush=True)
+        until = time.monotonic() + 300
+        while not rows and time.monotonic() < until:
+            time.sleep(2)
+            rows = find()
+    if rows:
+        return check(name, all(row["is"] == "tunnel" for row in rows), connections=rows)
+    results.append({"check": name, "passed": False, "not_tested": "ChatGPT was not connected"})
+    print("NOT TESTED", name + ". Connect ChatGPT first, then run this again.", flush=True)
 
 
 def protection():
@@ -96,8 +121,10 @@ def commands(base):
         print("Building a small Swift package. This takes a minute.", flush=True)
         (work / "pkg/Sources/tiny").mkdir(parents=True)
         (work / "pkg/Package.swift").write_text('// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: "tiny", targets: [.executableTarget(name: "tiny")])\n')
-        (work / "pkg/Sources/tiny/main.swift").write_text('print("hello")\n')
-        ok("a Swift package builds", "swift build --package-path pkg", "Compiling")
+        (work / "pkg/Sources/tiny/main.swift").write_text('print("hello from tiny")\n')
+        done = run("swift run --package-path pkg")  # The words of a build change between Swift versions. What the program prints does not.
+        check("Swift builds a package without the protection, and the program runs", done["exit_code"] == 0 and done["unprotected"] and "hello from tiny" in done["output"],
+              exit=done["exit_code"], unprotected=done["unprotected"], output=done["output"][-300:])
         (work / "draft.txt").write_text("unsaved")
         run("rm draft.txt")
         check("unsaved work was copied before a command removed it", any((store.ROOT / "unsaved").glob("*/*.bundle")))
@@ -143,17 +170,32 @@ def signature(base):
 
 def touch_id():
     import adm_full as full
-    sensor = subprocess.run(["/usr/bin/bioutil", "-c"], capture_output=True, text=True)
-    check("Touch ID on this Mac (information only)", True, fingerprints=(sensor.stdout or sensor.stderr).strip().splitlines()[-1:][:1], sudo_uses_touch_id=full.touch_id())
+    if not full.touch_id():
+        print("NOTE sudo does not use Touch ID, so the full terminal refuses sudo.", flush=True)
+        results.append({"check": "sudo is refused without Touch ID", "passed": refused(full), "sudo_uses_touch_id": False})
+        return
+    print("TOUCH THE SENSOR when macOS asks. This runs only: sudo whoami", flush=True)
+    done = subprocess.run(full.checked(["/usr/bin/sudo", "/usr/bin/whoami"], "sudo"), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90, start_new_session=True)
+    check("sudo asks for Touch ID, without a password and without a terminal", done.stdout.strip() == "root", exit=done.returncode, answer=done.stderr.strip()[-200:])
 
 
-def tests():
+def refused(full):
+    try:
+        full.checked(["/usr/bin/sudo", "/usr/bin/whoami"], "sudo")
+    except ValueError:
+        return True
+    return False
+
+
+def tests(only=()):
+    """only holds the names of tests to repeat."""
+    wanted = [part for name in only for part in ("-k", name)]
     with tempfile.TemporaryDirectory(prefix="adm-t-") as folder:
-        done = subprocess.run([sys.executable, "-W", "ignore", "-m", "unittest", "discover", "-s", "worker/tests"], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        done = subprocess.run([sys.executable, "-W", "ignore", "-m", "unittest", "discover", "-s", "worker/tests", *wanted], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               errors="replace", env={**os.environ, "PYTHONPATH": str(ROOT / "worker"), "ADM_DATA_DIR": folder, "ADM_NATIVE_TERMINAL": "off", "PYTHONDONTWRITEBYTECODE": "1"})
     text = done.stdout + done.stderr
     (REPORT.parent / "worker-tests-0.7.0.log").write_text(text)
-    check("all worker tests", not done.returncode, result=" ".join(line for line in text.splitlines() if line.startswith(("Ran ", "OK", "FAILED"))),
+    check(f"{len(only)} worker tests that failed before" if only else "all worker tests", not done.returncode, result=" ".join(line for line in text.splitlines() if line.startswith(("Ran ", "OK", "FAILED"))),
           failed=re.findall(r"(?m)^(?:FAIL|ERROR): (\S+)", text))
 
 
@@ -162,19 +204,36 @@ if __name__ == "__main__":
         sys.exit("Run this on the Mac.")
     if pathlib.Path(sys.prefix).resolve() != (HOME / ".adm-mcp").resolve():
         sys.exit("Use ADM's own Python: ~/.adm-mcp/bin/python " + sys.argv[0])
-    REPORT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "validation/full-terminal.json").expanduser()
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["failed"]):
+        sys.exit(__doc__)
+    REPORT = pathlib.Path(sys.argv[1]).expanduser().resolve()
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     os.umask(0o077)
+    parts = {"tunnel": tunnel, "connections": connections, "protection": protection, "commands": lambda: commands(base), "signature": lambda: signature(base),
+             "Touch ID": touch_id, "worker tests": tests}
+    if sys.argv[2:]:
+        before = [row for row in json.loads(REPORT.read_text())["checks"] if not row["passed"]]
+        if not before:
+            sys.exit("Everything passed last time. Run the full check.")
+        names = next((row["failed"] for row in before if "failed" in row), [])
+        # Reports from before this change do not name the part.
+        part = lambda row: row.get("part") or ("tunnel" if "tunnel" in row["check"] else "worker tests" if "worker tests" in row["check"] else "commands")
+        parts = {name: (lambda: tests(names)) if name == "worker tests" else work for name, work in parts.items() if name in {part(row) for row in before}}
+        REPORT = REPORT.with_name(REPORT.stem + "-failed-parts.json")
+        print("Repeating only:", ", ".join(parts), flush=True)
     with tempfile.TemporaryDirectory(prefix="adm-f-", dir="/private/tmp", ignore_cleanup_errors=True) as folder:
         base = pathlib.Path(folder).resolve()
         os.environ.update(ADM_DATA_DIR=str(base / "state"), PYTHONDONTWRITEBYTECODE="1", ADM_NATIVE_TERMINAL="off")
         sys.dont_write_bytecode = True
         sys.path.insert(0, str(ROOT / "worker"))
-        for name, work in (("connections", connections), ("protection", protection), ("commands", lambda: commands(base)), ("signature", lambda: signature(base)), ("Touch ID", touch_id)):
+        for name, work in parts.items():
+            if name == "worker tests" and not sys.argv[2:]:
+                print("Running all worker tests. This takes about 7 minutes.", flush=True)
             attempt(name, work)
-        print("Running all worker tests. This takes about 6 minutes.", flush=True)
-        attempt("all worker tests", tests)
     commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    REPORT.write_text(json.dumps({"commit": commit, "at": time.time(), "macos": subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip(), "checks": results}, indent=1))
-    print("RESULT", sum(r["passed"] for r in results), "of", len(results), "passed, commit", commit[:7])
+    macos = subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip()
+    REPORT.write_text(json.dumps({"commit": commit, "at": time.time(), "macos": macos, "full_run": not sys.argv[2:], "checks": results}, indent=1))
+    missing = [row["check"] for row in results if row.get("not_tested")]
+    print("RESULT", sum(r["passed"] for r in results), "of", len(results), "passed, commit", commit[:7], "(failed parts only)" if sys.argv[2:] else "(full run)",
+          *(["NOT TESTED:", "; ".join(missing)] if missing else []))
     sys.exit(0 if all(r["passed"] for r in results) else 1)

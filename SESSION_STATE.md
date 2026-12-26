@@ -6,6 +6,8 @@
 - Order: full terminal, browser profiles, start check, overnight mode, storage, iPhone touch speed. Each is tested on the owner's Mac before the next.
 - Full terminal: worker/adm_full.py (who, rules, unsaved work, restart), adm_sandbox.full_profile (file protection), adm_caller.py (who is behind a connection), src/full-terminal.tsx. It reuses host_run, host_job_* and host_shell.
 - Linux: worker tests and scripts/qa-full-terminal.py. Mac: scripts/native-full-terminal.py, in the owner's Terminal with ~/.adm-mcp/bin/python.
+- Mac, Dec 26, 599b2f0: 20 of 23. Protection, Claude's identity, real tools and signing passed. The 33 test errors were the tests' stand-in for the sandbox, which ADM refused; the Swift check looked for a word Swift does not always print; the tunnel was not connected. The next commit fixes the first two and waits for ChatGPT.
+- 0.7.0 is the full terminal only. Browser profiles follow as 0.7.1 on their own branch.
 - For the start check: commands started by an MCP server belong to its Python for macOS privacy questions, not to ADM. Start them from ADM's own worker before asking for permissions once.
 - Commands for the owner always use ~/.adm-mcp/bin/python, and scripts refuse another one.
 

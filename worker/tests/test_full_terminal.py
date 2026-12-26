@@ -25,8 +25,17 @@ CALLER = full.caller
 
 
 class Case(Base):
+    """On the Mac these tests use Base's stand-in for sandbox-exec: they are about ADM's rules, which are the same everywhere.
+    ADM refuses that stand-in, rightly, so the proof is set aside too. real = True keeps macOS's own sandbox and its proof."""
+    real = False
+
     def setUp(self):
         super().setUp()
+        if self.real:
+            self.replace(sandbox, "SANDBOX", "/usr/bin/sandbox-exec")
+            self.replace(sandbox, "_passed", {})
+        else:
+            self.proven()
         self.replace(full, "ROOT", self.base / "state")
         self.replace(full, "SETTLE", .2)
         self.replace(shell, "SOCKET", self.base / "state/tty.sock")
@@ -35,6 +44,7 @@ class Case(Base):
         self.who = "claude"
         self.replace(full, "caller", lambda: self.who)
         self.work = self.home / "work/tskr"
+        (self.home / ".zshrc").touch()  # Without one, zsh greets a new user with a questionnaire.
         self.sh("git init -q -b main && git config user.name T && git config user.email t@example.invalid && echo one > a.txt && git add . && git commit -qm one")
         self.turn(True)
         self.addCleanup(self.finish)
@@ -168,18 +178,21 @@ class CommandTests(Case):
 
 class UnprotectedToolTests(Case):
     def install(self, name):
-        place = pathlib.Path("/usr/local/bin") if os.access("/usr/local/bin", os.W_OK) else None
-        if place is None or (place / name).exists():
-            self.skipTest("needs a free name in /usr/local/bin")
+        """A stand-in for one of the Mac's own tools, in the only place that counts as trusted here."""
+        place = self.base / "tools"
+        place.mkdir()
         (place / name).write_text(f"#!/bin/sh\necho {name} \"$@\"\n")
         (place / name).chmod(0o755)
-        self.addCleanup((place / name).unlink)
+        self.replace(full, "PLACES", (str(place),))
+        real = host.environment
+        self.replace(host, "environment", lambda extra=None: {**real(extra), "PATH": f"{place}:/usr/bin:/bin"})
+        return place
 
     def test_only_a_plain_command_of_a_known_tool_runs_without_protection(self):
-        self.install("xcodebuild")
-        env = {"PATH": "/usr/local/bin:/usr/bin:/bin"}
+        tools = self.install("xcodebuild")
+        env = {"PATH": f"{tools}:/usr/bin:/bin"}
         self.assertEqual(full.program("exec xcodebuild -derivedDataPath $HOME/x", env)[0][1:], ["-derivedDataPath", str(self.home / "x")])
-        self.assertEqual(full.program("xcodebuild -scheme 'My App'", env), (["/usr/local/bin/xcodebuild", "-scheme", "My App"], "xcodebuild"))
+        self.assertEqual(full.program("xcodebuild -scheme 'My App'", env), ([f"{tools}/xcodebuild", "-scheme", "My App"], "xcodebuild"))
         for text in ("xcodebuild; rm -rf ~/x", "xcodebuild | tee log", "xcodebuild $(rm x)", "xcodebuild `rm x`", "xcodebuild > f", "xcodebuild\nrm x",
                      "sh -c xcodebuild", "rm x", "X=1 xcodebuild", "xcodebuild 'open"):
             self.assertIsNone(full.program(text, env), text)
@@ -290,6 +303,8 @@ class OwnerDecisionTests(Case):
 
 
 class TabTests(Case):
+    real = True  # Tabs run in ADM's separate terminal process, which always uses the real one.
+
     def ask(self, operation, actor=None, **fields):
         return shell.request(operation, {"project": self.a, "host": True, "full": True, **fields}, actor or {"source": "local"})
 
@@ -308,6 +323,7 @@ class TabTests(Case):
         self.assertEqual((row["id"], row["name"], row["status"]), (opened["id"], "Work", "interrupted"))
         again = self.text(opened["id"])
         self.assertIn("kept-42", again)
+        self.assertEqual(self.ask("list")[0]["shell"], "bash")
         self.assertIn("Commands that were running have ended", again)
         self.ask("command", id=opened["id"], text="pwd; echo new-$((1+1))")
         self.wait(lambda: "new-2" in self.text(opened["id"]))
@@ -436,6 +452,7 @@ class ProfileTests(Case):
 
     @unittest.skipUnless(sandbox.sys.platform == "darwin", "requires the macOS sandbox")
     def test_macos_stops_every_attempt(self):
+        """The proof itself, with macOS's own sandbox."""
         self.replace(sandbox, "SANDBOX", "/usr/bin/sandbox-exec")
         self.assertEqual(sandbox.self_test("full"), [])
 
