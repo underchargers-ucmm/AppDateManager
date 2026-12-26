@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check live devices and the browser workspace on a real Mac, without touching ADM or any existing device.
 
-Usage: scripts/native-live-check.py REPORT.json [browser] [ios] [android]
+Usage: ~/.adm-mcp/bin/python scripts/native-live-check.py REPORT.json [browser] [ios] [android]
 It uses throwaway ADM data and creates its own simulator and emulator, which it deletes at the end. Existing simulators, emulators,
 Chrome profiles and signed-in accounts are listed before and after, and must not change. Nothing is installed.
 """
@@ -362,6 +362,9 @@ def existing():
 
 
 def main():
+    if sys.platform == "darwin":
+        if pathlib.Path(sys.prefix).resolve() != (pathlib.Path.home() / ".adm-mcp").resolve():
+            raise SystemExit("Use ADM's own Python: ~/.adm-mcp/bin/python " + sys.argv[0])
     report, wanted = pathlib.Path(sys.argv[1]).resolve(), sys.argv[2:] or ["browser", "ios", "android"]
     before, home = existing(), pathlib.Path.home()
     with tempfile.TemporaryDirectory(prefix="adm-lc-", dir="/tmp", ignore_cleanup_errors=True) as folder:

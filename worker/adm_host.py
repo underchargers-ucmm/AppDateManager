@@ -4,6 +4,7 @@ The owner enables this once in the local desktop (or local CLI). The setting liv
 ADM updates. MCP tools still require the per-project grants of the existing tunnel permission profile."""
 import base64
 import contextlib
+import functools
 import hashlib
 import itertools
 import json
@@ -15,6 +16,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import uuid
 import zipfile
@@ -108,6 +110,8 @@ def emergency_stop(confirmed, stop_tunnel=False):
         db.execute("BEGIN IMMEDIATE")
         current = setting(db, KEY, {"enabled": False, "revision": 0})
         put_setting(db, KEY, {**current, "enabled": False, "revision": current["revision"] + 1, "changed": time.time()})
+        if full := setting(db, "full_terminal", None):
+            put_setting(db, "full_terminal", {**full, "enabled": False, "revision": full["revision"] + 1, "changed": time.time()})
     result = stop_remote_activity()
     if stop_tunnel and sys.platform == "darwin":
         for prefix in ("/opt/homebrew", "/usr/local"):
@@ -571,20 +575,29 @@ def job_dir():
     return folder
 
 
-def start_job(project, command, cwd=None, name="", shell_name="zsh", env=None, timeout=86400, *, needs_gib=0, scoped=None):
-    """scoped is an (argv, env) pair already confined by adm_scoped; otherwise the command runs as the owner, guarded."""
+@functools.lru_cache(1)
+def boot():
+    """Changes at every start of the computer, so a process number from before means nothing."""
+    with contextlib.suppress(OSError):
+        return pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        return subprocess.run(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True, timeout=5).stdout.strip() or None
+
+
+def start_job(project, command, cwd=None, name="", shell_name="zsh", env=None, timeout=86400, *, needs_gib=0, scoped=None, prepared=None, stdin=None, **marks):
+    """scoped is an (argv, env) pair already confined by adm_scoped, and prepared one from adm_full; otherwise the command runs as the owner, guarded."""
     check_command(command)
     timeout = integer(timeout, 1, 7 * 86400, "Timeout seconds")
-    folder = pathlib.Path(cwd) if scoped else directory(cwd)
+    folder = pathlib.Path(cwd) if scoped or prepared else directory(cwd)
     import adm_resources
     integer(needs_gib, 0, 500, "Needed disk space (GiB)")
     if needs_gib and (free := adm_resources.shutil.disk_usage(ROOT).free / adm_resources.GIB) < needs_gib:
         raise ValueError(f"Not enough disk space: {free:.1f} GiB is free, this command needs {needs_gib} GiB.")
-    argv, variables = scoped or (guarded([shell(shell_name), "-lc", command], simulators=True), environment(env))
+    argv, variables = scoped or prepared or (guarded([shell(shell_name), "-lc", command], simulators=True), environment(env))
     identifier = uuid.uuid4().hex[:16]
     meta = {"id": identifier, "project": project, "name": str(name)[:80], "command": redact(command),
             "cwd": str(folder), "started": time.time(), "state": "running", "timeout": timeout,
-            "scoped": scoped is not None, "needs_gib": needs_gib, "large": bool(needs_gib) or adm_resources.heavy_command(command)}
+            "scoped": scoped is not None, "boot": boot(), **marks, "needs_gib": needs_gib, "large": bool(needs_gib) or adm_resources.heavy_command(command)}
     base = job_dir() / identifier
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -595,13 +608,14 @@ def start_job(project, command, cwd=None, name="", shell_name="zsh", env=None, t
             meta.update(state="waiting", detail=reason)
         (base.with_suffix(".json")).write_text(json.dumps(meta))
     spec = base.with_suffix(".spec")
-    spec.write_text(json.dumps({"argv": argv, "cwd": str(folder), "env": variables, "timeout": timeout}))
-    os.chmod(spec, 0o600)
+    spec.touch(mode=0o600)
+    spec.write_text(json.dumps({"argv": argv, "cwd": str(folder), "env": variables, "timeout": timeout, "stdin": stdin}))
     # A separate session survives MCP and tunnel restarts; the supervisor records the exit code.
     subprocess.Popen([sys.executable, str(pathlib.Path(__file__).resolve()), "job", identifier],
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                start_new_session=True, close_fds=True, env={**os.environ, "ADM_DATA_DIR": str(ROOT)})
-    audit(project, "start_scoped_job" if scoped else "start_job", job=identifier, command=meta["command"], cwd=str(folder))
+    audit(project, "start_scoped_job" if scoped else "start_job", job=identifier, command=meta["command"], cwd=str(folder),
+          **({"full": True, "unprotected": marks["unprotected"]} if marks.get("full") else {}))
     return job(identifier)
 
 
@@ -653,7 +667,11 @@ def supervise(identifier):
             return
         limit = spec["timeout"] if meta["scoped"] else meta["started"] + spec["timeout"] - time.time()
     with os.fdopen(os.open(base.with_suffix(".log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "ab") as log:
-        child = subprocess.Popen(spec["argv"], cwd=spec["cwd"], env=spec["env"], stdin=subprocess.DEVNULL,
+        words = tempfile.TemporaryFile() if spec.get("stdin") is not None else None
+        if words:
+            words.write(spec["stdin"].encode())
+            words.seek(0)
+        child = subprocess.Popen(spec["argv"], cwd=spec["cwd"], env=spec["env"], stdin=words or subprocess.DEVNULL,
                                  stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         update_job(identifier, pid=child.pid)
         state = "exited"
@@ -686,8 +704,8 @@ def job(identifier, offset=0, limit=OUTPUT):
     if not path.is_file():
         raise ValueError("Unknown host job")
     meta = json.loads(path.read_text())
-    if (meta["state"] in LIVE and time.time() - meta["started"] > 15
-            and not alive(meta.get("supervisor")) and not alive(meta.get("pid"))):
+    if meta["state"] in LIVE and (meta.get("boot") and boot() and meta["boot"] != boot() or time.time() - meta["started"] > 15
+                                  and not alive(meta.get("supervisor")) and not alive(meta.get("pid"))):
         meta = update_job(identifier, state="lost", finished=time.time())
     offset = integer(offset, 0, 2**62, "Output offset")
     limit = integer(limit, 1, OUTPUT, "Output limit")

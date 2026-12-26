@@ -1,5 +1,14 @@
 # Repository Session State
 
+## 0.7.0: branch feat/0.7.0 from 70ee898 · 2026-12-26
+
+- 0.6.0 (70ee898) stays unchanged. The owner decides whether it is installed first.
+- Order: full terminal, browser profiles, start check, overnight mode, storage, iPhone touch speed. Each is tested on the owner's Mac before the next.
+- Full terminal: worker/adm_full.py (who, rules, unsaved work, restart), adm_sandbox.full_profile (file protection), adm_caller.py (who is behind a connection), src/full-terminal.tsx. It reuses host_run, host_job_* and host_shell.
+- Linux: worker tests and scripts/qa-full-terminal.py. Mac: scripts/native-full-terminal.py, in the owner's Terminal with ~/.adm-mcp/bin/python.
+- For the start check: commands started by an MCP server belong to its Python for macOS privacy questions, not to ADM. Start them from ADM's own worker before asking for permissions once.
+- Commands for the owner always use ~/.adm-mcp/bin/python, and scripts refuse another one.
+
 ## Phase 2: live devices, browser workspace, one build slot, boundary proposals · 2026-12-25
 
 - 0.5.22 was installed from bc18381 on Dec 23 and is running. Later notes in the 0.5.22 section that say "Not installed" describe the time before that.

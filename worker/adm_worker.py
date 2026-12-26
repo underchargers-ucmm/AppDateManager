@@ -1019,6 +1019,8 @@ def run_worker(once=False, wait_lock=False):
             import adm_remote_approvals
             threading.Thread(target=adm_remote_approvals.loop, args=(cloud_stop,), daemon=True, name="adm-approvals").start()
             threading.Thread(target=adm_owner_channel.loop, args=(cloud_stop,), daemon=True, name="adm-owner-channel").start()
+            import adm_full
+            threading.Thread(target=adm_full.revive, args=(cloud_stop,), daemon=True, name="adm-keep-running").start()
         while not STOP:
             job = claim(once)
             if job == "restart":
@@ -1259,7 +1261,8 @@ def finish_update(version, pending):
 
 LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mode", "host_emergency_stop",
                       "host_registration_revoke", "host_terminal_sessions", "host_terminal_open", "host_terminal_control",
-                      "host_maintenance_status", "host_source_access", "host_maintenance_start", "host_maintenance_reconnect")
+                      "host_maintenance_status", "host_source_access", "host_maintenance_start", "host_maintenance_reconnect",
+                      "full_terminal_status", "full_terminal_set", "full_terminal_run", "full_terminal_job", "full_terminal_tab")
 
 
 def local_host_action(action, data):
@@ -1272,6 +1275,27 @@ def local_host_action(action, data):
     if action == "host_access_set":
         return adm_host.configure(data.get("enabled"), data.get("confirmed"), data.get("revision"),
                                   data.get("default_profile", "full_development"), data.get("terminal_mode"))
+    if action.startswith("full_terminal"):
+        import adm_full
+        if action == "full_terminal_status":
+            return adm_full.status()
+        if action == "full_terminal_set":
+            return adm_full.configure(data.get("enabled"), data.get("folders", {}), data.get("revision"), data.get("confirmed"))
+        if action == "full_terminal_run":
+            return adm_full.start(data["project"], data["command"], data.get("cwd"), data.get("name") or "")
+        if action == "full_terminal_job":
+            job, operation = data["job"], data["operation"]
+            if operation == "read":
+                return adm_host.job(job, data.get("offset", 0))
+            if operation == "keep":
+                return adm_full.mark(job, data.get("keep"))
+            if operation == "again":
+                return adm_full.again(job)
+            if operation == "stop":
+                return adm_host.cancel_job("owner", job)
+            raise ValueError("Unsupported command operation")
+        import adm_shell
+        return adm_shell.request(data["operation"], {**data, "host": True, "full": True}, {"source": "local"})
     if action == "host_terminal_mode":
         return adm_host.set_terminal_mode(data.get("mode"))
     if action == "host_emergency_stop":

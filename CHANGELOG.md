@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0 — Full terminal (in development, not installed)
+
+- Full terminal: Claude can run any command in any folder without an approval for each one. Only the owner turns it on, in Terminal → Full terminal. ChatGPT and unknown programs are refused by their macOS signature.
+- Deleting, moving and replacing files works in the project's folders, temporary folders and tool caches. Anywhere else the owner first sees the path, the size and what is lost.
+- Unsaved Git work is copied into ADM before each command, and commands that would discard it are refused.
+- Tabs keep their folder and log after a restart. Marked commands start again one at a time. Emulators wait for 15 GB of free disk space.
+- ADM is signed with the owner's Apple certificate when there is one, so macOS can keep its privacy choices after an update.
+
 ## 0.6.0 — Control Center Phase 2 (candidate)
 
 - Live screens in Device Lab: see and use iPhone simulators, Android emulators and phones inside ADM, with rotation, recording and app logs.

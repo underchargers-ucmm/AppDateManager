@@ -54,7 +54,7 @@ Source audit of commit `c4fece6` (ADM 0.5.21), 2026-12-23. It was done from sour
 | Private repository readiness | Reviewed, updater prepared | Access check on the Mac |
 | Reviewed cleanup of shared caches, retention policy | Not started | |
 
-Run `python3 scripts/native-acceptance.py REPORT.json` from a separate checkout on the Mac. It installs nothing.
+Run `~/.adm-mcp/bin/python scripts/native-acceptance.py REPORT.json` from a separate checkout on the Mac. It installs nothing.
 
 It covers isolation, Git (compared with and without isolation, then clone, commit and push), npm, Gradle with the owner's own Gradle home, a signed Kotlin app built through ADM's real queue with a throwaway key, the worker tests and the native bundle. It also reads the installed ADM's folder list, audit log and login item to explain health warnings, without writing to them.
 

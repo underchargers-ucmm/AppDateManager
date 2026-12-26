@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate an ADM candidate on the owner's Mac without installing it.
 
-Usage: python3 scripts/native-acceptance.py REPORT.json [--quick]
+Usage: ~/.adm-mcp/bin/python scripts/native-acceptance.py REPORT.json [--quick]
 Run it from a clean, separate checkout. All ADM state lives in a temporary folder. The installed app, its grants,
 Keychain items, emulators, simulators and projects are not changed. Its folder list, audit log and login item are read, never
 written, to explain health warnings. The Android test builds a generated app with a throwaway key and its own Gradle home, so
@@ -108,6 +108,8 @@ def main():
     args = parser.parse_args()
     if sys.platform != "darwin":
         raise SystemExit("Run this on the Mac.")
+    if Path(sys.prefix).resolve() != (Path.home() / ".adm-mcp").resolve():
+        raise SystemExit("Use ADM's own Python: ~/.adm-mcp/bin/python " + sys.argv[0])
     results, diagnostics = [], {}
     with tempfile.TemporaryDirectory(prefix="adm-acceptance-") as folder:
         state = Path(folder).resolve() / "state"

@@ -158,6 +158,26 @@ def rename_swap(first, second):
     return False
 
 
+BUNDLE = "com.underchargers.appdatemanager"
+
+
+def signing_identity():
+    """The owner's valid Apple certificate: Developer ID first, then Apple Development. Expired ones are not listed by macOS."""
+    if sys.platform != "darwin":
+        return None
+    listed = subprocess.run(["/usr/bin/security", "find-identity", "-v", "-p", "codesigning"], capture_output=True, text=True, timeout=30).stdout
+    found = re.findall(r'\b([0-9A-F]{40}) "((Developer ID Application|Apple Development): [^"]+)"', listed)
+    for ident, name, kind in sorted(found, key=lambda row: row[2] != "Developer ID Application"):
+        # The name of a development certificate shows a member number. The team is inside the certificate.
+        pem = subprocess.run(["/usr/bin/security", "find-certificate", "-a", "-Z", "-p", "-c", name], capture_output=True, text=True, timeout=30).stdout
+        for digest_, certificate in re.findall(r"SHA-1 hash: ([0-9A-F]{40})\n(?:.*\n)*?(-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----)", pem):
+            subject = subprocess.run(["/usr/bin/openssl", "x509", "-noout", "-subject", "-enddate"], input=certificate, capture_output=True, text=True, timeout=30).stdout
+            team = re.search(r"\bOU ?= ?([A-Z0-9]{10})\b", subject)
+            if digest_ == ident and team:
+                return {"id": ident, "name": name, "team": team[1], "expires": (re.search(r"notAfter=(.+)", subject) or [None, None])[1]}
+    return None
+
+
 class Run:
     def __init__(self, options, app=APP, repo=REPO):
         self.options, self.app, self.repo = options, pathlib.Path(options.get("app", app)), options.get("repo", repo)
@@ -263,7 +283,23 @@ class Run:
             # Keep the signed updater channel working in a locally built bundle. Public key only.
             extra["ADM_UPDATER_PUBLIC_KEY"] = key.read_text().strip()
         self.sh(["npm", "run", "tauri", "build", "--", "--bundles", "app"], cwd=src, env=self.env(extra), timeout=5400)
-        return src / "src-tauri/target/release/bundle/macos/AppDateManager.app"
+        app = src / "src-tauri/target/release/bundle/macos/AppDateManager.app"
+        self.sign(app)
+        return app
+
+    def sign(self, app):
+        """Give every version the same identity, so macOS keeps the owner's privacy choices after an update.
+
+        The identity is the team, not one certificate: a renewed certificate still matches. The secure timestamp keeps the installed app valid
+        after the certificate expires. The certificate and its key stay in the Keychain.
+        """
+        identity = signing_identity()
+        if not identity:
+            self.write("No valid Apple signing certificate on this Mac. macOS will ask for its privacy permissions again after this update.\n")
+            return
+        rule = f'=designated => identifier "{BUNDLE}" and anchor apple generic and certificate leaf[subject.OU] = "{identity["team"]}"'
+        self.sh(["/usr/bin/codesign", "--force", "--timestamp", "--identifier", BUNDLE, "-r", rule, "--sign", identity["id"], str(app)], timeout=300)
+        self.write(f"Signed for team {identity['team']}\n")
 
     def verify(self, app, version, sha):
         if installed_version(app) != version:

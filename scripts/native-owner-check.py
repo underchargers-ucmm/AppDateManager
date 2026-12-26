@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The part of the native validation that needs the owner's own Terminal. Installs nothing and does not touch ADM's data.
 
-Usage: scripts/native-owner-check.py [builds] [helper] [live] [acceptance]
+Usage: ~/.adm-mcp/bin/python scripts/native-owner-check.py [builds] [helper] [live] [acceptance]
 ADM's approved terminal is itself isolated, so there macOS hides other processes, blocks the live helper's socket, and refuses
 sandboxes inside it. Results go to validation/ in this checkout. Test emulators, simulators and projects are removed again.
 """
@@ -156,6 +156,8 @@ def part(name, *argv):
 def main():
     if sys.platform != "darwin":
         raise SystemExit("Run this on the Mac.")
+    if pathlib.Path(sys.prefix).resolve() != (pathlib.Path.home() / ".adm-mcp").resolve():
+        raise SystemExit("Use ADM's own Python: ~/.adm-mcp/bin/python " + sys.argv[0])
     wanted = sys.argv[1:] or ["builds", "helper", "live", "acceptance"]
     OUT.mkdir(exist_ok=True)
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"

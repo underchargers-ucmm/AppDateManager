@@ -53,7 +53,7 @@ PNG = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II"
 
 class SimulatorTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # A stopped helper may still be closing its files.
         self.addCleanup(folder.cleanup)
         self.root = pathlib.Path(folder.name).resolve()
         for module in (store, worker, host, devices):

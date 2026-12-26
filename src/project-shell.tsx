@@ -8,7 +8,7 @@ import '@xterm/xterm/css/xterm.css';
 import {adm, sentence, type Project} from './adm';
 import {type Access} from './development-access';
 
-type Session = {id: string; name: string; status: string; cwd: string; protected: boolean;
+export type Session = {id: string; name: string; status: string; cwd: string; protected: boolean; full?: boolean;
   exit_code: number | null; command_exit: number | null};
 type Output = Session & {cursor: number; output: string; history: string[]; truncated: boolean};
 
@@ -78,7 +78,7 @@ export function ProjectShell({project}: {project: Project}) {
       </>}
   </section>;
 }
-function ShellTab({session, ask}: {session: Session; ask: <T>(operation: string, fields?: Record<string, unknown>) => Promise<T>}) {
+export function ShellTab({session, ask}: {session: Session; ask: <T>(operation: string, fields?: Record<string, unknown>) => Promise<T>}) {
   const host = useRef<HTMLDivElement>(null);
   const searchAddon = useRef<SearchAddon | null>(null);
   const [search, setSearch] = useState('');
@@ -93,7 +93,7 @@ function ShellTab({session, ask}: {session: Session; ask: <T>(operation: string,
     try {await ask(operation, {id: session.id, ...fields});} catch (reason) {setError(String(reason));}
   }, [ask, session.id]);
   useEffect(() => {
-    if (!host.current || session.status === 'interrupted') return;
+    if (!host.current || session.status === 'interrupted' && !session.full) return;
     const term = new Xterm({cursorBlink: true, scrollback: 4500, convertEol: false, fontSize: 13,
       theme: {background: '#121824', foreground: '#e6ecf7'}, disableStdin: session.status !== 'running'});
     const fit = new FitAddon(), find = new SearchAddon();
@@ -124,13 +124,13 @@ function ShellTab({session, ask}: {session: Session; ask: <T>(operation: string,
         if (page.truncated) term.writeln('[Earlier output expired]');
         if (page.output) term.write(page.output);
         cursor = page.cursor; setReceipt(page); setHistory(page.history);
+        term.options.disableStdin = page.status !== 'running';
         if (page.status === 'running') timer = setTimeout(poll, 300);
-        else term.options.disableStdin = true;
       } catch (reason) {if (live) setError(String(reason));}
     };
     void poll();
     return () => {live = false; clearTimeout(timer); clearTimeout(resizeTimer); observer.disconnect(); input.dispose(); term.dispose(); searchAddon.current = null;};
-  }, [ask, control, session.id, session.status]);
+  }, [ask, control, session.id, session.status, session.full]);
   return <div>
     <div className="actions shell-settings">
       <input aria-label="Search terminal output" placeholder="Search output" value={search} onChange={e => setSearch(e.target.value)}

@@ -30,6 +30,7 @@ import {WebBrowser} from './web-browser';
 import {DevelopmentAccess, AllDevelopmentAccess} from './development-access';
 import {ArtifactRecovery, ReleaseApprovals, OtaClassification} from './development-operations';
 
+const FullTerminal = lazy(() => import('./full-terminal').then(module => ({default: module.FullTerminal})));
 const ProjectShell = lazy(() => import('./project-shell').then(module => ({default: module.ProjectShell})));
 
 const navigation = [
@@ -710,6 +711,8 @@ function App() {
 
       {page === 'Terminal' && (selected
         ? <ModuleSections key={selected.id} label="Terminal sections" sections={[
+          {label: 'Full terminal', icon: 'Terminal', content:
+            <Suspense fallback={<section className="panel">Loading terminal…</section>}><FullTerminal project={selected}/></Suspense>},
           {label: 'Interactive', icon: 'Terminal', content:
             <Suspense fallback={<section className="panel">Loading terminal…</section>}><ProjectShell project={selected}/></Suspense>},
           {label: 'Recipes', icon: 'Live Logs', content: <Terminal project={selected}

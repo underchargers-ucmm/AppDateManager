@@ -22,6 +22,7 @@ export const guides = {
   'Android configuration': ['Pin the Android package and release signing identity.', 'Enter both certificate fingerprints and the existing keystore alias. Save signing passwords in Key Manager.'],
   'Expo configuration': ['Set the approved Expo project, update channel, and rollout.', 'Use the same environment and build profile as the installed release. Check compatibility in OTA Updates before publishing.'],
   'Regression Guard': ['Protect working features and their dependencies.', 'Register the paths and required checks. Validate the exact fetched head before pinning it as the reviewed baseline.'],
+  'Full terminal': ['Let Claude run any command in any folder without asking for each one.', 'Turn it on, choose the project’s folders, then open a tab or run a command. Only Claude and you can use it. Deleting outside the project’s folders still needs your approval.'],
   'Interactive terminal': ['Open a shell inside the project checkout.', 'Choose a working directory and create a session. Protected shells can use credentials explicitly assigned for local terminal access.'],
   'Terminal recipes': ['Run a named command approved for this project.', 'Configure recipes in Project settings. Select one here to run it and inspect its output or respond to a prompt.'],
   'APK recovery': ['Verify retained Android build output without rebuilding.', 'Select a failed build, then open its recovery job to review checksum, signing, and package verification.'],

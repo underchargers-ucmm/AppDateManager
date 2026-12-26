@@ -96,7 +96,7 @@ START_VERSION = bundle_version()
 policy.SESSION = uuid.uuid4().hex  # One MCP connection. "Allow for this session" ends with it.
 
 
-def permit(tool, project, unisolated=False):
+def permit(tool, project, unisolated=False, full=False, effect=None):
     """Apply the owner's rules once per call. An approval used here cannot be used again."""
     active = CALL.get() or {"tool": tool, "arguments": {"project": project}, "client": None, "passed": {}}
     if (tool, project) not in active["passed"]:
@@ -105,7 +105,8 @@ def permit(tool, project, unisolated=False):
         adm_handoff.note_activity(project, caller(), policy.SESSION, active["client"], active["tool"])
         adm_team.guard(project, active["client"], active["tool"], active["arguments"])  # Before an approval is used up.
         active["passed"][tool, project] = policy.gate(caller(), project, tool, active["tool"], active["arguments"],
-                                                      policy.SESSION, active["client"], reads=reads_only(active["tool"]), unisolated=unisolated)
+                                                      policy.SESSION, active["client"], reads=reads_only(active["tool"]), unisolated=unisolated,
+                                                      full=full, effect=effect)
 
 
 def reads_only(name):
@@ -1456,13 +1457,26 @@ def get_project_release_approval(project: str, approval: str) -> list[dict]:
 
 # ---- Owner host access: general host files, commands, services and ADM self-maintenance ----
 
-def host_grant(tool, project):
-    """Like grant(), but usable while ADM updates itself so status and recovery stay reachable."""
+def host_grant(tool, project, command=None, delete=None):
+    """Like grant(), but usable while ADM updates itself so status and recovery stay reachable. True when the full terminal is on for this caller."""
     host.require()
     if project not in access():
         raise ValueError("Grant this project scope locally before using the MCP tool")
-    permit(tool, project)
+    import adm_full
+    full, effect = adm_full.available(), None
+    if full and command is not None:
+        effect = adm_full.review(project, command)
+    elif full and delete is not None:
+        effect = adm_full.loss(delete)
+    permit(tool, project, unisolated=effect is not None, full=full and tool == "host_terminal", effect=effect)
     permissions.seen(PROFILE, START_VERSION)
+    return full
+
+
+def own_job(job, full):
+    """The full terminal's commands stay between Claude and the owner."""
+    if not full and host.job(job, limit=1).get("full"):
+        raise ValueError("Unknown host job")
 
 
 @read_tool
@@ -1502,7 +1516,7 @@ def host_file_operation(project: str, operation: Literal["mkdir", "hash", "copy"
                         path: str, destination: str | None = None, overwrite: bool = False, permanent: bool = False,
                         archive_format: Literal["zip", "tar.gz"] = "zip") -> dict:
     """Copy, move, delete (to Trash unless permanent), mkdir, hash, archive or extract host paths."""
-    host_grant("host_files", project)
+    host_grant("host_files", project, delete=path if operation == "delete" else None)
     return host.operate(project, operation, path, destination, overwrite, permanent, archive_format)
 
 
@@ -1555,10 +1569,15 @@ def host_run(project: str, command: str, cwd: str | None = None, timeout_seconds
              shell: Literal["zsh", "bash", "sh"] = "zsh", env: dict[str, str] | None = None, stdin: str | None = None,
              mode: Literal["preference", "visible", "background"] = "preference") -> dict:
     """Run a command on the Mac outside the project boundaries. The owner approves each call or a one-hour window.
+    When the owner turned on the full terminal for Claude, any command in any folder runs without asking. Deleting then works in the project's
+    folders, temporary folders and tool caches. Elsewhere use host_file_operation delete, which asks the owner. Put sudo, docker, brew, swift,
+    xcodebuild and emulator in a plain command of their own.
     For routine development use dev_run, which needs no approval.
     visible types it into an ADM-managed native Terminal.app tab the owner can watch; background runs it hidden.
     preference uses the owner's setting (visible by default). The reply's mode says which one ran and why."""
-    host_grant("host_terminal", project)
+    if host_grant("host_terminal", project, command=command):
+        import adm_full
+        return adm_full.run(project, command, cwd, timeout_seconds, shell, env, stdin)
     import adm_native_terminal as native
     wanted = host.terminal_mode() if mode == "preference" else mode
     reason = None
@@ -1582,7 +1601,9 @@ def host_job_start(project: str, command: str, cwd: str | None = None, name: str
     """Start a durable background host command that survives MCP and tunnel restarts. It ends with the owner's window.
     ADM runs one large build at a time. Large commands wait in state "waiting" and start by themselves; do not start them again.
     Set needs_gib when the build needs that much disk space."""
-    host_grant("host_terminal", project)
+    if host_grant("host_terminal", project, command=command):
+        import adm_full
+        return adm_full.start(project, command, cwd, name, shell, env, timeout_seconds, needs_gib=needs_gib)
     left = policy.window_left(caller(), project, "host_terminal", policy.SESSION)
     return host.start_job(project, command, cwd, name, shell, env, min(timeout_seconds, left) if left else timeout_seconds,
                           needs_gib=needs_gib)
@@ -1591,21 +1612,21 @@ def host_job_start(project: str, command: str, cwd: str | None = None, name: str
 @read_tool
 def host_job_read(project: str, job: str, offset: int = 0, limit: int = 262144) -> dict:
     """Read a background host job's state, exit code and output from a byte offset."""
-    host_grant("host_terminal", project)
+    own_job(job, host_grant("host_terminal", project))
     return host.job(job, offset, limit)
 
 
 @read_tool
 def host_job_list(project: str, limit: int = 30) -> list[dict]:
     """List recent background host jobs."""
-    host_grant("host_terminal", project)
-    return host.jobs(limit)
+    full = host_grant("host_terminal", project)
+    return [row for row in host.jobs(limit) if full or not row.get("full")]
 
 
 @mcp.tool()
 def host_job_cancel(project: str, job: str) -> dict:
     """Cancel a running background host job and its process group."""
-    host_grant("host_terminal", project)
+    own_job(job, host_grant("host_terminal", project))
     return host.cancel_job(project, job)
 
 
@@ -1614,10 +1635,12 @@ def host_shell(project: str, operation: Literal["open", "list", "read", "command
                session: str | None = None, text: str | None = None, cwd: str | None = None, name: str | None = None,
                after: int = 0, rows: int = 24, columns: int = 120, seconds: int = 14400,
                shell: Literal["zsh", "bash"] = "zsh") -> dict | list[dict]:
-    """Persistent interactive owner PTY on the host. Open, then command/input; reconnect with list and read by cursor."""
-    host_grant("host_terminal", project)
+    """Persistent interactive owner PTY on the host. Open, then command/input; reconnect with list and read by cursor.
+    In the full terminal a tab has no time limit. After a restart it reopens in its folder with its log, and without its running programs."""
+    full = host_grant("host_terminal", project, command=text if operation == "command" else None)
+    import adm_full
     import adm_shell
-    data = {"project": project, "host": True, "id": session, "text": text, "cwd": cwd, "rows": rows,
+    data = {"project": project, "host": True, "full": full, "id": session, "text": text, "cwd": cwd, "rows": rows,
             "columns": columns, "after": after}
     if operation == "open":
         left = policy.window_left(caller(), project, "host_terminal", policy.SESSION)
@@ -1627,7 +1650,9 @@ def host_shell(project: str, operation: Literal["open", "list", "read", "command
         data["name"] = name
     if operation == "command":
         host.audit(project, "shell_command", session=session, command=host.redact(text or ""))
-    return adm_shell.request(operation, data, caller())
+        notes = adm_full.keep_unsaved(project) if full else []
+    result = adm_shell.request(operation, data, {**caller(), "app": "claude" if full else "other"})
+    return {**result, "notes": notes} if operation == "command" and notes else result
 
 
 @mcp.tool()

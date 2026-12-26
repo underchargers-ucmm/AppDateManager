@@ -272,9 +272,10 @@ def add(db, rows, row):
     now = time.time()
     risk = ("high" if row["operation"] in PROTECTED or row["hidden"] or row["unisolated"] else "low" if row["operation"] in permissions.ROUTINE | permissions.READ else "medium")
     row = {"id": uuid.uuid4().hex, **row, "created": now, "expires": now + TTL, "risk": risk,
-           "consequence": UNISOLATED if row["unisolated"] else CONSEQUENCE.get(row["operation"], "Runs this tool with the values shown."),
+           "consequence": row.get("effect") or UNISOLATED if row["unisolated"] else CONSEQUENCE.get(row["operation"], "Runs this tool with the values shown."),
            "recovery": RECOVERY.get(row["operation"], "No automatic rollback. Check the result before allowing more."),
            "access_revision": permissions.development(db, row["project"])["revision"]}
+    row.pop("effect", None)
     row["review_digest"] = digest(row)
     rows[row["id"]] = {**row, "state": "pending", "receipt": None}
     put_setting(db, REQUESTS, rows)
@@ -288,9 +289,11 @@ def window_left(actor, project, operation, session):
     return max(1, int(rule["expires"] - time.time())) if rule and rule["mode"] == "allow" and rule["expires"] else None
 
 
-def gate(actor, project, operation, tool, arguments, session, client, reads=False, unisolated=False):
+def gate(actor, project, operation, tool, arguments, session, client, reads=False, unisolated=False, full=False, effect=None):
     """Return None to run, or a ticket to close with finish(). Otherwise raise with the next step.
-    unisolated marks a call that runs project code outside ADM's boundary: only an exact approval starts it."""
+    unisolated marks a call that runs project code outside ADM's boundary: only an exact approval starts it.
+    full means the owner's full terminal is on for this caller, so a standing grant does not ask again. A rule of the owner still wins.
+    effect describes what an exact approval would do, in place of the general text."""
     exact = unisolated or tool in ALWAYS_ASK
     agent, resources = agent_of(actor), touched(arguments)
     with database() as db:
@@ -299,7 +302,7 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
         rule = match(active_rules(db, project), agent, project, operation, session, resources)
         mode = rule["mode"] if rule else "allow" if granted else None
         harmless = reads or tool == "host_job_cancel" or arguments.get("operation") in SAFE
-        if granted and mode == "allow" and (exact or rule is None and operation in TIMED and not harmless):
+        if granted and mode == "allow" and (exact or rule is None and operation in TIMED and not harmless and not full):
             mode = "ask"
         if mode == "deny":
             raise ValueError(f"The owner denied {named(operation)} here. Continue other work.")
@@ -335,6 +338,7 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
                 "remote_text": len(json.dumps(text, ensure_ascii=False)) <= REMOTE_TEXT,
                 "reason": "", "current": f"{named(operation).capitalize()} is allowed, with your review of each call.",
                 "proposed": f"Run {tool} once with exactly these values.", "hidden": (hidden := conceals(arguments)), "exact": exact, "unisolated": unisolated,
+                "effect": effect,
                 "recommendation": "reject" if hidden else "once"})["id"]
     import adm_remote_approvals
     page = adm_remote_approvals.page()

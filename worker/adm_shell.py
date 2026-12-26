@@ -35,6 +35,7 @@ from adm_store import ROOT, contained, database, integer, project_row, setting, 
 HERE = pathlib.Path(__file__).resolve()
 MAX_REPLY = 2 * 1024 * 1024
 MAX_SESSIONS = 12
+LOG_LIMIT = 256 * 1024 * 1024
 SOCKET = ROOT / "tty.sock"
 SHELL = "/bin/zsh"
 HISTORY_NAME = re.compile(r"[\w .()/-]{1,60}", re.ASCII)
@@ -112,7 +113,9 @@ def isolated_environment(project, base, home):
 
 class Session:
     def __init__(self, project, actor, revision, data, base):
-        self.id, self.project, self.actor, self.revision = uuid.uuid4().hex, project["id"], actor, revision
+        # A tab of the full terminal keeps its number, folder and log when ADM or the Mac restarts.
+        before = data.get("restore") or {}
+        self.id, self.project, self.actor, self.revision = before.get("id") or uuid.uuid4().hex, project["id"], actor, revision
         self.project_revision = project["revision"]
         self.protected = data.get("protected") is True
         self.name = self.validate_name(data.get("name", "Project shell"))
@@ -127,7 +130,13 @@ class Session:
         self.pending = ""
         self.secret_tail = ""
         self.host = data.get("host") is True
+        self.full = self.host and data.get("full") is True
         if self.host:
+            if self.full:
+                self.deadline, self.lifetime = float("inf"), 10 * 365 * 86400
+                self.created = before.get("created", self.created)
+                self.history.extend(before.get("history", []))
+                self.receive_log(bool(before))
             self.open_host(data)
             return
         self.root = root = files.verified_workspace(self.project)[0]
@@ -206,6 +215,16 @@ class Session:
     def open_host(self, data):
         """Owner login shell on the host: real HOME and toolchains, no project sandbox."""
         import adm_host
+        login = [adm_host.shell(data.get("shell")), "-l", "-i"]
+        if self.full:
+            import adm_full
+            import adm_sandbox
+            with database() as db:
+                places = adm_full.folders(db, self.project)
+            argv = adm_sandbox.full(login, places, adm_full.own(self.project))
+            data = {**data, "cwd": data.get("cwd") or (str(places[0]) if places else None)}
+        else:
+            argv = guarded(login, simulators=True)
         self.protected, self.secrets, self.key_ids, self.redactions = False, {}, {}, []
         self.root, self.home = pathlib.Path("/"), None
         cwd = adm_host.directory(data.get("cwd"))
@@ -216,7 +235,7 @@ class Session:
             resize(slave, data.get("rows", 24), data.get("columns", 100))
             self.process = subprocess.Popen(
                 [sys.executable, str(HERE), "guard-host", str(read), str(self.lifetime),
-                 *guarded([adm_host.shell(data.get("shell")), "-l", "-i"], simulators=True)],
+                 *argv],
                 cwd=cwd, env=adm_host.environment(data.get("env")), start_new_session=True, pass_fds=(read,),
                 stdin=slave, stdout=slave, stderr=slave)
         except BaseException:
@@ -228,6 +247,30 @@ class Session:
             os.close(read)
         os.set_blocking(self.master, False)
 
+    def log(self):
+        return ROOT / "full-logs" / (self.id + ".log")
+
+    def receive_log(self, restored):
+        """Show the end of the earlier log, then keep adding to it."""
+        self.log().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.log().touch(mode=0o600)
+        if restored:
+            with self.log().open("rb") as stream:
+                stream.seek(max(0, self.log().stat().st_size - self.output_limit // 2))
+                text = stream.read().decode(errors="replace")
+            self.show(text + f"\r\n[Reopened {time.strftime('%d %b %H:%M')}. Commands that were running have ended.]\r\n", False)
+
+    def show(self, text, record=True):
+        self.cursor += 1
+        self.size += len(text.encode())
+        self.output.append((self.cursor, text))
+        while self.size > self.output_limit and self.output:
+            self.size -= len(self.output.popleft()[1].encode())
+        if self.full and record:
+            with contextlib.suppress(OSError), self.log().open("a", errors="replace") as out:
+                if out.tell() < LOG_LIMIT:  # A program that prints without end must not fill the disk.
+                    out.write(text)
+
     @staticmethod
     def validate_name(name):
         if not isinstance(name, str) or not HISTORY_NAME.fullmatch(name.strip()):
@@ -236,7 +279,7 @@ class Session:
 
     def summary(self):
         return {"id": self.id, "project": self.project, "name": self.name, "status": self.status,
-                "cwd": self.cwd, "protected": self.protected, "created": self.created, "host": self.host,
+                "cwd": self.cwd, "protected": self.protected, "created": self.created, "host": self.host, "full": self.full,
                 "exit_code": self.exit_code, "command_exit": self.command_exit,
                 "command_count": len(self.history)}
 
@@ -277,11 +320,7 @@ class Session:
         self.secret_tail, text = text[boundary:], text[:boundary]
         text = files.PRIVATE_TEXT.sub("[REDACTED]", text)
         if text:
-            self.cursor += 1
-            self.size += len(text.encode())
-            self.output.append((self.cursor, text))
-            while self.size > self.output_limit and self.output:
-                self.size -= len(self.output.popleft()[1].encode())
+            self.show(text)
 
     def close(self, status):
         if self.status != "running":
@@ -320,6 +359,10 @@ class Session:
                 db.execute("""DELETE FROM settings WHERE key LIKE ? AND key NOT IN
                     (SELECT key FROM settings WHERE key LIKE ? ORDER BY json_extract(value,'$.created') DESC LIMIT 30)""",
                            ("shell_receipt:" + self.project + ":%",) * 2)
+                kept = {row["key"].rsplit(":", 1)[1] for row in db.execute("SELECT key FROM settings WHERE key LIKE 'shell_receipt:%'")}
+                for old in (ROOT / "full-logs").glob("*.log"):
+                    if old.stem not in kept:
+                        old.unlink(missing_ok=True)
 
 
 def guard(latch, lifetime, argv, host=False):
@@ -348,12 +391,36 @@ def guard(latch, lifetime, argv, host=False):
     return child.returncode if child.returncode >= 0 else 128 - child.returncode
 
 
+def may_see(actor, row):
+    """ChatGPT and unknown programs neither see nor use the full terminal's tabs."""
+    return actor["source"] == "local" or not (row.get("protected") or row.get("full") and actor.get("app") != "claude")
+
+
+def restore(sessions, watch, actor, current, revision, identifier):
+    """Reopen a full terminal tab that ended with ADM or the Mac, not one that somebody closed."""
+    with database() as db:
+        row = setting(db, f"shell_receipt:{current['id']}:{identifier}", None)
+        if not row or not row.get("full") or row["status"] not in ("running", "interrupted", "revoked") or not may_see(actor, row):
+            return None
+        import adm_full
+        adm_full.require(db)
+    place = row["cwd"] if os.path.isdir(row["cwd"]) else None
+    session = Session(current, actor, revision, {"host": True, "full": True, "name": row["name"], "cwd": place, "restore": row}, None)
+    sessions[session.id] = session
+    watch.register(session.master, selectors.EVENT_READ, session)
+    session.save()
+    return session
+
+
 def handle(sessions, watch, actor, action, data):
     project = data["project"]
     host = data.get("host") is True
     with database() as db:
         revision = check(db, project, actor, host)
         current = project_row(db, project)
+        if data.get("full") is True:
+            import adm_full
+            adm_full.require(db)
         if action == "list":
             receipts = {row["id"]: row for row in
                         (json.loads(r["value"]) for r in db.execute("SELECT value FROM settings WHERE key LIKE ?",
@@ -363,11 +430,14 @@ def handle(sessions, watch, actor, action, data):
             if item["status"] == "running":
                 item["status"] = "interrupted"
         for session in sessions.values():
-            if session.project == project and session.host == host and (actor["source"] == "local" or not session.protected):
+            if session.project == project and session.host == host:
                 receipts[session.id] = session.summary()
-        return sorted((item for item in receipts.values() if item.get("host", False) == host),
+        return sorted((item for item in receipts.values() if item.get("host", False) == host and may_see(actor, item)),
                       key=lambda row: row["created"], reverse=True)
     if action == "open" and host:
+        data = {name: value for name, value in data.items() if name != "restore"}
+        if not may_see(actor, data):
+            raise ValueError("Only Claude and the owner can open a tab of the full terminal")
         running = [item for item in sessions.values() if item.status == "running"]
         if len(running) >= MAX_SESSIONS:
             raise ValueError("Close an existing terminal session before opening another")
@@ -389,10 +459,15 @@ def handle(sessions, watch, actor, action, data):
         session.save()
         return session.summary()
     session = sessions.get(data.get("id"))
-    if not session or session.project != project or session.host != host or (actor["source"] == "mcp" and session.protected):
+    if host and isinstance(data.get("id"), str) and (session is None or session.full and session.status in ("interrupted", "revoked")):
+        session = restore(sessions, watch, actor, current, revision, data["id"])
+    if not session or session.project != project or session.host != host or not may_see(actor, session.summary()):
         raise ValueError("The terminal session is unavailable to this connection")
     with database() as db:
         check(db, project, session.actor, host)
+        if session.full:
+            import adm_full
+            adm_full.require(db)
     if action == "read":
         after = integer(data.get("after", 0), 0, 2**53 - 1, "Output cursor")
         return {**session.summary(), "cursor": session.cursor,
@@ -523,6 +598,9 @@ def serve():
                         try:
                             with database() as db:
                                 revision = check(db, session.project, session.actor, session.host)
+                                if session.full:
+                                    import adm_full
+                                    adm_full.require(db)
                                 project = project_row(db, session.project)
                                 current_keys = {r["name"]: (r["id"], r["slot"]) for r in
                                                 keys.assigned(db, session.project, "development") if r["terminal"]

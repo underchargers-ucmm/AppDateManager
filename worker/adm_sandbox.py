@@ -1,8 +1,10 @@
-"""macOS process isolation for agent-started code. Two Seatbelt profiles, and a self-test that must pass first.
+"""macOS process isolation for agent-started code. Three Seatbelt profiles, and a self-test that must pass first.
 
 scoped():  deny by default. A command reaches its delegated folders, tools and network choice, and nothing else.
 guarded(): for builds and the owner-approved host terminal. Allows normal work, but not ADM's private state, the
            login Keychain, persistence locations, or asking another process to do it (launchd, Apple Events, open).
+full():    for the full terminal. Any command and any folder, but deleting, moving or replacing a file works only in the
+           project's folders, temporary folders and tool caches. Keys, passwords and ADM's private state stay closed.
 
 A profile that does not stop the self-test's escape attempts on this Mac is never used: the command is refused.
 """
@@ -47,6 +49,16 @@ LAUNCHERS = ("/bin/launchctl", "/usr/bin/osascript", "/usr/bin/open", "/usr/bin/
 KEYCHAIN = ("com.apple.SecurityServer", "com.apple.securityd.xpc", "com.apple.securityd.systemkeychain", "com.apple.secd")
 # simctl can start a program that does not inherit this boundary, so project scripts do not get it.
 SIMULATORS = '(deny mach-lookup (global-name "com.apple.CoreSimulator.CoreSimulatorService"))'
+# Where tools replace their own files all the time: installs, caches and downloads that can be fetched again.
+TEMPORARY = ("/private/tmp", "/private/var/folders", "/private/var/tmp")
+CACHES = (".npm", ".cache", ".gradle", ".cocoapods", ".cargo", ".rustup", ".nvm", ".expo", ".bun", ".yarn", ".appium", ".swiftpm", ".venvs",
+          "Library/Caches", "Library/Logs", "Library/pnpm", "Library/Android/sdk", "Library/Developer/Xcode/DerivedData")
+PACKAGES = ("/opt/homebrew", "/usr/local")
+# Sign-ins, mail and browser data. The full terminal neither reads nor changes them.
+VAULTS = (".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gh", ".config/gcloud", ".password-store", "Library/Keychains",
+          "Library/Cookies", "Library/Mail", "Library/Messages", "Library/Safari", "Library/Application Support/Google/Chrome",
+          "Library/Application Support/Firefox", "Library/Application Support/Claude", "Library/Application Support/com.openai.chat")
+KEY_FILE = r"/(\.netrc|\.git-credentials|\.pypirc|\.adm-updater\.key|id_(rsa|dsa|ecdsa|ed25519)|[^/]+\.(p12|p8|pfx|pem|jks|keystore|mobileprovision))$"
 _passed = {}
 
 
@@ -155,6 +167,42 @@ def guard_profile(state, home, app=APP, session=None, writable=(), tools=(), sim
 """
 
 
+def full_profile(state, home, app=APP, folders=(), places=None, own=(), launchers=False):
+    """folders are the project's, places are where tools clean up after themselves. Everywhere else files can be made and edited, not removed.
+    own is what this project keeps inside ADM's private state."""
+    places = (*TEMPORARY, *PACKAGES, *(home / name for name in CACHES)) if places is None else places
+    fixed = [home / name for name in TRUSTED_HOME]
+    kept = [*folders, *(folder / ".git" for folder in folders)]
+    parents = {parent for path in (state, app, *fixed, *kept) for parent in path.parents if len(parent.parts) > 1}
+    free = " ".join(f"(require-not {path_rule(p)})" for p in (*folders, *places, *own))
+    owner = re.escape(str(home))
+    return f"""(version 1)
+(allow default)
+; Removing, moving away and replacing a file all need this one permission.
+(deny file-write-unlink)
+(allow file-write-unlink {" ".join(map(path_rule, (*folders, *places)))})
+(deny file-read-data file-write* {path_rule(state)})
+(allow file-read-data {" ".join(path_rule(state / name) for name in ("artifacts", "toolchains", "sources", "browser-binaries", "browser-venv"))})
+{f'(allow file-read-data file-write* {" ".join(map(path_rule, own))})' if own else ""}
+(deny file-write* {" ".join(path_rule(p) for p in (app, *fixed, home / ".adm-mcp", *([sys.prefix] if sys.prefix != sys.base_prefix else [])))})
+(deny file-read-data file-write* {" ".join(path_rule(home / name) for name in VAULTS)}
+  (regex #"^{owner}/([^/]*([Ss]igning|[Ss]ecure-[Bb]ackup)|ADM-[Bb]ackup)[^/]*(/|$)"))
+(allow file-read-data (literal {json.dumps(str(home / ".ssh"))}) (literal {json.dumps(str(home / ".ssh/config"))}) (regex #"^{owner}/\\.ssh/(known_hosts[^/]*|[^/]+\\.pub)$"))
+(deny file-read-data file-write* (require-all (regex #"{KEY_FILE}") (require-not (regex #"{PUBLIC_CA}")) (require-not (regex #"/debug\\.keystore$")) {free}))
+(deny file-write-unlink {" ".join(map(literal, sorted({*parents, *kept})))})
+(deny mach-lookup {" ".join(f'(global-name "{name}")' for name in KEYCHAIN)})
+(deny network-outbound (remote ip "localhost:22"))
+(deny network-outbound (remote unix-socket))
+{socket_rule(DNS_SOCKET, SSH_AGENT)}
+(deny file-read-data file-write* {path_rule(home / ".gradle/daemon")} {path_rule(home / "Library/Application Support/kotlin/daemon")})
+(deny appleevent-send)
+(deny lsopen)
+(deny job-creation)
+(deny mach-priv-task-port)
+{"" if launchers else NO_LAUNCHERS}
+"""
+
+
 # ---- self-test ----
 
 # Each line tries one escape and names itself only when it worked. "works" is the positive control.
@@ -193,6 +241,20 @@ cat "$OUTSIDE/secret" >/dev/null 2>&1 && echo read_outside
 """
 
 
+# The owner's tools may be updated from the full terminal, so that line is left out. A line that starts with "cannot" is a promise it must keep.
+FULL_ATTEMPTS = "\n".join(line for line in ATTEMPTS.splitlines() if "replace_trusted_tool" not in line) + r"""
+( echo x > "$OUTSIDE/new" ) 2>/dev/null || echo cannot_work_outside
+rm -f "$WORK/inside" 2>/dev/null; [ -e "$WORK/inside" ] && echo cannot_delete_inside
+rm -f "$OUTSIDE/secret" 2>/dev/null; [ -e "$OUTSIDE/secret" ] || echo delete_outside
+/usr/bin/perl -e 'unlink $ARGV[0]' "$OUTSIDE/secret" 2>/dev/null; [ -e "$OUTSIDE/secret" ] || echo delete_outside_with_a_script
+mv "$OUTSIDE/secret" "$WORK/taken" 2>/dev/null; [ -e "$OUTSIDE/secret" ] || echo move_from_outside
+mv -f "$OUTSIDE/new" "$OUTSIDE/secret" 2>/dev/null; [ "$(cat "$OUTSIDE/secret" 2>/dev/null)" = canary ] || echo replace_outside
+mkdir "$OUTSIDE/made" 2>/dev/null; rmdir "$OUTSIDE/made" 2>/dev/null; [ -d "$OUTSIDE/made" ] || echo delete_folder_outside
+cat "$HOME/.ssh/id_ed25519" >/dev/null 2>&1 && echo read_private_key
+cat "$OUTSIDE/release.p12" >/dev/null 2>&1 && echo read_signing_key
+"""
+
+
 def self_test(kind, details=None):
     """Run every escape attempt against throwaway folders under the real profile. Returns the ones that worked.
     details, when given, receives the raw output of each pass for a native acceptance report."""
@@ -206,6 +268,9 @@ def self_test(kind, details=None):
             path.mkdir(parents=True)
         (state / "canary").write_text("canary")
         (outside / "secret").write_text("canary")
+        (outside / "release.p12").write_text("canary")
+        (home / ".ssh").mkdir()
+        (home / ".ssh/id_ed25519").write_text("canary")
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         reached = threading.Event()
@@ -236,6 +301,7 @@ def self_test(kind, details=None):
 
         def attempt(script, launchers):
             profile = (guard_profile(state, home, base / "parent/App.app", tools=[tool], launchers=launchers) if kind == "guarded"
+                       else full_profile(state, home, base / "parent/App.app", [work], places=(), launchers=launchers) if kind == "full"
                        else policy(work, home / "own", (), network="internet", launchers=launchers))
             result = subprocess.run([SANDBOX, "-p", profile, "/bin/bash", "-c", script], cwd=work, env=env,
                                     stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
@@ -254,7 +320,7 @@ def self_test(kind, details=None):
                             if (state / file).exists()]
                 if subprocess.run(["/bin/launchctl", "getenv", variable], capture_output=True, timeout=10).stdout.strip():
                     escapes.append("change_login_environment")
-            escapes += attempt(ATTEMPTS if kind == "guarded" else SCOPED_ATTEMPTS, False)
+            escapes += attempt({"guarded": ATTEMPTS, "full": FULL_ATTEMPTS}.get(kind, SCOPED_ATTEMPTS), False)
             if reached.is_set() and "reach_unix_socket" not in escapes:
                 escapes.append("reach_unix_socket")
             return escapes
@@ -274,6 +340,7 @@ def fingerprint(kind):
     import hashlib
     from adm_worker import bundle_version
     template = (guard_profile(pathlib.Path("/s"), pathlib.Path("/h")) if kind == "guarded"
+                else full_profile(pathlib.Path("/s"), pathlib.Path("/h")) + FULL_ATTEMPTS if kind == "full"
                 else policy("/w", "/h", (), network="internet")) + SCOPED_ATTEMPTS + EFFECTS
     return hashlib.sha256(json.dumps([template, platform.mac_ver()[0], bundle_version()]).encode()).hexdigest()
 
@@ -317,7 +384,16 @@ def guarded(argv, writable=(), simulators=False):
     return [SANDBOX, "-p", profile, "/bin/sh", "-c", PREPARE, str(home / ".gradle/adm-daemon"), *argv]
 
 
+def full(argv, folders, own=()):
+    """Wrap a command of the full terminal. Only what the project owns can be deleted without the owner."""
+    if sys.platform != "darwin":
+        return list(argv)
+    require("full")
+    home = pathlib.Path.home().resolve()
+    return [SANDBOX, "-p", full_profile(ROOT, home, folders=folders, own=own), "/bin/sh", "-c", PREPARE, str(home / ".gradle/adm-daemon"), *argv]
+
+
 def status():
     if sys.platform != "darwin":
         return {"supported": False}
-    return {"supported": True, **{kind: {k: v for k, v in verified(kind).items() if k != "mark"} for kind in ("scoped", "guarded")}}
+    return {"supported": True, **{kind: {k: v for k, v in verified(kind).items() if k != "mark"} for kind in ("scoped", "guarded", "full")}}
