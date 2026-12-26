@@ -1262,7 +1262,8 @@ def finish_update(version, pending):
 LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mode", "host_emergency_stop",
                       "host_registration_revoke", "host_terminal_sessions", "host_terminal_open", "host_terminal_control",
                       "host_maintenance_status", "host_source_access", "host_maintenance_start", "host_maintenance_reconnect",
-                      "full_terminal_status", "full_terminal_set", "full_terminal_run", "full_terminal_job", "full_terminal_tab")
+                      "full_terminal_status", "full_terminal_set", "full_terminal_tunnel", "full_terminal_run", "full_terminal_job",
+                      "full_terminal_tab")
 
 
 def local_host_action(action, data):
@@ -1281,6 +1282,8 @@ def local_host_action(action, data):
             return adm_full.status()
         if action == "full_terminal_set":
             return adm_full.configure(data.get("enabled"), data.get("folders", {}), data.get("revision"), data.get("confirmed"))
+        if action == "full_terminal_tunnel":
+            return adm_full.set_tunnel(data.get("on"), data.get("confirmed"))
         if action == "full_terminal_run":
             return adm_full.start(data["project"], data["command"], data.get("cwd"), data.get("name") or "")
         if action == "full_terminal_job":

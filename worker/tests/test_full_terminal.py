@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 import adm_caller
@@ -21,7 +22,7 @@ import mcp_server as mcp
 from test_policy import PROFILE
 from test_scoped_terminal import Case as Base
 
-CALLER = full.caller
+CALLER, TUNNEL = full.caller, full.tunnel
 
 
 class Case(Base):
@@ -42,6 +43,7 @@ class Case(Base):
         self.replace(mcp, "PROFILE", PROFILE)
         self.replace(policy, "SESSION", "s" * 32)
         self.who = "claude"
+        self.replace(full, "tunnel", lambda: False)  # This Mac's own tunnel is not part of these tests.
         self.replace(full, "caller", lambda: self.who)
         self.work = self.home / "work/tskr"
         (self.home / ".zshrc").touch()  # Without one, zsh greets a new user with a questionnaire.
@@ -142,6 +144,47 @@ class SwitchTests(Case):
         for place in (self.home, self.home / "Documents"):
             with self.assertRaises(ValueError):
                 self.turn(True, [str(place)])
+
+
+class TunnelTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.running = False
+        self.replace(full, "tunnel", TUNNEL)
+        self.replace(adm_caller, "processes", lambda: {1: (0, "/sbin/launchd"), 5: (1, "/opt/homebrew/bin/tunnel-client run" if self.running else "/bin/zsh -c echo tunnel-client")})
+        self.replace(host, "set_tunnel", lambda on: setattr(self, "running", on))
+        full._tunnel.clear()
+        self.addCleanup(full._tunnel.clear)
+
+    def test_a_tunnel_that_starts_blocks_it_at_once(self):
+        self.assertTrue(full.available())
+        self.running = True
+        full._tunnel.clear()
+        self.assertFalse(full.available())
+        with self.assertRaisesRegex(ValueError, "tunnel to ChatGPT is running"):
+            full.start(self.a, "echo no")
+        with self.assertRaises(policy.ApprovalRequired):  # Claude is back to asking for each command.
+            mcp.host_run(self.a, "echo hi", mode="background")
+
+    def test_it_cannot_turn_on_while_the_tunnel_runs(self):
+        self.turn(False)
+        self.running = True
+        with self.assertRaisesRegex(ValueError, "Turn the tunnel to ChatGPT off first"):
+            self.turn(True)
+        self.assertFalse(full.set_tunnel(False, True)["tunnel"])
+        self.assertTrue(self.turn(True)["enabled"])
+
+    def test_turning_the_tunnel_on_turns_it_off(self):
+        with self.assertRaisesRegex(ValueError, "Confirm"):
+            full.set_tunnel(True, False)
+        state = full.set_tunnel(True, True)
+        self.assertEqual((state["tunnel"], state["enabled"]), (True, False))
+
+    def test_not_knowing_counts_as_running(self):
+        for broken in (lambda: {}, unittest.mock.Mock(side_effect=OSError("ps"))):
+            with patch.object(adm_caller, "processes", broken):
+                full._tunnel.clear()
+                self.assertFalse(full.available())
 
 
 class CommandTests(Case):

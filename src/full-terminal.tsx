@@ -6,7 +6,7 @@ import {ShellTab, type Session} from './project-shell';
 
 type Command = {id: string; project: string; name: string; command: string; cwd: string; state: string; started: number; exit_code?: number | null;
   full?: boolean; keep?: boolean; unprotected?: boolean; detail?: string; output_size: number};
-type Status = {enabled: boolean; revision: number; folders: Record<string, string[]>; host_access: boolean; touch_id: boolean; free_places: string[];
+type Status = {enabled: boolean; revision: number; folders: Record<string, string[]>; host_access: boolean; tunnel: boolean; touch_id: boolean; free_places: string[];
   unprotected_tools: string[]; projects: {id: string; name: string; folders: string[]; added: string[]}[]; jobs: Command[]};
 const live = (row: Command) => row.state === 'running' || row.state === 'waiting';
 const lines = (text: string) => text.split('\n').map(line => line.trim()).filter(Boolean);
@@ -47,7 +47,12 @@ export function FullTerminal({project}: {project: Project}) {
     folders: {...status.folders, [project.id]: lines(text)}});
   const toggle = async () => {
     if (!await confirmAction(status.enabled ? 'Turn off the full terminal? Its tabs and running commands stop now.'
-      : 'Let Claude run any command in any folder of this Mac, for every project, without asking you each time? You can turn it off here at any moment.')) return;
+      : 'Let Claude run any command in any folder of this Mac, for every project, without asking you each time? You can turn it off here at any moment.'
+        + (status.tunnel ? ' This also turns off the tunnel to ChatGPT, and it stays off until you turn it on again.' : ''))) return;
+    if (!status.enabled && status.tunnel) {
+      setBusy(true); setError('');
+      try {await adm('full_terminal_tunnel', {on: false, confirmed: true});} catch (reason) {setError(String(reason)); setBusy(false); return;}
+    }
     await act(() => save(!status.enabled, folders ?? added), status.enabled ? 'The full terminal is off.' : 'The full terminal is on for Claude.');
   };
   const current = tabs.find(row => row.id === tab);
@@ -60,6 +65,13 @@ export function FullTerminal({project}: {project: Project}) {
       <div className="setting-row"><div><b>Claude can run any command</b>
         <small>{status.enabled ? 'On for every project. ChatGPT is always refused.' : 'Off. Only you can turn this on, here.'}</small></div>
         <button className={status.enabled ? 'danger' : 'primary'} disabled={busy || !status.host_access && !status.enabled} onClick={() => void toggle()}>{status.enabled ? 'Turn off' : 'Turn on'}</button></div>
+      <div className="setting-row"><div><b>Tunnel to ChatGPT</b>
+        <small>{status.tunnel ? status.enabled ? 'Running. The full terminal is blocked until you turn this off.' : 'Running.' : 'Off. ChatGPT cannot reach this Mac.'}</small></div>
+        <button disabled={busy} onClick={async () => {
+          const on = !status.tunnel;
+          if (await confirmAction(on ? 'Turn the tunnel to ChatGPT on? The full terminal turns off, and its running commands stop.' : 'Turn the tunnel to ChatGPT off? It stays off after a restart, until you turn it on here.'))
+            await act(() => adm('full_terminal_tunnel', {on, confirmed: true}), on ? 'The tunnel is on.' : 'The tunnel is off.');
+        }}>{status.tunnel ? 'Turn tunnel off' : 'Turn tunnel on'}</button></div>
       <label className="ai-field">Folders of {project.name}<textarea rows={2} disabled={busy} value={folders ?? added} placeholder="/Users/me/Projects/app"
         onChange={event => setFolders(event.target.value)}/>
         <small>One per line. Files can be deleted without asking only here{mine && mine.folders.length > mine.added.length

@@ -114,11 +114,7 @@ def emergency_stop(confirmed, stop_tunnel=False):
             put_setting(db, "full_terminal", {**full, "enabled": False, "revision": full["revision"] + 1, "changed": time.time()})
     result = stop_remote_activity()
     if stop_tunnel and sys.platform == "darwin":
-        for prefix in ("/opt/homebrew", "/usr/local"):
-            if os.access(f"{prefix}/bin/brew", os.X_OK):
-                subprocess.run([f"{prefix}/bin/brew", "services", "stop", permissions.SERVICE], capture_output=True, timeout=60)
-        for label in TUNNEL_AGENTS:
-            subprocess.run(["/bin/launchctl", "bootout", f"gui/{os.getuid()}/{label}"], capture_output=True, timeout=20)
+        set_tunnel(False)
         result["tunnel_stopped"] = True
     return {**result, "owner_host_access": status()}
 
@@ -765,6 +761,25 @@ def cancel_job(project, identifier):
 # ---- services ----
 
 TUNNEL_AGENTS = ("com.adm.tunnel-work",)
+
+
+def set_tunnel(on):
+    """Local only. Both ways ChatGPT reaches this Mac, now and after a restart."""
+    if sys.platform != "darwin":
+        return
+    run = lambda *command: subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    user = f"gui/{os.getuid()}"
+    for label in TUNNEL_AGENTS:
+        path = pathlib.Path.home() / f"Library/LaunchAgents/{label}.plist"
+        run("/bin/launchctl", "enable" if on else "disable", f"{user}/{label}")  # Disabled stays off after a restart. The file is kept.
+        if not on:
+            run("/bin/launchctl", "bootout", f"{user}/{label}")
+        elif path.is_file() and launchd(label) == "not_loaded":
+            run("/bin/launchctl", "bootstrap", user, str(path))
+    for prefix in ("/opt/homebrew", "/usr/local"):
+        if os.access(f"{prefix}/bin/brew", os.X_OK):
+            run(f"{prefix}/bin/brew", "services", "start" if on else "stop", permissions.SERVICE)
+    audit("owner", "tunnel", on=on)
 
 
 def launchd(label):

@@ -11,6 +11,7 @@ import sys
 ANTHROPIC = 'anchor apple generic and certificate leaf[subject.OU] = "Q6L2SF6YDW"'
 CLAUDE = 'identifier "com.anthropic.claudefordesktop" and ' + ANTHROPIC
 SERVER = "/worker/mcp_server.py"
+TUNNEL = "tunnel-client"
 
 
 def processes():
@@ -66,6 +67,15 @@ def parents(pid, table):
     return found
 
 
+def tunnel_running():
+    """Not knowing counts as running."""
+    try:
+        table = processes()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+    return not table or any(program(command) == TUNNEL for _, command in table.values())
+
+
 def identify(pid=None):
     """"claude", "tunnel" (ChatGPT connects through it) or "unknown". Anything unclear is unknown, which gets the fewest rights.
 
@@ -74,7 +84,7 @@ def identify(pid=None):
     """
     table = processes()
     chain = parents(pid or os.getpid(), table)
-    if any(program(table[p][1]) == "tunnel-client" for p in chain):
+    if any(program(table[p][1]) == TUNNEL for p in chain):
         return "tunnel"
     if not chain or table[chain[-1]][0] != 1 or signed(chain[-1], CLAUDE) or any(signed(p, ANTHROPIC) for p in chain[:-1]):
         return "unknown"

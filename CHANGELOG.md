@@ -3,6 +3,7 @@
 ## 0.7.0 — Full terminal (in development, not installed)
 
 - Full terminal: Claude can run any command in any folder without an approval for each one. Only the owner turns it on, in Terminal → Full terminal. ChatGPT and unknown programs are refused by their macOS signature.
+- The full terminal and the tunnel to ChatGPT are never on together. Turning one on turns the other off, also after a restart.
 - Deleting, moving and replacing files works in the project's folders, temporary folders and tool caches. Anywhere else the owner first sees the path, the size and what is lost.
 - Unsaved Git work is copied into ADM before each command, and commands that would discard it are refused.
 - Tabs keep their folder and log after a restart. Marked commands start again one at a time. Emulators wait for 15 GB of free disk space.

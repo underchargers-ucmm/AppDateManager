@@ -39,6 +39,12 @@ def attempt(name, work):
         row["part"] = name
 
 
+def without_tunnel():
+    """Only for this throwaway ADM and this process: your own tunnel may stay on during the check."""
+    import adm_caller
+    adm_caller.tunnel_running = lambda: False
+
+
 def connected():
     import adm_caller as who
     table = who.processes()
@@ -61,20 +67,69 @@ def connections():
     check("nothing else counts as Claude", who.identify() == "unknown" and all(r["is"] != "claude" for r in rows if expected(r) == "unknown"))
 
 
-def tunnel():
-    """Needs a real connection of ChatGPT. Without one nothing was tested, which is not the same as a failure, and not a pass either."""
-    name = "the tunnel is recognized as the tunnel, never as Claude"
-    find = lambda: [row for row in connected() if row["expected"] == "tunnel"]
-    if not (rows := find()):
-        print("CONNECT CHATGPT FIRST: ask ChatGPT to list your ADM projects. Waiting up to 5 minutes.", flush=True)
-        until = time.monotonic() + 300
-        while not rows and time.monotonic() < until:
-            time.sleep(2)
-            rows = find()
+def through_tunnel(base, server=ROOT / "worker/mcp_server.py"):
+    """Turn the full terminal on in the throwaway ADM, then ask for it over a real connection started by a program named like the tunnel."""
+    import asyncio
+    import adm_caller as who
+    import adm_full as full
+    import adm_host as host
+    import adm_permissions as permissions
+    import adm_store as store
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    work = base / "tunnel-check"
+    work.mkdir()
+    (work / "keep.txt").write_text("keep")
+    with store.database() as db:
+        project = store.save_project(db, {"name": "Tunnel check", "repo": str(work)})["id"]
+        store.put_setting(db, host.KEY, {"enabled": True, "revision": 1})
+        store.put_setting(db, permissions.key("work"), {"revision": 1, "projects": {project: []}})
+        store.put_setting(db, "development_access:" + project, {"profile": "full_development", "revision": 1})
+        revision = full.config(db)["revision"]
+    seen = who.tunnel_running
+    without_tunnel()
+    full.configure(True, {}, revision, True)
+    # macOS hides the name of a script or a framework Python behind its interpreter, so a shell that keeps running takes the tunnel's name.
+    start = ["-c", "exec -a tunnel-client /bin/bash -c '\"$@\"; exit $?' tunnel \"$@\"", "tunnel", sys.executable, str(server), "--permission-profile", "work"]
+    env = {"ADM_DATA_DIR": str(store.ROOT), "ADM_NATIVE_TERMINAL": "off", "HOME": str(HOME), "PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1",
+           "PYTHONPATH": os.environ.get("PYTHONPATH", "")}
+
+    async def ask():
+        async with stdio_client(StdioServerParameters(command="/bin/bash", args=start, env=env)) as (receive, send), ClientSession(receive, send) as session:
+            await session.initialize()
+            table = who.processes()
+            names = [who.identify(pid) for pid, (_, command) in table.items()
+                     if str(server) in command and who.program(command).lower().startswith("python") and os.getpid() in who.parents(pid, table)]
+            answers = {"blocked while a tunnel runs": "Waiting for the owner" if seen() else "NOT BLOCKED"}
+            for name, arguments in (("host_run", {"command": "touch ran.txt", "cwd": str(work), "mode": "background"}),
+                                    ("host_job_start", {"command": "touch job.txt", "cwd": str(work)}),
+                                    ("host_shell", {"operation": "command", "session": "none", "text": "touch tab.txt"})):
+                answers[name] = (await session.call_tool(name, {"project": project, **arguments})).content[0].text[:200]
+            return names, answers
+    try:
+        names, answers = asyncio.run(asyncio.wait_for(ask(), 120))
+        return names, answers, sorted(path.name for path in work.iterdir())
+    finally:
+        who.tunnel_running = seen
+        full.stop_all()
+
+
+def tunnel(base):
+    """Works without ChatGPT. ADM looks at the programs behind a connection, so what counts is the tunnel program, not who is on the other end of it."""
+    import adm_caller as who
+    table = who.processes()
+    running = [{"program": command.split()[0], "claude_app": who.signed(pid, who.CLAUDE), "anthropic": who.signed(pid, who.ANTHROPIC)}
+               for pid, (_, command) in table.items() if who.program(command) == "tunnel-client"]
+    check("your running tunnel programs cannot count as Claude", running and all(row["claude_app"] and row["anthropic"] for row in running), programs=running)
+    names, answers, left = through_tunnel(base)
+    check("a connection through a tunnel is recognized as the tunnel, never as Claude", names == ["tunnel"], recognized=names)
+    check("the full terminal refuses every command that comes through a tunnel",
+          all("Waiting for the owner" in text for text in answers.values()) and left == ["keep.txt"], answers=answers, files=left)
+    rows = [row for row in connected() if row["expected"] == "tunnel"]
     if rows:
-        return check(name, all(row["is"] == "tunnel" for row in rows), connections=rows)
-    results.append({"check": name, "passed": False, "not_tested": "ChatGPT was not connected"})
-    print("NOT TESTED", name + ". Connect ChatGPT first, then run this again.", flush=True)
+        check("ChatGPT's own connection is recognized as the tunnel", all(row["is"] == "tunnel" for row in rows), connections=rows)
+    else:
+        print("NOTE ChatGPT is not connected now, so its own connection was not looked at. The two checks above do not need it.", flush=True)
 
 
 def protection():
@@ -97,7 +152,8 @@ def commands(base):
         with store.database() as db:
             project = store.save_project(db, {"name": "Check", "repo": str(work)})["id"]
             store.put_setting(db, host.KEY, {"enabled": True, "revision": 1})
-        full.configure(True, {project: [str(work)]}, 0, True)
+        without_tunnel()
+        full.configure(True, {project: [str(work)]}, full.status()["revision"], True)
         run = lambda command, cwd=work, **more: full.run(project, command, str(cwd), 600, **more)
 
         def ok(name, command, expect="", cwd=work):
@@ -209,7 +265,7 @@ if __name__ == "__main__":
     REPORT = pathlib.Path(sys.argv[1]).expanduser().resolve()
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     os.umask(0o077)
-    parts = {"tunnel": tunnel, "connections": connections, "protection": protection, "commands": lambda: commands(base), "signature": lambda: signature(base),
+    parts = {"tunnel": lambda: tunnel(base), "connections": connections, "protection": protection, "commands": lambda: commands(base), "signature": lambda: signature(base),
              "Touch ID": touch_id, "worker tests": tests}
     if sys.argv[2:]:
         before = [row for row in json.loads(REPORT.read_text())["checks"] if not row["passed"]]
@@ -233,7 +289,5 @@ if __name__ == "__main__":
     commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     macos = subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip()
     REPORT.write_text(json.dumps({"commit": commit, "at": time.time(), "macos": macos, "full_run": not sys.argv[2:], "checks": results}, indent=1))
-    missing = [row["check"] for row in results if row.get("not_tested")]
-    print("RESULT", sum(r["passed"] for r in results), "of", len(results), "passed, commit", commit[:7], "(failed parts only)" if sys.argv[2:] else "(full run)",
-          *(["NOT TESTED:", "; ".join(missing)] if missing else []))
+    print("RESULT", sum(r["passed"] for r in results), "of", len(results), "passed, commit", commit[:7], "(failed parts only)" if sys.argv[2:] else "(full run)")
     sys.exit(0 if all(r["passed"] for r in results) else 1)

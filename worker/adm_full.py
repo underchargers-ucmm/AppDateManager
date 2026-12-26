@@ -26,7 +26,7 @@ KEY = "full_terminal"
 DEFAULT = {"enabled": False, "revision": 0, "folders": {}}
 EMULATOR_GIB = 15  # Less free disk than this, and emulators do not start by themselves.
 SETTLE = 20
-_identity = {}
+_identity, _tunnel = {}, {}
 
 # ---- the owner's switch ----
 
@@ -37,12 +37,39 @@ def config(db):
 
 def enabled():
     with database() as db:
-        return config(db)["enabled"] and host.setting(db, host.KEY, {}).get("enabled") is True
+        return config(db)["enabled"] and host.setting(db, host.KEY, {}).get("enabled") is True and not tunnel()
+
+
+def tunnel():
+    """ChatGPT reaches ADM through the tunnel. The owner does not want both at the same time."""
+    if time.monotonic() - _tunnel.get("at", -9) > 2:
+        _tunnel.update(at=time.monotonic(), running=adm_caller.tunnel_running())
+    return _tunnel["running"]
 
 
 def require(db):
     if not config(db)["enabled"]:
         raise ValueError("The full terminal is off. Only the owner can turn it on, in ADM.")
+    if tunnel():
+        raise ValueError("The tunnel to ChatGPT is running, so the full terminal is blocked. The owner can turn the tunnel off in Terminal, Full terminal.")
+
+
+def set_tunnel(on, confirmed):
+    """Local only. Turning the tunnel on turns the full terminal off."""
+    if confirmed is not True or type(on) is not bool:
+        raise ValueError("Confirm the tunnel change in ADM.")
+    with database() as db:
+        current = config(db)
+    if on and current["enabled"]:
+        configure(False, current["folders"], current["revision"], True)
+    host.set_tunnel(on)
+    until = time.monotonic() + 15
+    while not on and adm_caller.tunnel_running() and time.monotonic() < until:
+        time.sleep(.5)
+    _tunnel.clear()
+    if not on and tunnel():
+        raise ValueError("The tunnel is still running, so the full terminal stays off. Something else started it.")
+    return status()
 
 
 def overnight():
@@ -79,7 +106,7 @@ def status():
         projects = [{"id": row["id"], "name": json.loads(row["config"])["name"], "folders": [str(p) for p in folders(db, row["id"])],
                      "added": value["folders"].get(row["id"], [])} for row in db.execute("SELECT id,config FROM projects")]
     return {**value, "host_access": host.status().get("enabled") is True, "projects": sorted(projects, key=lambda row: row["name"].lower()),
-            "touch_id": touch_id(), "free_places": [*sandbox.TEMPORARY, *sandbox.PACKAGES, *("~/" + name for name in sandbox.CACHES)],
+            "tunnel": tunnel(), "touch_id": touch_id(), "free_places": [*sandbox.TEMPORARY, *sandbox.PACKAGES, *("~/" + name for name in sandbox.CACHES)],
             "unprotected_tools": sorted(TOOLS), "jobs": [row for row in host.jobs(100) if row.get("full") or row["state"] == "lost" and not row.get("scoped")][:40]}
 
 
@@ -97,6 +124,9 @@ def configure(on, chosen, revision, confirmed):
     chosen = {project: sorted({folder(item) for item in places}) for project, places in chosen.items() if places}
     if on:
         host.require()
+        _tunnel.clear()
+        if tunnel():
+            raise ValueError("Turn the tunnel to ChatGPT off first.")
         if sandbox.sys.platform == "darwin":
             sandbox.require("full")
     with database() as db:
