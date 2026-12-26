@@ -1,7 +1,8 @@
 import {confirmAction} from './action-feedback';
-import {useEffect, useState} from 'react';
+import {useEffect, useState, type ReactNode} from 'react';
 import {adm, type Project, sentence} from './adm';
 import {TestAccounts} from './test-accounts';
+import {StandaloneQA} from './standalone-qa';
 import {PhysicalDevices} from './physical-devices';
 import {Devices} from './devices';
 import {ModuleSections, ModuleTitle} from './module-guide';
@@ -24,7 +25,7 @@ type Inventory = {
 const roles: Role[] = ['client', 'tasker'];
 const defaults: Pair = {client: {avd: '', serial: 'emulator-5554'}, tasker: {avd: '', serial: 'emulator-5556'}};
 
-export function DeviceLab({project, edit}: {project: Project; edit: () => void}) {
+export function DeviceLab({project, edit, results}: {project: Project; edit: () => void; results: ReactNode}) {
   const [inventory, setInventory] = useState<Inventory>();
   const [pair, setPair] = useState<Pair>(defaults);
   const [busy, setBusy] = useState(false);
@@ -113,7 +114,7 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
     </section>
   </>;
   const pairedDevices = <>
-    <section className="panel"><ModuleTitle topic="Emulator pair" icon="Device Lab"/>
+    <section className="panel"><ModuleTitle topic="Emulator pair" icon="Testing"/>
       <p>Use an installed system image to create a pair, or assign existing test devices below.</p>
       {inventory && !inventory.pair && <div className="actions device-pair-controls">
         <label>Installed Android image<select value={image} onChange={e => setImage(e.target.value)}>
@@ -147,15 +148,17 @@ export function DeviceLab({project, edit}: {project: Project; edit: () => void})
   return <>
     {error && <p className="banner error" role="alert">{error}</p>}
     {message && <p className="banner notice" role="status">{message}</p>}
-    <ModuleSections label="Device Lab sections" sections={[
-      {label: 'Overview', icon: 'Shield', content: overview},
-      {label: 'Emulators', icon: 'Device Lab', content: pairedDevices},
-      {label: 'Live screens', icon: 'Monitor', content: <Devices key={project.id} project={project}/>},
+    <ModuleSections label="Testing sections" sections={[
+      {label: 'Devices', icon: 'Monitor', content: <><Devices key={project.id} project={project}/>
+        <section className="panel" aria-label="Latest results"><h2>Latest results</h2>{results}</section></>},
+      {label: 'Test pair', icon: 'Testing', content: pairedDevices},
       {label: 'Physical devices', icon: 'Phone', content: inventory
         ? <PhysicalDevices project={project} inventory={inventory} refresh={refresh}/>
         : <section className="panel"><p>Refresh Android verification to discover connected devices.</p></section>},
       {label: 'Test accounts', icon: 'Users', content:
         <TestAccounts project={project.id} paired={Boolean(inventory?.pair) && !dirty} refreshDevices={refresh}/>},
+      {label: 'Installed apps', icon: 'Phone', content: <StandaloneQA project={project}/>},
+      {label: 'Checks', icon: 'Shield', content: overview},
     ]}/>
   </>;
 }
@@ -209,7 +212,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
     setError('');
     if(!Array.isArray(steps)||!steps.length||steps.some(s=>!s||typeof s!=='object'||typeof s.action!=='string')){setError('Enter a nonempty scenario array.');return;}
     const needsApk=steps.some(step=>!noApk.has(step.action));
-    if(needsApk && !artifact){setError('Select the exact previously verified APK. No new APK is built by Device Lab.');return;}
+    if(needsApk && !artifact){setError('Select the exact previously verified APK. Testing builds no new APK.');return;}
     const removes = steps.filter(step => step.action === 'gallery_remove').length;
     const confirmation = removes ? 'Remove ' + removes + ' named ADM test fixture(s) from the assigned emulator?'
       : 'Run ' + steps.length + ' step(s) on the assigned test devices? This may interact with the configured app and its backend. Use synthetic accounts only.';
@@ -233,7 +236,7 @@ function AutomationPanel({project, inventory, refresh, dirty}: {project: Project
     catch(err){setError(String(err));}
   };
   return <section className="panel lab-automation">
-    <div className="section-heading"><div><ModuleTitle topic="Device automation" icon="Device Lab"/><small>{project.name}</small></div>
+    <div className="section-heading"><div><ModuleTitle topic="Device automation" icon="Testing"/><small>{project.name}</small></div>
       <button disabled={busy||running||dirty||!inventory.pair} onClick={()=>void authorize(!inventory.enabled)}>{inventory.enabled?'Disable automation':'Authorize test devices'}</button></div>
     {!inventory.enabled&&<p>Pair and authorize dedicated devices locally before running any device action. Remote tools cannot grant themselves access.</p>}
     {inventory.network_recovery.length>0&&<p className="error">Network recovery required on {inventory.network_recovery.join(', ')}. Boot the original AVD if needed and use Restore network before other tests.</p>}

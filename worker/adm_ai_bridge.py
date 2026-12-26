@@ -719,7 +719,7 @@ def check_connection(project):
         seen = max((row["at"] for name in permissions.PREFIXES if (row := setting(db, "mcp_seen:" + name))), default=None)
     missing = sorted(SESSION_GRANTS - granted)
     add("MCP grants", not missing, "Claude can ask and ChatGPT can answer." if not missing
-        else "Grant in Settings → MCP access: " + ", ".join(missing))
+        else "Grant in Settings → AI access: " + ", ".join(missing))
     add("MCP connection", bool(seen and time.time() - seen < 86400),
         "An MCP client called ADM within the last day." if seen and time.time() - seen < 86400
         else "No MCP call in the last day. Reconnect Claude and ChatGPT to ADM.")

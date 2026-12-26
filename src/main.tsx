@@ -18,33 +18,29 @@ import {AndroidSdk, NodeToolchain, ProjectEnvironment} from './toolchain';
 import {WorkspaceFiles} from './workspace-files';
 import {RegressionGuard} from './regression-guard';
 import {CloudSync} from './cloud-sync';
-import {BrowserLab} from './browser-lab';
 import {AiWorkspace} from './ai-workspace';
 import {AllAiWorkspace} from './all-ai-workspace';
 import {TeamTasks} from './team';
 import {StandaloneQA} from './standalone-qa';
-import {WebLab} from './web-lab';
 import {Terminal} from './terminal';
 import {KeyManager} from './key-manager';
 import {Accounts} from './accounts';
 import {BrowserProfiles} from './browser-profiles';
-import {Tasks, TaskSetup} from './autopilot';
+import {Dashboard} from './dashboard';
+import {AlwaysAllow, FreeSpace, InUse, MacSetup, ProjectSetup} from './project-work';
 import {DevelopmentAccess, AllDevelopmentAccess} from './development-access';
 import {ArtifactRecovery, ReleaseApprovals, OtaClassification} from './development-operations';
 
 const FullTerminal = lazy(() => import('./full-terminal').then(module => ({default: module.FullTerminal})));
 const ProjectShell = lazy(() => import('./project-shell').then(module => ({default: module.ProjectShell})));
 
-const navigation = [
-  ['Workspace', ['Dashboard', 'Tasks', 'Projects', 'Development Files', 'Terminal', 'Browser', 'AI Workspace']],
-  ['Builds', ['Build Queue', 'Live Logs', 'Build History', 'Artifacts']],
-  ['Testing & releases', ['Web Lab', 'Device Lab', 'OTA Updates']],
-  ['System', ['Key Manager', 'Environment', 'Settings']],
-] as const;
-type Page = typeof navigation[number][1][number];
+const navigation = ['Dashboard', 'Projects', 'Files', 'Terminal', 'Browser', 'AI Workspace', 'Builds', 'Testing', 'Accounts', 'Settings'] as const;
+type Page = typeof navigation[number];
+type BuildsTab = 'Builds' | 'Files' | 'App updates';
+type SettingsTab = 'General' | 'This Mac' | 'AI access' | 'Cloud' | 'Templates';
 const jobLabels: Record<string, string> = {
   auto: 'Automatic run', build: 'Build', tests: 'Tests', fetch: 'Fetch', preflight: 'Preflight',
-  recover_apk: 'Recover APK', classify_ota: 'Classify OTA', device_lab: 'Device Lab', publish: 'Publish OTA',
+  recover_apk: 'Recover APK', classify_ota: 'Classify OTA', device_lab: 'Device test', publish: 'Publish OTA',
 };
 const jobLabel = (kind: string) => jobLabels[kind] ?? kind.replaceAll('_', ' ');
 type Confirm = {text: string; label: string; run: () => Promise<void>};
@@ -67,13 +63,13 @@ function Jobs({items, names, pick, cancel, retry}: {
   return <div className="table-scroll"><table>
     <thead><tr><th>Job</th><th>Commit</th><th>Status</th><th>Queued</th><th>Actions</th></tr></thead>
     <tbody>{items.map(job => <tr key={job.id}>
-      <td><div className="job-cell"><span className="item-icon"><NavIcon label={job.kind === 'tests' ? 'Shield' : job.kind === 'device_lab' ? 'Device Lab' : 'Build Queue'} size={16}/></span>
+      <td><div className="job-cell"><span className="item-icon"><NavIcon label={job.kind === 'tests' ? 'Shield' : job.kind === 'device_lab' ? 'Testing' : 'Builds'} size={16}/></span>
         <div><strong>{jobLabel(job.kind)}</strong><small>{names[job.project] ?? 'Project'} · #{job.id}{job.attempt > 1 ? ` · attempt ${job.attempt}` : ''}</small>
           {job.detail && <small className="detail">{job.detail}</small>}</div></div></td>
       <td className="mono">{id(job.sha)}</td><td><Status state={job.state}/></td><td>{stamp(job.queued)}</td>
       <td><div className="actions"><button data-adm-target={'job-' + job.id} draggable
         onDragStart={event => event.dataTransfer.setData('application/x-adm-job', String(job.id))}
-        onClick={() => pick(job.id)}><NavIcon label="Live Logs" size={15}/> Logs</button>
+        onClick={() => pick(job.id)}><NavIcon label="Logs" size={15}/> Logs</button>
         {['queued', 'running'].includes(job.state) && <button onClick={() => cancel(job.id)}>Cancel</button>}
         {['failed', 'cancelled'].includes(job.state) && ['auto', 'fetch', 'tests', 'build', 'preflight'].includes(job.kind) &&
           <button onClick={() => retry(job.id)}>Retry</button>}
@@ -87,9 +83,9 @@ type JobDiagnostic = {
   stages?: {attempt: number; stage: string; status: string; executable?: string; detail?: string}[];
 };
 
-function LiveLogs({job, jobs, choose, names, query, setQuery}: {
+function LiveLogs({job, jobs, choose, names, query, setQuery, close}: {
   job?: Job; jobs: Job[]; choose: (id: number) => void; names: Record<string, string>;
-  query: string; setQuery: (value: string) => void;
+  query: string; setQuery: (value: string) => void; close: () => void;
 }) {
   const [lines, setLines] = useState<Log[]>([]);
   const [error, setError] = useState('');
@@ -130,7 +126,7 @@ function LiveLogs({job, jobs, choose, names, query, setQuery}: {
     if (follow && output.current) output.current.scrollTop = output.current.scrollHeight;
   }, [follow, lines, query]);
   return <section className="panel log-panel">
-    <div className="section-heading"><h2>Job output</h2></div>
+    <div className="section-heading"><h2>Job output</h2><button onClick={close}>Close</button></div>
     <div className="bar">
       <select aria-label="Select a build job" value={jobId ?? ''} onChange={e => choose(Number(e.target.value))}>
         <option value="" disabled>Select a job</option>
@@ -214,7 +210,7 @@ function AppUpdates({blocked}: {blocked: boolean}) {
   }, []);
   const pending = status?.pending;
   return <section className="panel">
-    <div className="section-heading"><ModuleTitle topic="App updates" icon="OTA Updates">AppDateManager updates</ModuleTitle></div>
+    <div className="section-heading"><ModuleTitle topic="App updates" icon="Updates">AppDateManager updates</ModuleTitle></div>
     <p className="muted">{info ? 'Installed version ' + info.current : 'Signed desktop releases'}</p>
     {info && !info.configured && <p>Install the signed bootstrap build to enable updates.</p>}
     {info?.configured && !info.update && <p>No newer release found.</p>}
@@ -237,14 +233,14 @@ function AppUpdates({blocked}: {blocked: boolean}) {
 
 function App() {
   const [page, setPage] = useState<Page>('Dashboard');
-  const [settingsStart, setSettingsStart] = useState<'Worker' | 'Templates' | 'MCP access'>('Worker');
+  const [settingsStart, setSettingsStart] = useState<SettingsTab>('General');
   const [aiStart, setAiStart] = useState<'Questions' | 'Approvals'>('Questions');
   const main = useRef<HTMLElement>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [projectId, setProjectId] = useState('');
   const [editing, setEditing] = useState<Project | 'new'>();
   const [enrolled, setEnrolled] = useState(false);
-  const [projectTab, setProjectTab] = useState<'Overview' | 'Environment' | 'Access'>('Overview');
+  const [buildsTab, setBuildsTab] = useState<BuildsTab>('Builds');
   const [logJob, setLogJob] = useState(0);
   const [logQuery, setLogQuery] = useState('');
   const [remoteEnabled, setRemoteEnabled] = useState(false);
@@ -291,12 +287,12 @@ function App() {
   }, [refresh]);
   useEffect(() => {main.current?.scrollTo(0, 0);}, [page, editing]);
   const projects = snapshot?.projects ?? [];
-  const eligibleProjects = projects.filter(p => page === 'Device Lab' ? androidAdapters.has(p.adapter) : page !== 'OTA Updates' || p.adapter === 'expo');
+  const eligibleProjects = projects.filter(p => page !== 'Testing' || androidAdapters.has(p.adapter));
   const selected = projectId ? eligibleProjects.find(p => p.id === projectId) : undefined;
   const artifactList = snapshot?.artifacts.filter(item => !projectId || item.project === projectId) ?? [];
   const allJobs = snapshot?.jobs ?? [];
   const jobs = projectId ? allJobs.filter(job => job.project === projectId) : allJobs;
-  const currentLog = jobs.find(job => job.id === logJob) ?? jobs[0];
+  const currentLog = jobs.find(job => job.id === logJob);
   const names = Object.fromEntries(projects.map(p => [p.id, p.name]));
   const queued = jobs.filter(job => active.has(job.state));
   const finished = jobs.filter(job => !active.has(job.state) && job.state !== 'skipped');
@@ -315,11 +311,11 @@ function App() {
       }
     });
   };
-  const go = (target: Page, settingsTab: 'Worker' | 'Templates' = 'Worker') => leaveEditor(() => {
-    if (target === 'Settings') setSettingsStart(settingsTab);
+  const go = (target: Page, tab?: SettingsTab | BuildsTab) => leaveEditor(() => {
+    if (target === 'Settings') setSettingsStart(tab as SettingsTab ?? 'General');
+    if (target === 'Builds') setBuildsTab(tab as BuildsTab ?? 'Builds');
     if (target === 'AI Workspace') setAiStart('Questions');
-    if (projectId && ((target === 'Device Lab' && !projects.some(p => p.id === projectId && androidAdapters.has(p.adapter)))
-      || (target === 'OTA Updates' && !projects.some(p => p.id === projectId && p.adapter === 'expo')))) setProjectId('');
+    if (target === 'Testing' && !projects.some(p => p.id === projectId && androidAdapters.has(p.adapter))) setProjectId('');
     setPage(target); setEditing(undefined); setEnrolled(false); setNotice(''); setError(''); setConfirm(undefined);
   });
   const chooseProject = (value: string) => {
@@ -339,15 +335,15 @@ function App() {
   const jobAction = async (project: Project, kind: string, fields: Record<string, unknown> = {}) => {
     const result = await adm<number>('queue', {project: project.id, kind, ...fields});
     setLogJob(result);
-    if (kind === 'fetch') setProjectTab('Overview');
-    setPage(kind === 'fetch' ? 'Projects' : 'Build Queue');
+    setBuildsTab('Builds');
+    setPage(kind === 'fetch' ? 'Projects' : 'Builds');
   };
-  const pick = (job: number) => {setLogJob(job); go('Live Logs');};
+  const pick = (job: number) => {setLogJob(job); go('Builds');};
   const interactive = !busy && !confirm && (!editing || page === 'Projects');
-  const projectEvidence = page === 'Projects' && (!!editing || projectTab === 'Overview');
+  const projectEvidence = page === 'Projects';
   remoteView.current = {project: projectId, page, ready: !!snapshot && (interactive || projectEvidence), interactive,
-    visual: projectEvidence || page !== 'Projects' && interactive, logJob: currentLog?.id ?? 0, jobs};
-  const remoteKey = JSON.stringify([projectId, page, busy, !!editing, !!confirm, projectTab, enrolled, currentLog?.id]);
+    visual: projectEvidence || interactive, logJob: currentLog?.id ?? 0, jobs};
+  const remoteKey = JSON.stringify([projectId, page, busy, !!editing, !!confirm, buildsTab, enrolled, currentLog?.id]);
   if (remoteGeneration.current.key !== remoteKey) {
     remoteGeneration.current = {key: remoteKey, version: remoteGeneration.current.version + 1};
   }
@@ -375,11 +371,10 @@ function App() {
             if (cmd.operation === 'navigate' && latest.interactive && !modalOpen() && !document.querySelector('.editor') &&
               cmd.value && remotePages.includes(cmd.value)) {
               go(cmd.value as Page);
-              if (cmd.value === 'Live Logs' && !latest.jobs.some(j => j.id === latest.logJob)) setLogJob(latest.jobs[0]?.id ?? 0);
               applied = true;
             } else if (latest.interactive && !modalOpen() && !document.querySelector('.editor') &&
-              (cmd.operation === 'log_filter' || (cmd.operation === 'type' && latest.page === 'Live Logs'))) {
-              setLogQuery(cmd.value ?? cmd.text ?? ''); setPage('Live Logs');
+              (cmd.operation === 'log_filter' || (cmd.operation === 'type' && latest.page === 'Builds'))) {
+              setLogQuery(cmd.value ?? cmd.text ?? ''); setBuildsTab('Builds'); setPage('Builds');
               if (!latest.jobs.some(j => j.id === latest.logJob)) setLogJob(latest.jobs[0]?.id ?? 0);
               applied = true;
             } else if (cmd.operation === 'hierarchy' && latest.visual && visualPages.has(latest.page)) {
@@ -388,9 +383,8 @@ function App() {
               && !modalOpen()) {
               captureVersion = remoteGeneration.current.version;
               try {
-                const capture = (redacted: boolean) => adm('ui_control_capture', {project: scope, id: cmd.id, redacted});
-                if (latest.page === 'Projects') await redactProjectsEvidence(() => capture(true));
-                else await capture(false);
+                const capture = () => adm('ui_control_capture', {project: scope, id: cmd.id, redacted: true});
+                await redactProjectsEvidence(capture);
                 verified = !disposed && captureVersion === remoteGeneration.current.version && remoteView.current.ready
                   && !document.querySelector('.module-guide[open]');
                 applied = verified;
@@ -431,35 +425,24 @@ function App() {
   </section>;
   const pageTitle = editing ? (editing === 'new' ? 'Enroll project' : 'Edit project') : page;
   const pageGuide = editing ? 'Project configuration' : page;
-  const metricCards: {icon: IconName; name: string; count: number; detail: string; page: Page}[] = [
-    {icon: 'Projects', name: 'Projects', count: projectId ? Number(!!selected) : projects.length,
-      detail: `${projects.filter(project => (project.auto || project.source_refresh === 'automatic') && (!projectId || project.id === projectId)).length} watching a source`, page: 'Projects'},
-    {icon: 'Activity', name: 'Active jobs', count: queued.length,
-      detail: `${queued.filter(job => job.state === 'queued').length} queued · ${queued.filter(job => job.state !== 'queued').length} running`, page: 'Build Queue'},
-    {icon: 'Artifacts', name: 'Verified artifacts', count: artifactList.filter(item => ['apk', 'aab', 'file'].includes(item.kind)).length,
-      detail: 'App packages and build files', page: 'Artifacts'},
-  ];
-
   return <div className={'app-shell' + (collapsed ? ' collapsed' : '')}>
     <aside className="sidebar">
       <div className="brand"><span className="app-icon"><NavIcon label="ADM" size={24}/></span><div><b>AppDateManager</b><small>Local workspace</small></div>
         <button type="button" className="sidebar-toggle" aria-pressed={collapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '»' : '«'}</button></div>
       <nav aria-label="Workspace">
-        {navigation.map(([section, links]) => <div className="nav-section" key={section}><div className="nav-label">{section}</div>
-          {links.map(label => <button key={label} title={label} data-adm-target={remotePages.includes(label) ? targetName(label) : undefined}
-            onDragOver={label === 'Live Logs' ? e => {if (e.dataTransfer.types.includes('application/x-adm-job')) e.preventDefault();} : undefined}
-            onDrop={label === 'Live Logs' ? e => {
-              e.preventDefault();
-              const id = Number(e.dataTransfer.getData('application/x-adm-job'));
-              if (jobs.some(job => job.id === id)) pick(id);
-            } : undefined}
-            aria-label={label} aria-current={page === label ? 'page' : undefined}
-            className={page === label ? 'selected' : ''} onClick={() => go(label)}>
-            <span className="nav-icon"><NavIcon label={label}/></span><span className="nav-text">{label}</span>
-            {label === 'Build Queue' && queued.length > 0 && <span className="count">{queued.length}</span>}
-          </button>)}
-        </div>)}
+        {navigation.map(label => <button key={label} title={label} data-adm-target={remotePages.includes(label) ? targetName(label) : undefined}
+          onDragOver={label === 'Builds' ? e => {if (e.dataTransfer.types.includes('application/x-adm-job')) e.preventDefault();} : undefined}
+          onDrop={label === 'Builds' ? e => {
+            e.preventDefault();
+            const id = Number(e.dataTransfer.getData('application/x-adm-job'));
+            if (jobs.some(job => job.id === id)) pick(id);
+          } : undefined}
+          aria-label={label} aria-current={page === label ? 'page' : undefined}
+          className={page === label ? 'selected' : ''} onClick={() => {if (label === 'Projects') leaveEditor(() => {editorDirty.current = false; chooseProject(''); go(label);}); else go(label);}}>
+          <span className="nav-icon"><NavIcon label={label}/></span><span className="nav-text">{label}</span>
+          {label === 'Builds' && queued.length > 0 && <span className="count">{queued.length}</span>}
+        </button>)}
       </nav>
       <div className="worker-status"><span className="worker-icon"><NavIcon label="Monitor" size={16}/></span>
         <div><b>Local worker</b><Status state={workerState}/></div></div>
@@ -484,9 +467,9 @@ function App() {
             void perform(async () => {await adm('ui_control_enable', {project: projectId || '*', enabled}); setRemoteEnabled(enabled);},
               enabled ? (projectId ? 'Remote UI enabled for this project.' : 'Remote UI enabled for All Projects. Only connections authorized for every project can use it.') : 'Remote UI disabled.');
           }}/> Remote UI{projectId ? '' : ' · all projects'}</label>}
-          {!editing && ['Dashboard', 'Projects'].includes(page) && <button className="primary" disabled={busy}
+          {!editing && ['Dashboard', 'Projects'].includes(page) && !(page === 'Projects' && selected) && <button className="primary" disabled={busy}
             data-adm-target={page === 'Projects' ? 'project-enroll' : undefined} onClick={() => {
-              go('Projects'); setProjectTab('Overview'); setEditing('new');
+              go('Projects'); setEditing('new');
             }}><NavIcon label="Plus" size={17}/> Enroll project</button>}
         </div>
       </header>
@@ -500,24 +483,20 @@ function App() {
           <AllAiWorkspace key={'all:'+projects.map(p=>p.id).join(',')} projects={projects} choose={chooseProject}/>},
         {label: 'Approvals', icon: 'Shield', content: <PermissionRules projects={projects}/>},
       ]}/>}
-      {snapshot && page === 'Tasks' && <ModuleSections key={'tasks:' + projectId} label="Task sections" sections={[
-        {label: 'Tasks', icon: 'Tasks', content: <Tasks projects={projects} project={selected}
-          setup={() => document.querySelector<HTMLButtonElement>('[aria-label="Task sections"] [role="tab"]:nth-child(2)')?.click()}/>},
-        {label: 'Setup', icon: 'Shield', content: <TaskSetup projects={projects} project={selected}/>},
-      ]}/>}
       {snapshot && page === 'Browser' && <BrowserProfiles key={selected?.id ?? 'all'} projects={projects} project={selected}/>}
-      {snapshot && page === 'Web Lab' && (selected ? <WebLab key={selected.id} project={selected}/> : projectChooser('Choose a project to run its web tests.'))}
-      {snapshot && page === 'Device Lab' && (selected && androidAdapters.has(selected.adapter)
-        ? <DeviceLab key={selected.id} project={selected} edit={() => {go('Projects'); setEditing(selected);}}/>
-        : projectChooser('Choose an Android project to configure its test devices.'))}
+      {snapshot && page === 'Testing' && (selected
+        ? <DeviceLab key={selected.id} project={selected} edit={() => {go('Projects'); setEditing(selected);}}
+            results={showJobs(finished.filter(job => job.kind === 'device_lab').slice(0, 5))}/>
+        : projectChooser('Choose an app to test on your emulators and phones.'))}
 
       {snapshot && page === 'Dashboard' && <>
-        <div className="metrics">
-          {metricCards.map(metric => <button type="button" className="metric" key={metric.name} onClick={() => go(metric.page)}>
-            <span className="icon-tile"><NavIcon label={metric.icon} size={18}/></span>
-            <span className="metric-name">{metric.name}</span><strong>{metric.count}</strong><small>{metric.detail}</small>
-          </button>)}
-        </div>
+        <ApprovalInbox projects={projects} open={(target, project, section) => {
+          chooseProject(project ?? '');
+          if (target === 'Settings') setSettingsStart('AI access');
+          if (target === 'Builds') setBuildsTab('Files');
+          if (target === 'AI Workspace') setAiStart(section ?? 'Questions');
+          setPage(target);
+        }}/>
         {workerState !== 'running' && <div className="banner" role="status">
           <span>{workerState === 'paused' ? 'The queue is paused. Active work can finish; new jobs wait.' : 'The local worker is offline, so jobs will not run.'}</span>
           <button onClick={() => go('Settings')}>Worker settings</button></div>}
@@ -537,18 +516,12 @@ function App() {
             <div key={name}><dt>{name}</dt><dd>{diagnostics[name] || 'Missing or not configured'}</dd></div>)}
           </dl>}
         </section>}
-        <div className="dashboard-layout">
-          <section className="panel recent-jobs"><div className="section-heading"><h2>Recent activity</h2>
-            <button className="quiet" onClick={() => go('Build History')}>View history <NavIcon label="Arrow" size={15}/></button></div>
-            {showJobs(last)}
-          </section>
-          <ApprovalInbox projects={projects} open={(target, project, section) => {
-            chooseProject(project ?? ''); setProjectTab('Overview');
-            if (target === 'Settings') setSettingsStart('MCP access');
-            if (target === 'AI Workspace') setAiStart(section ?? 'Questions');
-            setPage(target);
-          }}/>
-        </div>
+        {projects.length > 0 && <Dashboard projects={projects.filter(p => !projectId || p.id === projectId)} jobs={allJobs}
+          artifacts={artifactList.filter(item => ['apk', 'aab', 'file'].includes(item.kind)).length}
+          openProject={project => {chooseProject(project); go('Projects');}} openFiles={project => {chooseProject(project); go('Files');}}
+          openArtifacts={() => go('Builds', 'Files')} history={() => go('Builds')} recent={showJobs(last)}
+          active={<><section className="panel compact-jobs" aria-label="Active jobs"><div className="section-heading"><h2>Active jobs</h2></div>{showJobs(queued)}</section>
+            <InUse/></>}/>}
       </>}
 
       {page === 'Projects' && (editing
@@ -571,54 +544,71 @@ function App() {
                   : [...previous.projects, result]});
                 // Preserve the chosen global/project scope after edits and enrollment.
                 editorDirty.current = false;
-                setProjectTab('Overview'); setEditing(undefined); setEnrolled(isEnrollment);
+                setEditing(undefined); setEnrolled(isEnrollment);
                 setNotice(isEnrollment ? 'Project enrolled.' : 'Project settings saved.');
                 try {await refresh();} catch (err) {setError('Project saved. List refresh failed. ' + explain(err));}
               } finally {inFlight.current = false; setBusy(false);}
             }}/>
         : <>
-          {projects.length > 0 && <div className="actions project-tabs" role="tablist" aria-label="Project sections">
-            {(['Overview', 'Environment', 'Access'] as const).map(tab => <button role="tab" aria-selected={projectTab === tab}
-              key={tab} onClick={() => setProjectTab(tab)}>{tab}</button>)}
+          {selected && <div className="actions project-back"><button onClick={() => chooseProject('')}>All projects</button></div>}
+          <div className="project-list" data-adm-project-state={enrolled ? 'enrolled' : 'projects'}>
+            {projects.filter(p => !projectId || p.id === projectId).map(p => <ProjectCard key={p.id} project={p} busy={busy} full={!!selected}
+              jobs={allJobs.filter(job => job.project === p.id)} saved={refresh} work={(kind, fields) => work(p, kind, fields)}
+              edit={() => {setEnrolled(false); setEditing(p);}} open={(target, job) => {
+                if (job) return pick(job);
+                if (p.id !== projectId) chooseProject(p.id);
+                if (target === 'artifacts' || target === 'updates') go('Builds', target === 'updates' ? 'App updates' : 'Files');
+                if (target === 'files') go('Files');
+              }}/>)}
+            {snapshot && !projects.length && <section className="panel"><Empty>Enroll a source to configure its build pipeline.</Empty></section>}
+          </div>
+          {selected && <div className="project-details" key={selected.id} data-adm-private>
+            <h2>Accounts</h2>
+            <Accounts service="github" project={selected.id}/><Accounts service="supabase" project={selected.id}/>
+            <h2>Environment</h2>
+            <ProjectEnvironment project={selected} busy={busy}
+              restore={revision => setConfirm({text: `Restore the public values from before the last environment edit for ${selected.name}?`, label: 'Restore values',
+                run: () => adm('update_project_environment', {project: selected.id, expected_revision: revision, restore: true, approved: true})})}/>
+            <NodeToolchain project={selected} busy={busy}
+              choose={(version, revision) => setConfirm({
+                text: `Verify and select Node ${version} for ${selected.name}? ADM will download it into its managed toolchain directory if needed.`,
+                label: 'Continue',
+                run: () => jobAction(selected, 'install_project_node', {version, expected_revision: revision, approved: true}),
+              })}/>
+            {androidAdapters.has(selected.adapter) && <AndroidSdk project={selected} busy={busy}
+              refreshCatalog={() => work(selected, 'refresh_android_sdk')}
+              install={(packages, revision) => setConfirm({
+                text: `Install ${packages.join(', ')} in the Android SDK configured for ${selected.name}?`,
+                label: 'Install packages',
+                run: () => jobAction(selected, 'install_android_sdk', {packages, expected_revision: revision, approved: true}),
+              })}/>}
+            <h2>AI access</h2>
+            <AlwaysAllow project={selected}/>
+            <DevelopmentAccess project={selected}/>
+            <ProjectSetup project={selected}/>
           </div>}
-          {projectTab === 'Environment' && selected && <ProjectEnvironment key={selected.id} project={selected} busy={busy}
-            restore={revision => setConfirm({text: `Restore the previous public values for ${selected.name}?`, label: 'Restore',
-              run: () => adm('update_project_environment', {project: selected.id, expected_revision: revision, restore: true, approved: true})})}/>}
-          {projectTab === 'Access' && (selected ? <DevelopmentAccess key={selected.id} project={selected}/> :
-            <AllDevelopmentAccess key={'all:'+projects.map(p=>p.id).join(',')} projects={projects}/>)}
-          {projectTab === 'Environment' && !selected && projectChooser('Environment variables and credentials are project-specific. Choose a project to edit them.')}
-          {projectTab === 'Overview' && <div className="project-list" data-adm-project-state={enrolled ? 'enrolled' : 'projects'}>
-          {projects.filter(p => !projectId || p.id === projectId).map(p => <ProjectCard key={p.id} project={p} busy={busy}
-            jobs={allJobs.filter(job => job.project === p.id)} saved={refresh} work={(kind, fields) => work(p, kind, fields)}
-            edit={() => {setEnrolled(false); setEditing(p);}} open={(target, job) => {
-              if (job) return pick(job);
-              if (p.id !== projectId) chooseProject(p.id);
-              setPage(target);
-            }}/>)}
-          {snapshot && !projects.length && <section className="panel"><Empty>Enroll a source to configure its build pipeline.</Empty></section>}
-        </div>}</>)}
+        </>)}
 
-      {snapshot && page === 'Build Queue' && <section className="panel">
-        <div className="section-heading"><h2>{queued.length} active {queued.length === 1 ? 'job' : 'jobs'}</h2><button disabled={busy}
-          onClick={() => void perform(async () => {
-            await adm('settings', {paused: !snapshot.settings.paused});
-            if (snapshot.settings.paused) await adm('wake');
-          })}>{snapshot.settings.paused ? 'Resume queue' : 'Pause queue'}</button></div>
-        {showJobs(queued)}
-      </section>}
-
-      {snapshot && page === 'Live Logs' && <LiveLogs key={currentLog?.id} job={currentLog}
-        jobs={jobs} choose={setLogJob} names={names} query={logQuery} setQuery={setLogQuery}/>}
-
-      {snapshot && page === 'Build History' && <section className="panel">
-        <div className="section-heading"><h2>Completed jobs</h2><div className="tabs" role="radiogroup" aria-label="Filter by result">
-          {['', 'success', 'failed', 'cancelled', 'uncertain'].map(s => <button key={s} type="button" role="radio" aria-checked={history === s}
-            className={history === s ? 'selected' : ''} onClick={() => setHistory(s)}>{s ? sentence(s) : 'All outcomes'}</button>)}
-        </div></div>{showJobs(finished.filter(job => !history || job.state === history))}
-      </section>}
-
-      {snapshot && page === 'Artifacts' && <ModuleSections key={projectId} label="Artifact sections" sections={[
-        {label: 'Local files', icon: 'Artifacts', content:
+      {snapshot && page === 'Builds' && <ModuleSections key={'builds:' + buildsTab + projectId} initial={buildsTab} label="Build sections" sections={[
+        {label: 'Builds', icon: 'Builds', content: <>
+          <section className="panel" aria-label="Active jobs">
+            <div className="section-heading"><h2>{queued.length} active {queued.length === 1 ? 'job' : 'jobs'}</h2><button disabled={busy}
+              onClick={() => void perform(async () => {
+                await adm('settings', {paused: !snapshot.settings.paused});
+                if (snapshot.settings.paused) await adm('wake');
+              })}>{snapshot.settings.paused ? 'Resume queue' : 'Pause queue'}</button></div>
+            {showJobs(queued)}
+          </section>
+          {(currentLog || logQuery) && <LiveLogs key={currentLog?.id} job={currentLog} jobs={jobs} choose={setLogJob} names={names}
+            query={logQuery} setQuery={setLogQuery} close={() => {setLogJob(0); setLogQuery('');}}/>}
+          <section className="panel" aria-label="Finished jobs">
+            <div className="section-heading"><h2>Finished jobs</h2><div className="tabs" role="radiogroup" aria-label="Filter by result">
+              {['', 'success', 'failed', 'cancelled', 'uncertain'].map(s => <button key={s} type="button" role="radio" aria-checked={history === s}
+                className={history === s ? 'selected' : ''} onClick={() => setHistory(s)}>{s ? sentence(s) : 'All outcomes'}</button>)}
+            </div></div>{showJobs(finished.filter(job => !history || job.state === history))}
+          </section>
+        </>},
+        {label: 'Files', icon: 'Artifacts', content: <>
           <section className="panel">
         <div className="section-heading"><h2>Local files</h2>
           {selected?.distribution === 'github-release' && <input aria-label="GitHub draft tag" value={tag} placeholder="Existing GitHub draft tag" onChange={e => setTag(e.target.value)}/>}
@@ -652,19 +642,17 @@ function App() {
             </div></article>;
         })}
         {!artifactList.length && <Empty>Validated build artifacts and emulator reports appear here.</Empty>}
-      </section>},
-        ...(selected ? [{label: 'APK recovery', icon: 'Refresh' as const, content: <ArtifactRecovery project={selected}
-          queue={number => {setLogJob(number); go('Live Logs');}}/>}] : []),
-        ...(selected?.distribution === 'github-release' ? [{label: 'Release approvals', icon: 'Shield' as const,
-          content: <ReleaseApprovals project={selected} onJob={number => {setLogJob(number); go('Live Logs');}}/>}] : []),
-      ]}/>}
-
-      {snapshot && page === 'OTA Updates' && (!selected || selected.adapter !== 'expo'
-        ? projectChooser('Choose an Expo project to inspect its installed baseline and releases.')
-        : <ModuleSections key={selected.id} label="OTA sections" sections={[
-          {label: 'Compatibility', icon: 'Shield', content: <>
+      </section>
+          {selected?.distribution === 'github-release' && <ReleaseApprovals project={selected} onJob={pick}/>}
+          {selected && <ArtifactRecovery project={selected} queue={pick}/>}
+        </>},
+        {label: 'App updates', icon: 'Updates', content: selected?.adapter !== 'expo'
+          ? <section className="panel" data-adm-private><h2>App updates</h2><p>{selected ? 'This project does not use Expo updates. Choose one that does.' : 'Choose an Expo project to release an update.'}</p>
+            <div className="actions">{projects.filter(p => p.adapter === 'expo').map(p => <button key={p.id} onClick={() => chooseProject(p.id)}>{p.name}</button>)}</div>
+            {!projects.some(p => p.adapter === 'expo') && <Empty>No Expo projects yet.</Empty>}</section>
+          : <div data-adm-private>
           <section className="panel">
-            <div className="section-heading"><div><ModuleTitle topic="Installed baseline" icon="Device Lab"/><small>{selected.name} · {selected.ota.channel || 'Channel required'} · {selected.ota.environment || 'Environment required'}</small></div>
+            <div className="section-heading"><div><ModuleTitle topic="Installed baseline" icon="Testing"/><small>{selected.name} · {selected.ota.channel || 'Channel required'} · {selected.ota.environment || 'Environment required'}</small></div>
               <Status state={selected.ota.auto ? 'watching' : 'manual'}/></div>
             <div className="release-target">
               {snapshot.baselines[selected.id] ? <div><b>Verified installed APK</b><small>{snapshot.baselines[selected.id].package} · Version {snapshot.baselines[selected.id].version_code} · {snapshot.baselines[selected.id].device_kind}</small>
@@ -682,10 +670,7 @@ function App() {
             </div>
           </section>
           <OtaClassification key={selected.id} project={selected} jobs={allJobs}/>
-          </>},
-          {label: 'Release approvals', icon: 'OTA Updates', content:
-            <ReleaseApprovals project={selected} onJob={number => {setLogJob(number); go('Live Logs');}}/>},
-          {label: 'Release history', icon: 'History', content:
+          <ReleaseApprovals key={'approvals:' + selected.id} project={selected} onJob={pick}/>
           <section className="panel"><div className="section-heading"><ModuleTitle topic="Release history" icon="History"/>
             <div className="actions">
               <input aria-label="Optional Expo group UUID" placeholder="Group UUID for recovery (optional)" value={group} onChange={e => setGroup(e.target.value)}/>
@@ -708,17 +693,17 @@ function App() {
               })}>Roll back to this update</button>}
             </article>)}
             {!snapshot.releases.some(r => r.project === selected.id) && <Empty>No Expo release receipts for this project.</Empty>}
-          </section>},
-        ]}/>)}
+          </section></div>},
+      ]}/>}
 
-      {snapshot && page === 'Key Manager' && <><Accounts service="github"/><Accounts service="supabase"/><KeyManager projects={projects} selected={projectId || undefined}/></>}
+      {snapshot && page === 'Accounts' && <><Accounts service="github"/><Accounts service="supabase"/><KeyManager projects={projects} selected={projectId || undefined}/></>}
 
-      {page === 'Development Files' && (selected
+      {page === 'Files' && (selected
         ? <ModuleSections key={selected.id} label="Development sections" sections={[
-          {label: 'Files', icon: 'Development Files', content: <WorkspaceFiles project={selected}
+          {label: 'Files', icon: 'Files', content: <WorkspaceFiles project={selected}
             prepare={() => work(selected, 'prepare_workspace', {sha: selected.remote_sha ?? undefined})}
             edit={() => {go('Projects'); setEditing(selected);}}/>},
-          {label: 'Regression Guard', icon: 'Shield', content: <RegressionGuard project={selected}/>},
+          {label: 'Protected features', icon: 'Shield', content: <RegressionGuard project={selected}/>},
         ]}/>
         : projectChooser('Choose a project to manage its development files.'))}
 
@@ -728,54 +713,14 @@ function App() {
             <Suspense fallback={<section className="panel">Loading terminal…</section>}><FullTerminal project={selected}/></Suspense>},
           {label: 'Interactive', icon: 'Terminal', content:
             <Suspense fallback={<section className="panel">Loading terminal…</section>}><ProjectShell project={selected}/></Suspense>},
-          {label: 'Recipes', icon: 'Live Logs', content: <Terminal project={selected}
+          {label: 'Recipes', icon: 'Logs', content: <Terminal project={selected}
             prepare={() => work(selected, 'prepare_workspace', {sha: selected.remote_sha ?? undefined})}
             edit={() => {go('Projects'); setEditing(selected);}}/>},
         ]}/>
         : projectChooser('Choose a project to open its terminal.'))}
 
-      {page === 'Environment' && <ModuleSections key={projectId} label="Environment sections" sections={[
-        {label: 'Diagnostics', icon: 'Monitor', content:
-          <section className="panel">
-        <div className="section-heading"><div><ModuleTitle topic="Diagnostics" icon="Monitor">Toolchain diagnostics</ModuleTitle><small>{projectId ? selected?.name : 'Default local environment'}</small></div>
-          <button className="primary" disabled={busy} onClick={() => void perform(async () => {
-            setDiagnostics(await adm<Record<string, string | null>>('diagnostics', {project: projectId || null}));
-          })}>Run diagnostics</button></div>
-        {diagnostics ? <dl className="diagnostics">{Object.entries(diagnostics).map(([tool, value]) =>
-          <div key={tool}><dt>{tool}</dt><dd className={value ? 'mono' : 'muted'}>{value ?? 'Missing or not configured'}</dd></div>)}</dl>
-          : <Empty>Check Git, Node, Java, Android SDK, connected devices, and available emulators.</Empty>}
-        <p className="muted">Gradle wrapper validation runs in each project. Emulator results and physical-device acceptance are tracked separately.</p>
-      </section>},
-        ...(selected ? [
-          {label: 'Project inputs', icon: 'Environment' as const, content: <ProjectEnvironment project={selected} busy={busy}
-        restore={revision => setConfirm({
-          text: `Restore the public values from before the last environment edit for ${selected.name}?`,
-          label: 'Restore values',
-          run: () => adm('update_project_environment',
-            {project: selected.id, expected_revision: revision, restore: true, approved: true}),
-        })}/>},
-          {label: 'Node.js', icon: 'Terminal' as const, content: <NodeToolchain project={selected} busy={busy}
-        choose={(version, revision) => setConfirm({
-          text: `Verify and select Node ${version} for ${selected.name}? ADM will download it into its managed toolchain directory if needed.`,
-          label: 'Continue',
-          run: () => jobAction(selected, 'install_project_node', {version, expected_revision: revision, approved: true}),
-        })}/>},
-          ...(androidAdapters.has(selected.adapter) ? [
-            {label: 'Android SDK', icon: 'Device Lab' as const, content: <AndroidSdk project={selected} busy={busy}
-        refreshCatalog={() => work(selected, 'refresh_android_sdk')}
-        install={(packages, revision) => setConfirm({
-          text: `Install ${packages.join(', ')} in the Android SDK configured for ${selected.name}?`,
-          label: 'Install packages',
-          run: () => jobAction(selected, 'install_android_sdk', {packages, expected_revision: revision, approved: true}),
-        })}/>},
-          ] : []),
-          {label: 'Standalone App Testing', icon: 'Device Lab' as const, content: <StandaloneQA key={selected.id} project={selected}/>},
-          {label: 'Browser Lab', icon: 'Monitor' as const, content: <BrowserLab project={selected}/>},
-        ] : [{label: 'Project settings', icon: 'Environment' as const, content: projectChooser('Choose a project for its environment, SDK and test settings.')}]),
-      ]}/>}
-
       {snapshot && page === 'Settings' && <ModuleSections key={settingsStart} initial={settingsStart} label="Settings sections" sections={[
-        {label: 'Worker', icon: 'Monitor', content:
+        {label: 'General', icon: 'Settings', content: <>
           <section className="panel"><div className="section-heading"><ModuleTitle topic="Background worker" icon="Monitor"/><Status state={workerState}/></div>
           <div className="setting-row"><div><b>Pause queue</b><small>Let active work finish and hold new jobs.</small></div>
             <input aria-label="Pause queue" type="checkbox" checked={snapshot.settings.paused} disabled={busy} onChange={e => {
@@ -789,10 +734,21 @@ function App() {
             <input aria-label="Prevent idle sleep" type="checkbox" checked={snapshot.settings.prevent_sleep} disabled={busy}
               onChange={e => void perform(() => adm('settings', {prevent_sleep: e.target.checked}))}/></div>
           <div className="actions editor-footer"><button disabled={busy} onClick={() => void perform(() => adm('restart'), 'Worker restart requested.')}>Restart worker</button></div>
-        </section>},
-        {label: 'Updates', icon: 'OTA Updates', content: <AppUpdates blocked={allJobs.some(job => active.has(job.state))}/>},
-        {label: 'Resources', icon: 'Monitor', content: <ResourceStatus projects={projects}/>},
-        {label: 'MCP access', icon: 'Key Manager', content: <McpPermissions projects={projects}/>},
+        </section>
+          <AppUpdates blocked={allJobs.some(job => active.has(job.state))}/></>},
+        {label: 'This Mac', icon: 'Monitor', content: <><MacSetup/><FreeSpace/><ResourceStatus projects={projects}/>
+          <section className="panel">
+        <div className="section-heading"><div><ModuleTitle topic="Diagnostics" icon="Monitor">Toolchain diagnostics</ModuleTitle><small>{projectId ? selected?.name : 'Default local environment'}</small></div>
+          <button className="primary" disabled={busy} onClick={() => void perform(async () => {
+            setDiagnostics(await adm<Record<string, string | null>>('diagnostics', {project: projectId || null}));
+          })}>Run diagnostics</button></div>
+        {diagnostics ? <dl className="diagnostics">{Object.entries(diagnostics).map(([tool, value]) =>
+          <div key={tool}><dt>{tool}</dt><dd className={value ? 'mono' : 'muted'}>{value ?? 'Missing or not configured'}</dd></div>)}</dl>
+          : <Empty>Check Git, Node, Java, Android SDK, connected devices, and available emulators.</Empty>}
+        <p className="muted">Gradle wrapper validation runs in each project. Emulator results and physical-device acceptance are tracked separately.</p>
+      </section></>},
+        {label: 'AI access', icon: 'Shield', content: <><AlwaysAllow/><McpPermissions projects={projects}/>
+          <AllDevelopmentAccess key={'all:' + projects.map(p => p.id).join(',')} projects={projects}/></>},
         {label: 'Cloud', icon: 'Cloud', content: <CloudSync projects={projects}/>},
         {label: 'Templates', icon: 'Projects', content:
           <section className="panel"><div className="section-heading"><ModuleTitle topic="Project templates" icon="Projects"/></div>

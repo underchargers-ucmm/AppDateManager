@@ -2,7 +2,6 @@ import {useCallback, useEffect, useState} from 'react';
 import {adm, sentence, stamp, type Project} from './adm';
 import {confirmAction} from './action-feedback';
 import {NavIcon} from './nav-icon';
-import {BrowserLab} from './browser-lab';
 
 export type Config = {enabled: boolean; browser_enabled: boolean; browser_profile: string; review_mode: "chat" | "codex"; chat_url: string; chat_send_enabled: boolean; daily_limit: number; rules: string; revision: number};
 export type ChromeProfile = {id: string; name: string};
@@ -256,6 +255,5 @@ export function AiWorkspace({project}: {project: Project}) {
         <details className="ai-help"><summary>Connection tools</summary><p>Claude: <code>ask_ai_supervisor</code>, <code>send_ai_chat_prompt</code>, <code>get_ai_supervisor</code>. ChatGPT: <code>submit_ai_decision</code>. Grant the required operations separately. Owner-only questions can be sent as notifications to the authorized chat; a sent notification is not an approval. A decision is advisory, not release or database authorization.</p></details>
       </section>
     </div>}
-    <details className="panel ai-browser-lab"><summary>Browser Lab · authorized synthetic tests</summary><BrowserLab project={project}/></details>
   </section>;
 }

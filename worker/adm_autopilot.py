@@ -187,7 +187,7 @@ def mine():
     if not MINE:
         saved = rows().get(CHAT.get()) if CHAT.get() else None
         if CHAT.get() and (not saved or saved["state"] != "running" or time.time() >= saved["until"]):
-            raise Ended("This task is over, or its time is up. The owner can continue it in ADM, under Tasks.")
+            raise Ended("This task is over, or its time is up. ADM no longer starts or continues long tasks. The ordinary rules apply.")
         return saved
     saved = rows().get(MINE["id"])
     if not saved or saved["state"] != "running" or os.getppid() != MINE["parent"]:
@@ -667,15 +667,15 @@ def state(project=None, task=None):
         found, code = choose(project, task), now.get("chat") or chats.new()
         send = {"chat": code, "send": f'Send chat="{code} <what you are doing, in a few words>" with every call to ADM.'}
         if not found:
-            raise ValueError(f"No task is open{f' for {project}' if project else ''}. The owner starts one in ADM, under Tasks. Without a task the ordinary rules apply. {send['send']}")
+            raise ValueError(f"No task is open{f' for {project}' if project else ''}. ADM no longer starts long tasks. The ordinary rules apply. {send['send']}")
         if len(found) > 1:
             return {**send, "open_tasks": [{"task": row["id"], "goal": row["goal"][:300], "project_name": row["project_name"], "state": row["state"], "last_step": row.get("heard")} for row in found],
                     "next": "Call job_state again with the task that the owner named. If he did not name one, ask him."}
         saved = found[0]
         if saved["state"] == "paused":
-            raise ValueError(f"The task \"{saved['goal'].splitlines()[0][:120]}\" is paused: {saved['now']} Ask the owner to press Continue in ADM, under Tasks.")
+            raise ValueError(f"The task \"{saved['goal'].splitlines()[0][:120]}\" is paused: {saved['now']} ADM no longer continues long tasks. The ordinary rules apply.")
         if time.time() >= saved["until"]:
-            raise Ended("The time of this task is up. The owner can continue it in ADM, under Tasks.")
+            raise Ended("The time of this task is up. ADM no longer starts or continues long tasks. The ordinary rules apply.")
         if saved.get("chat") != code:
             saved = change(saved["id"], _only=("running",), chat=code, heard=time.time())
         chats.update(code, task=saved["id"], project=saved["project"])

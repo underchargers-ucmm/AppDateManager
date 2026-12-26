@@ -237,7 +237,7 @@ td small { margin-top: 2px; }
 .project-tabs, .shell-tabs { margin: 0 0 16px; }
 .tabs button, .project-tabs button, .shell-tabs button { background: transparent; border-color: transparent; }
 .tabs button.selected, .project-tabs [aria-selected="true"], .shell-tabs [aria-selected="true"] { color: var(--accent); background: var(--accent-soft); border-color: #efcdbd; }
-.project-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); gap: 14px; align-items: start; }
+.project-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 14px; align-items: start; }
 .project-list > .panel { margin-bottom: 0; }
 .project-list > .panel:only-child { grid-column: 1 / -1; }
 .project-card { display: grid; gap: 12px; }
@@ -473,7 +473,6 @@ dialog.panel { max-height: 85vh; overflow-y: auto; }
 .ai-save { justify-content: flex-end; border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
 .ai-help { border-top: 1px solid var(--border); padding-top: 12px; overflow-wrap: anywhere; }
 .ai-working { display: flex; gap: 8px; align-items: center; }
-.ai-browser-lab > .panel { border: 0; padding: 16px 0 0; margin: 0; box-shadow: none; }
 @container (max-width: 740px) { .ai-layout { grid-template-columns: minmax(0,1fr); gap: 0; } }
 
 .ai-session-setup { margin-bottom: 16px; }
@@ -518,3 +517,24 @@ dialog.panel { max-height: 85vh; overflow-y: auto; }
 .chrome-open, .chrome-project {display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-block: 10px;}
 .chrome-open input, .chrome-open select, .chrome-project label {flex: 1 1 180px; min-width: 0;}
 .chrome-project select {width: 100%;}
+
+.sidebar nav button + button { margin-top: 2px; }
+button.metric { width: 100%; margin-bottom: 14px; }
+.project-links { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 8px; }
+.project-links button { justify-content: space-between; min-height: 44px; white-space: normal; text-align: left; }
+.directory + .directory { margin-top: 12px; }
+.directory h3 { font-size: 12px; color: var(--muted); margin: 0 0 4px; }
+.directory button { width: 100%; justify-content: flex-start; text-align: left; white-space: normal; color: var(--text); }
+.directory span { min-width: 0; overflow-wrap: anywhere; }
+.directory small { display: block; margin: 0; font-weight: 400; color: var(--muted); }
+/* The narrow job lists keep the job, its state and its buttons. */
+.compact-jobs table { min-width: 0; }
+.compact-jobs :is(thead, .item-icon, td:nth-child(2), td:nth-child(4)) { display: none; }
+.compact-jobs td { padding: 8px 4px; }
+.project-open { justify-content: space-between; width: 100%; padding: 0; border: 0; background: none; text-align: left; white-space: normal; }
+.project-list:has(.card-actions) { align-items: stretch; }
+.project-card:has(.card-actions) { grid-template-rows: auto auto auto 1fr; }
+.card-actions { align-self: end; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.card-actions button { white-space: normal; }
+.project-back { margin-bottom: 12px; }
+.project-details > h2 { margin: 22px 0 10px; }

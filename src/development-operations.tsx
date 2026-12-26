@@ -96,7 +96,7 @@ export function OtaClassification({project, jobs}: {project: Project; jobs: Job[
     return () => {live = false;};
   }, [state, selected, project.id]);
   return <section className="panel">
-    <div className="section-heading"><ModuleTitle topic="OTA compatibility" icon="OTA Updates"/></div>
+    <div className="section-heading"><ModuleTitle topic="OTA compatibility" icon="Updates"/></div>
     <div className="actions">
       <input aria-label="OTA source commit" placeholder="Full source commit SHA" value={sha} onChange={e => setSha(e.target.value)}/>
       <button disabled={!project.remote_sha} onClick={() => setSha(project.remote_sha ?? '')}>Use latest fetched commit</button>

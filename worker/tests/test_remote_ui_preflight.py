@@ -39,10 +39,10 @@ class UiMailboxTests(unittest.TestCase):
 
     def test_requires_local_authorization_and_active_desktop(self):
         with self.assertRaises(ValueError):
-            self.call("submit", operation="navigate", value="Artifacts")
+            self.call("submit", operation="navigate", value="Builds")
         self.call("enable", enabled=True)
         with self.assertRaises(ValueError):
-            self.call("submit", operation="navigate", value="Artifacts")
+            self.call("submit", operation="navigate", value="Builds")
         self.call("poll", page="Dashboard", ready=True)
         self.assertTrue(self.call("status")["connected"])
 
@@ -53,12 +53,12 @@ class UiMailboxTests(unittest.TestCase):
         self.call("enable", project="*", enabled=True)
         self.call("poll", project="*", page="Dashboard", ready=True)
         with self.assertRaisesRegex(ValueError, "every configured project"):
-            self.call("submit", operation="navigate", value="Artifacts", covers=["p1"])
+            self.call("submit", operation="navigate", value="Builds", covers=["p1"])
         with self.assertRaisesRegex(ValueError, "Unsupported"):
-            self.call("submit", project="*", operation="navigate", value="Artifacts")
+            self.call("submit", project="*", operation="navigate", value="Builds")
         with self.assertRaisesRegex(ValueError, "Unsupported"):
             self.call("enable", project="*", enabled=True, _actor={"source": "mcp"})
-        cmd = self.call("submit", operation="navigate", value="Artifacts", covers=["p1", "p2"])
+        cmd = self.call("submit", operation="navigate", value="Builds", covers=["p1", "p2"])
         self.assertEqual(self.call("poll", project="*", page="Dashboard", ready=True)["command"]["id"], cmd["id"])
         self.call("ack", project="*", id=cmd["id"], applied=True)
         self.assertEqual(self.call("status", project="p2", covers=["p1", "p2"])["command"]["state"], "applied")
@@ -70,7 +70,7 @@ class UiMailboxTests(unittest.TestCase):
         self.connect()
         cmd = self.call("submit", operation="log_filter", value="error")
         with self.assertRaises(ValueError):
-            self.call("submit", operation="navigate", value="Artifacts")
+            self.call("submit", operation="navigate", value="Builds")
         self.assertIsNone(self.call("poll", project="p2", page="Dashboard", ready=True)["command"])
         self.assertIsNone(self.call("poll", page="Dashboard", ready=False)["command"])
         dispatched = self.call("poll", page="Dashboard", ready=True)["command"]
@@ -98,14 +98,14 @@ class UiMailboxTests(unittest.TestCase):
 
     def test_protected_screens_and_unknown_operations_are_denied(self):
         self.connect()
-        for operation, value in [("navigate", "Credentials"), ("navigate", "OTA Updates"), ("shell", "ls"), ("log_filter", "x"*121)]:
+        for operation, value in [("navigate", "Credentials"), ("navigate", "Terminal"), ("shell", "ls"), ("log_filter", "x"*121)]:
             with self.assertRaises(ValueError):
                 self.call("submit", operation=operation, value=value)
 
     def test_expiry_and_local_stop(self):
         with patch.object(worker.time, "time", return_value=1000):
             self.connect()
-            self.call("submit", operation="navigate", value="Artifacts")
+            self.call("submit", operation="navigate", value="Builds")
         with patch.object(worker.time, "time", return_value=1016):
             self.assertEqual(self.call("status")["command"]["state"], "expired")
             self.assertIsNone(self.call("poll", page="Dashboard", ready=True)["command"])

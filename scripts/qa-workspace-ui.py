@@ -179,12 +179,13 @@ def shots(page, fixture, out):
     nav(page, "Projects")
     page.wait_for_timeout(1500)
     page.screenshot(path=out / "projects.png")
+    page.get_by_label("Project filter").select_option(fixture.mobile)
     page.get_by_role("button", name="Edit", exact=True).first.click()
     page.wait_for_timeout(300)
     page.screenshot(path=out / "editor.png")
     page.get_by_role("button", name="Cancel", exact=True).click()
     page.get_by_label("Project filter").select_option(fixture.mobile)
-    for name in ("AI Workspace", "Build Queue", "Live Logs", "Build History", "Artifacts", "Device Lab", "Terminal", "Settings"):
+    for name in ("Files", "Terminal", "Browser", "AI Workspace", "Builds", "Testing", "Accounts", "Settings"):
         nav(page, name)
         page.wait_for_timeout(1200)
         page.screenshot(path=out / (name.lower().replace(" ", "-") + ".png"))
@@ -279,7 +280,7 @@ def replacement(page, fixture, out):
 
 
 def editor(page, fixture, out):
-    page.get_by_label("Project filter").select_option("")
+    page.get_by_label("Project filter").select_option(fixture.mobile)
     page.get_by_role("article", name="Mobile app").get_by_role("button", name="Edit").click()
     tabs = page.get_by_role("navigation", name="Project settings sections")
     names = lambda: tabs.get_by_role("button").all_inner_texts()
@@ -425,7 +426,8 @@ except ValueError as e: print(json.dumps({"refused": str(e)}))"""
         page.set_viewport_size({"width": width, "height": height})
         fits(page, ("agent terminal", width))
     page.set_viewport_size({"width": 1280, "height": 800})
-    page.get_by_role("tab", name="Resources").click()
+    nav(page, "Settings")
+    page.get_by_role("tab", name="This Mac").click()
     resources = page.get_by_role("region", name="Mac resources")
     expect(resources).to_contain_text("Free disk")
     resources.get_by_role("button", name="Measure storage").click()
@@ -606,9 +608,9 @@ def team(page, fixture, out):
 def devices(page, fixture, out):
     nav(page, "Projects")
     page.get_by_label("Project filter").select_option(fixture.mobile)
-    nav(page, "Device Lab")
-    page.get_by_role("tab", name="Live screens").click()
-    panel = page.get_by_role("tabpanel", name="Live screens")
+    nav(page, "Testing")
+    page.get_by_role("tab", name="Devices").click()
+    panel = page.get_by_role("tabpanel", name="Devices")
     expect(panel.get_by_text("Running, started outside ADM")).to_be_visible()
     expect(panel.get_by_role("button", name="Let agents control")).to_have_count(0)  # Nothing assigned yet.
     for name in ("iPhone 17", "iPhone Air"):
@@ -640,7 +642,7 @@ def devices(page, fixture, out):
     assert any(path.endswith("/actions") for _, path, _ in rows) and any(path.endswith("/value") and body["text"] == "Hi" for _, path, body in rows), rows
     page.screenshot(path=out / "device-screen.png", full_page=True)
     page.get_by_role("tab", name="Physical devices").click()
-    page.get_by_role("tab", name="Live screens").click()
+    page.get_by_role("tab", name="Devices").click()
     agents = lambda: fixture.ok("devices_status", {"project": fixture.mobile})["agents"]
     panel.get_by_role("button", name="Let agents control").click()
     page.locator("dialog[open]").wait_for()

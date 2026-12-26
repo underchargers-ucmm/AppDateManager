@@ -16,7 +16,7 @@ const services = {
 const can: Record<Access, string> = {write: 'can push', read: 'can only read', open: 'can open it', none: 'no access'};
 
 /** Add any number of accounts of a service, and choose the one each project uses. */
-export function Accounts({service}: {service: Service}) {
+export function Accounts({service, project}: {service: Service; project?: string}) {
   const {title, page, missing} = services[service];
   const [token, setToken] = useState<string>();
   const [status, setStatus] = useState<Status>();
@@ -50,8 +50,8 @@ export function Accounts({service}: {service: Service}) {
     if (await confirmAction(`Remove the login of ${named(id)} from ADM? Your account on ${title} stays as it is.`)) await act('accounts_remove', {account: id, confirmed: true}, 'Login removed.');
   };
   return <section className="panel" aria-label={title + ' accounts'}>
-    <div className="section-heading"><div><ModuleTitle topic={`${title} accounts` as const} icon="Key Manager"/><small>One login for each project, also for Claude</small></div>
-      <div className="actions"><button className="primary" disabled={busy || !status || waiting || token !== undefined} onClick={() => {if (service === 'github') void act('accounts_sign_in', {}); else setToken('');}}><NavIcon label="Plus" size={15}/> Add account</button></div></div>
+    <div className="section-heading"><div><ModuleTitle topic={`${title} accounts` as const} icon="Accounts"/><small>One login for each project, also for Claude</small></div>
+      <div className="actions" hidden={!!project}><button className="primary" disabled={busy || !status || waiting || token !== undefined} onClick={() => {if (service === 'github') void act('accounts_sign_in', {}); else setToken('');}}><NavIcon label="Plus" size={15}/> Add account</button></div></div>
     {error && <p className="error" role="alert" data-adm-private>{error}</p>}
     {!status && !error && <p role="status">Loading {title} accounts…</p>}
     {waiting && <div className="notice account-sign-in" role="status" data-adm-private>
@@ -70,13 +70,13 @@ export function Accounts({service}: {service: Service}) {
         <button type="button" className="quiet" disabled={busy} onClick={() => setToken(undefined)}>Cancel</button></div></form>}
     {status?.sign_in.state === 'failed' && <p className="error" role="alert">{status.sign_in.error}</p>}
     {status?.sign_in.state === 'done' && <p role="status" data-adm-private>{status.sign_in.account} is signed in. Choose its projects below.</p>}
-    {status && !status.accounts.length && !waiting && <p className="muted">No accounts yet. Every project uses this Mac’s own {title} login.</p>}
-    <ul className="attention" aria-label="Signed-in accounts" data-adm-private>{status?.accounts.map(item => {
+    {status && !status.accounts.length && !waiting && <p className="muted">No accounts yet. {project ? 'This project uses' : 'Every project uses'} this Mac’s own {title} login.{project && ' Add an account on the Accounts page.'}</p>}
+    <ul className="attention" aria-label="Signed-in accounts" data-adm-private hidden={!!project}>{status?.accounts.map(item => {
       const used = status.projects.filter(row => row.account === item.id);
       return <li key={item.id}><div><strong>{item.name}</strong><small>{used.length ? 'Used by ' + used.map(row => row.name).join(', ') : 'Not used yet'}</small></div>
         <button disabled={busy || !!used.length} title={used.length ? 'First choose another login for its projects.' : undefined} aria-label={`Remove ${item.name}`} onClick={() => void remove(item.id)}>Remove</button></li>;
     })}</ul>
-    {!!status?.accounts.length && <><h3>Projects</h3><div className="fields" data-adm-private>{status.projects.map(row => {
+    {!!status?.accounts.length && <>{!project && <h3>Projects</h3>}<div className="fields" data-adm-private>{status.projects.filter(row => !project || row.id === project).map(row => {
       const known = access[row.id] ?? {};
       const fits = status.accounts.filter(item => ['write', 'open'].includes(known[item.id]));
       return <label key={row.id}>{row.name}

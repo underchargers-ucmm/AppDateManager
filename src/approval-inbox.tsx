@@ -3,7 +3,7 @@ import {adm, type Project} from './adm';
 
 type Item = {project: string | null; kind: 'source' | 'release' | 'question' | 'settings' | 'permission'; title: string};
 const targets = {
-  source: ['Source', 'Projects'], release: ['Release', 'Artifacts'], question: ['Claude’s question', 'AI Workspace'], settings: ['Settings', 'Settings'],
+  source: ['Source', 'Projects'], release: ['Release', 'Builds'], question: ['Claude’s question', 'AI Workspace'], settings: ['Settings', 'Settings'],
   permission: ['Permission', 'AI Workspace', 'Approvals'],
 } as const;
 
@@ -24,11 +24,10 @@ export function ApprovalInbox({projects, open}: {
     void poll();
     return () => {live = false; clearTimeout(timer);};
   }, []);
+  if (!error && !items?.length) return null;
   return <section className="panel" aria-label="Approval inbox">
     <div className="section-heading"><h2>Needs you{items?.length ? ` (${items.length})` : ''}</h2></div>
     {error && <p className="error" role="alert" data-adm-private>The approval inbox could not load. {error}</p>}
-    {!items && !error && <p role="status">Checking for approvals…</p>}
-    {items && !items.length && <p className="muted">Nothing is waiting for your approval.</p>}
     <ul className="attention" data-adm-private>{items?.map((item, index) => {
       const [label, page, section] = targets[item.kind];
       const name = projects.find(p => p.id === item.project)?.name ?? 'All projects';

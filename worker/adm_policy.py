@@ -619,7 +619,7 @@ def restore_access(confirmed):
         if (any(setting(db, permissions.key(name), {}) != value for name, value in saved["limited"].items())
                 or any(permissions.development(db, project)["revision"] != record["revision"] + 1
                        for project, record in saved["development"].items())):
-            raise ValueError("Access changed since the rollback. Set it again under MCP access instead.")
+            raise ValueError("Access changed since the rollback. Set it again in Settings, AI access instead.")
         for name, value in saved["profiles"].items():
             put_setting(db, permissions.key(name), {**value, "revision": value.get("revision", 0) + 2})
         # The original revisions return with the original access, so rules made under it apply again.

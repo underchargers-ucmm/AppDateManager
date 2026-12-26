@@ -1440,11 +1440,11 @@ def diagnostics(project):
             result[name + " check"] = "Tool did not respond"
     return result
 
-UI_PAGES = ("Dashboard", "Projects", "Build Queue", "Live Logs", "Build History", "Artifacts", "Device Lab", "Environment")
+UI_PAGES = ("Dashboard", "Projects", "Builds", "Testing")
 
 
-UI_VISUAL_PAGES = ("Dashboard", "Projects", "Build Queue", "Live Logs", "Build History", "Artifacts")
-UI_TARGET = re.compile(r"(?:nav-(?:dashboard|projects|build-queue|live-logs|build-history|artifacts|device-lab|environment)|job-[1-9][0-9]{0,15}|log-filter|source-type|project-(?:enroll|name|source-location|branch|adapter|environment))")
+UI_VISUAL_PAGES = ("Dashboard", "Projects", "Builds")
+UI_TARGET = re.compile(r"(?:nav-(?:dashboard|projects|builds|testing)|job-[1-9][0-9]{0,15}|log-filter|source-type|project-(?:enroll|name|source-location|branch|adapter|environment))")
 
 
 def ui_interaction(operation, value, details):
@@ -1465,7 +1465,7 @@ def ui_interaction(operation, value, details):
         return details
     if operation == "shortcut" and set(details) == {"key"} and details["key"] in ("find", "escape", "home", "end"):
         return details
-    if operation == "drag" and set(details) == {"source", "target"} and details["target"] == "nav-live-logs":
+    if operation == "drag" and set(details) == {"source", "target"} and details["target"] == "nav-builds":
         source = details["source"]
         if isinstance(source, str) and source.startswith("job-") and UI_TARGET.fullmatch(source):
             return details

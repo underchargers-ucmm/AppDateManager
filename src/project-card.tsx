@@ -22,9 +22,10 @@ function Facts({rows}: {rows: [string, ReactNode][]}) {
   return <dl className="diagnostics">{rows.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>;
 }
 
-export function ProjectCard({project: p, jobs, busy, work, edit, open, saved}: {
-  project: Project; jobs: Job[]; busy: boolean; edit: () => void; saved: () => Promise<void>;
-  work: (kind: string, fields?: Record<string, unknown>) => void; open: (page: 'Artifacts' | 'OTA Updates' | 'Live Logs', job?: number) => void;
+/** A card in the list, or everything about the source and its actions when full. */
+export function ProjectCard({project: p, jobs, busy, full, work, edit, open, saved}: {
+  project: Project; jobs: Job[]; busy: boolean; full: boolean; edit: () => void; saved: () => Promise<void>;
+  work: (kind: string, fields?: Record<string, unknown>) => void; open: (target: 'details' | 'files' | 'artifacts' | 'updates' | 'logs', job?: number) => void;
 }) {
   const [status, setStatus] = useState<SourceStatus>();
   const [choice, setChoice] = useState('');
@@ -109,11 +110,26 @@ export function ProjectCard({project: p, jobs, busy, work, edit, open, saved}: {
       {android && run('Build AAB', 'build', {format: 'aab'})}
       {ios && run('Build iOS development app', 'build', {format: 'ios-app'})}</>],
     ['Deliver', <>
-      <button onClick={() => open('Artifacts')}>Artifacts</button>
-      {p.adapter === 'expo' && <button onClick={() => open('OTA Updates')}>OTA updates</button>}</>],
+      <button onClick={() => open('artifacts')}>Artifacts</button>
+      <button onClick={() => open('files')}>Files</button>
+      {p.adapter === 'expo' && <button onClick={() => open('updates')}>App updates</button>}</>],
   ];
   const source: [string, string] = refreshing ? ['running', 'Refreshing'] : pending ? ['queued', 'Review waiting']
     : status?.replaced || p.poll_error ? ['failed', 'Blocked'] : p.remote_sha ? ['success', 'Up to date'] : ['', 'Not fetched'];
+
+  if (!full) return <article className="panel project-card" aria-label={p.name} aria-busy={locked}>
+    <button className="project-open" onClick={() => open('details')}><h2 data-adm-private>{p.name}</h2><NavIcon label="Arrow" size={16}/></button>
+    <div className="project-meta"><span>{sourceTypes[type]}</span>{p.branch && <span data-adm-private><NavIcon label="Branch" size={14}/>{p.branch}</span>}
+      <span>{adapters[p.adapter as keyof typeof adapters] ?? p.adapter}</span></div>
+    <div className="project-meta">{blocker || pending ? chip(blocker?.tone === 'info' ? 'queued' : 'failed', 'Needs you') : chip(...source)}
+      {buildJob ? chip(...(jobState[buildJob.state] ?? ['uncertain', sentence(buildJob.state)])) : <span>No builds yet</span>}</div>
+    {problem && <p className="error" role="alert" data-adm-private>{problem}</p>}
+    <div className="card-actions">
+      <button disabled={locked || !!pending || !!status?.replaced} title={blocker?.title} onClick={() => work('fetch')}>{refreshing ? 'Refreshing…' : 'Refresh source'}</button>
+      {run('Run tests', 'tests')}
+      {ios && !android && !p.commands.build.length ? run('Build iOS app', 'build', {format: 'ios-app'}) : run(android ? 'Build APK' : 'Build', 'build')}
+      <button onClick={() => open('files')}>Files</button></div>
+  </article>;
 
   return <article className="panel project-card" aria-label={p.name} aria-busy={locked}>
     <header className="section-heading">
@@ -128,7 +144,7 @@ export function ProjectCard({project: p, jobs, busy, work, edit, open, saved}: {
       <div><dt>{choice && choice !== status?.head ? 'Selected revision' : 'Revision'}</dt><dd><Sha value={sha}/></dd></div>
       <div><dt>Source</dt><dd>{chip(...source)}<small>{p.auto || p.source_refresh === 'automatic' ? 'Checks automatically' : 'Manual refresh'}</small></dd></div>
       <div><dt>Last build</dt><dd>{buildJob ? <>{chip(...(jobState[buildJob.state] ?? ['uncertain', sentence(buildJob.state)]))}
-        <button className="quiet" onClick={() => open('Live Logs', buildJob.id)}>{stamp(buildJob.finished ?? buildJob.queued)} · Logs</button></>
+        <button className="quiet" onClick={() => open('logs', buildJob.id)}>{stamp(buildJob.finished ?? buildJob.queued)} · Logs</button></>
         : <span className="muted">No builds yet</span>}</dd></div>
     </dl>
 

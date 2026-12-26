@@ -105,8 +105,6 @@ def begin(name, arguments, chat, client):
 
 
 mcp = AdmServer("AppDateManager", instructions="Several chats use ADM at the same time. ADM gives this chat a code: send it as chat with every call. "
-                "When the owner says continue, or starts a long task: call job_state first, with the project he names. It has the goal, the progress and the rules of the open task. "
-                "Save progress with job_progress after every step, and end with job_finish. The owner starts, continues and stops tasks in the ADM app, under Tasks. "
                 "When ADM says that another chat uses something, use what is free or wait. Free what you no longer need with free_things.")
 # Clients such as ChatGPT treat a tool without this hint as a write and ask before every call.
 # Use it only for tools that change nothing in a project, on the host or in ADM settings.
@@ -1296,9 +1294,9 @@ def get_adm_ui_status(project: str) -> dict:
 
 @mcp.tool()
 def control_adm_ui(project: str, operation: str, value: str = "", interaction: dict | None = None) -> dict:
-    """Operate the scoped ADM desktop. Use navigate (page) or log_filter (text) with value.
+    """Operate the scoped ADM desktop. Use navigate (Dashboard, Projects, Builds or Testing) or log_filter (text) with value.
     Other operations: hierarchy, screenshot, click(target), type(target=log-filter,text),
-    scroll(region=content/logs,pixels), shortcut(key=find/escape/home/end), drag(source=job-ID,target=nav-live-logs).
+    scroll(region=content/logs,pixels), shortcut(key=find/escape/home/end), drag(source=job-ID,target=nav-builds).
     Pass parameters in interaction. Poll get_adm_ui_status for the receipt.
     """
     grant("control_adm_ui", project)

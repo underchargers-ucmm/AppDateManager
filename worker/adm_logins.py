@@ -106,7 +106,7 @@ def status(project, service):
     except (OSError, ValueError) as error:
         return False, str(error)
     if not value:
-        return False, f"No login. Choose an account in Key Manager, {SERVICES[service][0]} accounts."
+        return False, f"No login. Choose an account on the Accounts page, {SERVICES[service][0]} accounts."
     mark = hashlib.sha256(value.encode()).hexdigest()[:16]
     with database() as db:  # The setup page asks every few seconds.
         last = setting(db, KEY + "_seen", {}).get(project + service, {})
@@ -163,7 +163,7 @@ def push(project, place, branch):
         raise ValueError("Push from this project's checkout or from the job's folder.")
     value = token(project, "github")
     if not value:
-        raise ValueError("This project has no GitHub login. The owner can choose one in Key Manager, GitHub accounts.")
+        raise ValueError("This project has no GitHub login. The owner can choose one on the Accounts page, GitHub accounts.")
     name = check(project, "github", value)
     commit = adm_full.git(path, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
     common = adm_full.git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")

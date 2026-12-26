@@ -65,7 +65,7 @@ export function AndroidSdk({project, busy, refreshCatalog, install}: {
   const required = status?.required.filter(name => available.includes(name)) ?? [];
   const images = available.filter(name => name.startsWith('system-images;'));
   return <section className="panel">
-    <div className="section-heading"><div><ModuleTitle topic="Android SDK" icon="Device Lab"/><small>{project.name}</small></div>
+    <div className="section-heading"><div><ModuleTitle topic="Android SDK" icon="Testing"/><small>{project.name}</small></div>
       <button disabled={busy || !status?.manager_ready} onClick={refreshCatalog}>Refresh SDK catalog</button></div>
     {error && <p role="alert" className="error">{error}</p>}
     {status && <>

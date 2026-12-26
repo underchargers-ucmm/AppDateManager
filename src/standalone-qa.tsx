@@ -58,7 +58,7 @@ export function StandaloneQA({project}: {project: Project}) {
           const target = review;
           void run(async () => {
             setReceipt(await adm<Receipt>('standalone_qa_approve', {project: project.id, ...target, confirmed: true}));
-            setMessage('Local consent recorded. Grant run_standalone_qa for this project in Settings → MCP access.');
+            setMessage('Local consent recorded. Grant run_standalone_qa for this project in Settings → AI access.');
           });
         }}>Confirm and authorize</button>
         <button disabled={busy} onClick={() => setReview(undefined)}>Cancel</button>

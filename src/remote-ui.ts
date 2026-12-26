@@ -1,5 +1,5 @@
-export const remotePages = ['Dashboard', 'Projects', 'Build Queue', 'Live Logs', 'Build History', 'Artifacts', 'Device Lab', 'Environment'];
-export const visualPages = new Set(['Dashboard', 'Projects', 'Build Queue', 'Live Logs', 'Build History', 'Artifacts']);
+export const remotePages = ['Dashboard', 'Projects', 'Builds', 'Testing'];
+export const visualPages = new Set(['Dashboard', 'Projects', 'Builds']);
 export const targetName = (page: string) => 'nav-' + page.toLowerCase().replaceAll(' ', '-');
 
 export type UiCommand = {

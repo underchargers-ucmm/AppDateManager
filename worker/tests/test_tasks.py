@@ -150,7 +150,7 @@ class RuleTests(TaskCase):
         with self.assertRaisesRegex(ValueError, "time of this task is up"):
             self.join()
         tasks.tick()
-        with self.assertRaisesRegex(ValueError, "press Continue"):
+        with self.assertRaisesRegex(ValueError, "no longer continues long tasks"):
             self.join()
         with self.assertRaises(ValueError):
             tasks.resume(identifier, 30, False)

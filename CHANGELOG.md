@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.8.1 — Questions and approvals in one place (in development, not installed)
+## Next version — New layout (in development, not installed)
+
+- Ten pages instead of seventeen: Dashboard, Projects, Files, Terminal, Browser, AI Workspace, Builds, Testing, Accounts, Settings.
+- Dashboard: what waits for you, projects, the folders of the projects by repository owner, the number of built files, recent activity and active jobs.
+- Projects: cards with aligned buttons. The name of a project opens one page with its actions, source, accounts, environment and AI access.
+- Builds: active and finished jobs, their logs, built files and Expo updates on one page.
+- Testing: devices and the latest results come first. Accounts: GitHub, Supabase and other keys. Settings: This Mac and AI access have their own tabs.
+- Gone from the app: long tasks, Web Lab and Browser Lab. Their worker code and AI tools are still there.
+- Always allow moved to the page of each project, and for all projects to Settings, AI access. The switches themselves did not change.
+
+## 0.8.1 — Questions and approvals in one place (installed on the owner's Mac)
 
 - Approvals moved from Settings to AI Workspace, next to Claude's questions.
 - Claude's questions have choices. The owner answers with one click or in his own words, also from the page of all projects and also before ChatGPT has answered.

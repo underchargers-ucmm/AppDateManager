@@ -1,5 +1,13 @@
 # Repository Session State
 
+## New layout, first part · 2026-12-26
+
+- Source only, local commit, not pushed and not installed. Installed is 0.8.1 (8e75d35). The next install needs a new version number.
+- The owner agreed the ten pages in chat. New: src/dashboard.tsx, src/project-work.tsx (from autopilot.tsx). Removed: src/autopilot.tsx, src/web-lab.tsx, src/browser-lab.tsx, scripts/qa-autopilot.py.
+- Remote UI control now knows only Dashboard, Projects, Builds and Testing, and always hides private values before a picture.
+- Still the old content inside the new menu: Terminal, Files, Browser, AI Workspace. Still in the worker: adm_web_lab, adm_browser, the long tasks of adm_autopilot, and their MCP tools.
+- Checked: 692 worker tests, 42 pytest tests, TypeScript and Vite build, and a click-through of all ten pages in a throwaway ADM. Not checked: the native app, and scripts/qa-workspace-ui.py and capture-settings-ui.py, which were changed for the new pages but need Playwright.
+
 ## ADM's Chrome extension, first small version · 2026-12-26
 
 - The owner stopped the installation of 0.8.1 (a1e17d3) during its tests: more changes come first. Installed is 0.8.0 (79872e2).

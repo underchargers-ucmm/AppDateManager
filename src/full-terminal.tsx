@@ -61,7 +61,7 @@ export function FullTerminal({project}: {project: Project}) {
     <section className="panel" aria-label="Full terminal">
       <div className="section-heading"><ModuleTitle topic="Full terminal" icon="Terminal"/></div>
       {error && <p className="error" role="alert">{error}</p>}
-      {!status.host_access && <p className="muted">Turn on Owner host access in Settings, MCP access, first.</p>}
+      {!status.host_access && <p className="muted">Turn on Owner host access in Settings, AI access, first.</p>}
       <div className="setting-row"><div><b>Claude can run any command</b>
         <small>{status.enabled ? 'On for every project. ChatGPT is always refused.' : 'Off. Only you can turn this on, here.'}</small></div>
         <button className={status.enabled ? 'danger' : 'primary'} disabled={busy || !status.host_access && !status.enabled} onClick={() => void toggle()}>{status.enabled ? 'Turn off' : 'Turn on'}</button></div>

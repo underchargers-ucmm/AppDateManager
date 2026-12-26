@@ -160,9 +160,9 @@ def mac():
         services = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
         for name, title, call, where in (("accessibility", "Accessibility", "AXIsProcessTrusted", "Accessibility"),
                                          ("screen", "Screen Recording", "CGPreflightScreenCaptureAccess", "ScreenCapture")):
-            yield name, "macOS", title, "ok" if trusted(services, call) else "extra", "Tasks do not need it: screenshots come from the emulator, the simulator and the browser.", "Open"
-        yield "automation", "macOS", "Automation", "extra", "Only for Terminal windows that you watch. Tasks do not use it.", "Open"
-        yield "local_network", "macOS", "Local Network", "unknown", "macOS asks when an app first uses it. The rehearsal shows whether it does.", "Open"
+            yield name, "macOS", title, "ok" if trusted(services, call) else "extra", "ADM does not need it: screenshots come from the emulator, the simulator and the browser.", "Open"
+        yield "automation", "macOS", "Automation", "extra", "Only for Terminal windows that you watch.", "Open"
+        yield "local_network", "macOS", "Local Network", "unknown", "macOS asks when an app first uses it.", "Open"
         developer = output("/usr/sbin/DevToolsSecurity", "-status")
         on = bool(developer and "enabled" in developer[1])
         yield "developer", "macOS", "Developer Tools", "ok" if on else "extra", "" if on else "Needed only to attach a debugger.", "Open"
@@ -180,11 +180,11 @@ def project_items(db, row):
     import adm_devices as devices
     name, saved = row["name"], setting(db, KEY, {}).get("projects", {}).get(row["id"], {})
     backend = saved.get("backend")
-    yield "backend", name, "Which backend is it connected to?", "ok" if backend else "todo", {"test": "A test backend: tasks may create test data.", "live": "The live one: tasks only read."}.get(
-        backend, "Until you choose, tasks only read."), "choose"
+    yield "backend", name, "Which backend is it connected to?", "ok" if backend else "todo", {"test": "A test backend: AI may create test data.", "live": "The live one: AI only reads."}.get(
+        backend, "Until you choose, AI only reads."), "choose"
     assigned = len(setting(db, devices.KEY + row["id"], {}).get("devices", []))
     if {"android", "ios"} & set(row.get("platforms") or []) or row["adapter"] in ("expo", "react-native", "android", "flutter"):
-        yield "devices", name, "Test devices", "ok" if assigned else "todo", f"{assigned} assigned." if assigned else "Assign them in Device Lab, Live screens.", None
+        yield "devices", name, "Test devices", "ok" if assigned else "todo", f"{assigned} assigned." if assigned else "Assign them in Testing, Devices.", None
     import adm_logins as logins
     for service in ("github", "supabase"):
         title = logins.SERVICES[service][0]
@@ -193,11 +193,11 @@ def project_items(db, row):
         if needed or not detail.startswith("No login"):
             yield service, name, f"{title} login", "ok" if ok else "todo", detail, "Use this account" if detail.startswith("Wrong") else None
         elif service == "supabase":
-            yield service, name, "Supabase login", "extra", "Only for database commands that you or Claude run in the full terminal. Tasks do not use it.", None
+            yield service, name, "Supabase login", "extra", "Only for database commands that you or Claude run in the full terminal.", None
     sites = saved.get("sites")
-    yield "sites", name, "Websites for tasks", "ok" if sites else "extra", ", ".join(sites) if sites else "None. Tasks then do not use the browser for this project.", None
+    yield "sites", name, "Websites for AI", "ok" if sites else "extra", ", ".join(sites) if sites else "None yet.", None
     accounts = saved.get("accounts")
-    yield "accounts", name, "Test accounts and login codes", "ok" if accounts else "todo", accounts or "Which accounts may tasks use, and how do login codes arrive? No passwords here.", "write"
+    yield "accounts", name, "Test accounts and login codes", "ok" if accounts else "todo", accounts or "Which accounts may AI use, and how do login codes arrive? No passwords here.", "write"
 
 
 def status():

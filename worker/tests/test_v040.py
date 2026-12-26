@@ -138,9 +138,9 @@ class DeviceAndDesktopTests(unittest.TestCase):
                          ("14.4:57.6", "50:125"))
 
     def test_input_vocabulary_blocks_os_targets_and_unbounded_routes(self):
-        self.assertEqual(worker.ui_interaction("drag", "", {"source": "job-20", "target": "nav-live-logs"})["source"], "job-20")
+        self.assertEqual(worker.ui_interaction("drag", "", {"source": "job-20", "target": "nav-builds"})["source"], "job-20")
         for operation, details in (("click", {"target": "nav-credentials"}), ("click", {"x": 400, "y": 20}),
-                                   ("drag", {"source": "/tmp/file", "target": "nav-live-logs"}),
+                                   ("drag", {"source": "/tmp/file", "target": "nav-builds"}),
                                    ("scroll", {"region": "content", "pixels": 10000})):
             with self.subTest(operation=operation), self.assertRaises(ValueError):
                 worker.ui_interaction(operation, "", details)

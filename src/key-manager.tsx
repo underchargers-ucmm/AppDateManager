@@ -48,7 +48,7 @@ export function KeyManager({projects, selected}: {projects: Project[]; selected?
   const visible = list.filter(item => (!selected || item.assignments.some(a => a.project === selected)) &&
     (!filter || item.kind === filter) && [item.label, item.provider, item.env_name, item.environment].some(text => text.toLowerCase().includes(query.trim().toLowerCase())));
   return <section className="panel">
-    <div className="section-heading"><div><ModuleTitle topic="Key Manager" icon="Key Manager">Credentials</ModuleTitle><small>Stored in macOS Keychain</small></div>
+    <div className="section-heading"><div><ModuleTitle topic="Key Manager" icon="Accounts">Credentials</ModuleTitle><small>Stored in macOS Keychain</small></div>
       <div className="actions">{(['add', 'import', 'generate'] as const).map(mode =>
         <button className={mode === 'add' ? 'primary' : ''} key={mode} disabled={busy} onClick={() => setEditor({mode})}>
           {mode === 'add' && <NavIcon label="Plus" size={15}/>}
@@ -151,7 +151,7 @@ function KeyForm({mode, entry, projects, selected, busy, submit, cancel}: {
     } catch (reason) {setError(String(reason));}
   };
   return <form className="fields key-editor" onSubmit={event => void run(event)}>
-    <ModuleTitle topic="Credential editor" icon="Key Manager" level={3}>
+    <ModuleTitle topic="Credential editor" icon="Accounts" level={3}>
       {mode === 'copy' ? 'Copy to projects' : mode === 'assign' ? 'Share this Keychain reference' : `${mode[0].toUpperCase() + mode.slice(1)} credential`}
     </ModuleTitle>
     {error && <p role="alert" className="error">{error}</p>}

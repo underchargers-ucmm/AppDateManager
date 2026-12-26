@@ -72,7 +72,7 @@ def known(given):
     if not row:
         return None
     if row["stopped"]:
-        raise ValueError("The owner stopped this chat's work in ADM. Do nothing more here, and do not ask for another code. He can allow it again in ADM, under Tasks.")
+        raise ValueError("The owner stopped this chat's work in ADM. Do nothing more here, and do not ask for another code. The owner can allow it again in ADM, on the Dashboard.")
     about = " ".join((match[2] or "").split())[:80]
     update(match[1], at=time.time(), **({"about": host.redact(about)} if about else {}))
     return match[1]

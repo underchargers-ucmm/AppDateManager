@@ -147,16 +147,16 @@ def allowed(project, identifier, agent, authorize):
                     raise ValueError(f"This device belongs to {project_row(db, other['id'])['name']}.")
         return row
     if identifier not in saved.get("devices", ()):
-        raise ValueError("Assign this device to the project in Device Lab first")
+        raise ValueError("Assign this device to the project in Testing first")
     if agent and not saved.get("agents"):
-        raise ValueError("The owner has control of the devices. Ask the owner to hand them over in Device Lab.")
+        raise ValueError("The owner has control of the devices. Ask the owner to hand them over in Testing.")
     return row
 
 
 def find(env, identifier):
     device = next((d for d in discover(env) if d["id"] == identifier), None)
     if device is None:
-        raise ValueError("This device is off or no longer connected. Check it in Device Lab.")
+        raise ValueError("This device is off or no longer connected. Check it in Testing.")
     return device
 
 
@@ -198,7 +198,7 @@ def operate(project, action, identifier, fields, env, agent=False, authorize=Non
             or fields.get("style", "light") not in ("light", "dark"):
         raise ValueError("Choose a supported device action with exact fields")
     if action == "install" and agent:
-        raise ValueError("The owner installs simulator apps in Device Lab")
+        raise ValueError("The owner installs simulator apps in Testing")
     row = allowed(project, identifier, agent, authorize)
     device = find(env, identifier)
     if device["platform"] == "android" and action in IOS_ONLY:

@@ -85,12 +85,13 @@ def main():
                 page.get_by_role("button", name="Projects", exact=True).click()
                 expect(page.get_by_role("heading", name="Mobile app")).to_be_visible()
                 page.screenshot(path=str(out / "all-projects-header.png"))
+                page.locator(".project-open").first.click()  # Edit is on the page of one project.
                 page.get_by_role("button", name="Edit", exact=True).first.click()
                 expect(page.locator("form.editor")).to_be_visible()
                 page.screenshot(path=str(out / "project-editor.png"))
                 page.get_by_role("button", name="Cancel", exact=True).click()
                 page.get_by_role("button", name="Settings", exact=True).click()
-                page.get_by_role("tab", name="MCP access").click()
+                page.get_by_role("tab", name="AI access").click()
                 expect(page.get_by_text("Owner host access").first).to_be_visible()
                 page.get_by_label("MCP project scope").select_option(label="Mobile app")
                 page.locator("label.toggle", has_text="Mobile app").locator("input").check()
@@ -140,6 +141,7 @@ def responsive(browser, port, out, checks):
             if checks:
                 no_horizontal_scroll(page, (tag, name))
         page.get_by_role("button", name="Projects", exact=True).click()
+        page.locator(".project-open").first.click()
         page.get_by_role("button", name="Edit", exact=True).first.click()
         footer = page.locator("form.editor > .editor-footer")
         expect(footer).to_be_visible()
@@ -155,13 +157,13 @@ def responsive(browser, port, out, checks):
             assert last["y"] + last["height"] <= box["y"] + 1, (tag, last, box)
         page.get_by_role("button", name="Cancel", exact=True).click()
         page.get_by_role("button", name="Settings", exact=True).click()
-        page.get_by_role("tab", name="MCP access").click()
+        page.get_by_role("tab", name="AI access").click()
         page.get_by_label("MCP project scope").select_option(label="Mobile app")
         page.locator("label.toggle", has_text="Mobile app").locator("input").check()
         page.evaluate("document.querySelectorAll('details').forEach(d => d.open = true)")
         page.screenshot(path=str(out / f"mcp-{tag}.png"))
         if checks:
-            no_horizontal_scroll(page, (tag, "MCP access"))
+            no_horizontal_scroll(page, (tag, "AI access"))
             columns = page.locator(".grant-grid").first.evaluate("n => getComputedStyle(n).gridTemplateColumns.split(' ').length")
             assert columns >= (2 if width < 1440 else 4), (tag, columns)
     if checks:
@@ -183,6 +185,7 @@ def unsaved(browser, port, adm):
 
     def edit():
         page.get_by_role("button", name="Projects", exact=True).click()
+        page.locator(".project-open").first.click()
         page.get_by_role("button", name="Edit", exact=True).first.click()
         expect(name).to_be_visible()
 
@@ -209,15 +212,15 @@ def unsaved(browser, port, adm):
     name.fill("Mobile app saved")
     env = page.get_by_label("Public environment variables (JSON)")
     env.fill("{broken")
-    page.get_by_role("button", name="Build History", exact=True).click()
+    page.get_by_role("button", name="Builds", exact=True).click()
     dialog.get_by_role("button", name="Save", exact=True).click()
     expect(page.locator("form.editor [role=alert]")).to_be_visible()
     expect(name).to_have_value("Mobile app saved")
     expect(env).to_have_value("{broken")
     env.fill("{}")
-    page.get_by_role("button", name="Build History", exact=True).click()
+    page.get_by_role("button", name="Builds", exact=True).click()
     dialog.get_by_role("button", name="Save", exact=True).click()
-    expect(page.get_by_role("heading", name="Build History")).to_be_visible()
+    expect(page.get_by_role("heading", name="Builds")).to_be_visible()
     assert "Mobile app saved" in [p["name"] for p in adm("overview")["ok"]["projects"]]
     page.close()
     print("Layout and unsaved-changes checks passed at", ", ".join(f"{w}x{h}" for w, h in SIZES))

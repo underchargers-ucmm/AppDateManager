@@ -64,7 +64,7 @@ export function WorkspaceFiles({project, prepare, edit}: {project: Project; prep
   };
 
   return <section className="panel">
-    <div className="section-heading"><div><ModuleTitle topic="Development Files" icon="Development Files">Workspace checkout</ModuleTitle><small>{project.name}
+    <div className="section-heading"><div><ModuleTitle topic="Files" icon="Files">Workspace checkout</ModuleTitle><small>{project.name}
       {status?.base_sha && ' · Base ' + status.base_sha.slice(0, 12)}</small></div>
       <button onClick={edit} disabled={busy}>Project settings</button></div>
     {error && <p role="alert" className="error">{error}</p>}
@@ -89,7 +89,7 @@ export function WorkspaceFiles({project, prepare, edit}: {project: Project; prep
         {entries?.entries.map(entry => <button className="file-entry quiet" key={entry.path} disabled={busy}
           aria-current={file?.path === entry.path ? 'true' : undefined}
           onClick={() => void run(() => entry.type === 'directory' ? browse(entry.path) : open(entry.path))}>
-          <NavIcon label={entry.type === 'directory' ? 'Projects' : 'Development Files'} size={16}/>
+          <NavIcon label={entry.type === 'directory' ? 'Projects' : 'Files'} size={16}/>
           <span>{entry.name}{entry.type === 'directory' ? '/' : ''}</span>
         </button>)}
         {entries && entries.entries.length === 0 && <p>No approved files in this folder.</p>}

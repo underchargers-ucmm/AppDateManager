@@ -191,9 +191,9 @@ export function ProjectEditor({initial, save, cancel, busy, dirty, settled}: {
         <textarea name="inputs" aria-invalid={invalid === 'inputs' || undefined} rows={4} spellCheck={false} value={inputs}
           onChange={e => setInputs(e.target.value)} placeholder='{"BACKEND_URL":["https://staging.example.com"]}'/>
       </Field>
-      <p className="muted wide">Keep secret values in Key Manager, not here.</p>
+      <p className="muted wide">Keep secret values on the Accounts page, not here.</p>
     </div></section>
-    {tabs.includes('Android') && <section className="editor-section" data-section="Android"><h3>Android <ModuleInfo topic={editorGuides['Android']} icon="Device Lab"/></h3><div className="fields">
+    {tabs.includes('Android') && <section className="editor-section" data-section="Android"><h3>Android <ModuleInfo topic={editorGuides['Android']} icon="Testing"/></h3><div className="fields">
       {Object.entries(androidNames).map(([key, name]) => <Field key={key} label={name}>
         <input autoComplete="off" spellCheck={false} value={project.android[key as keyof typeof androidNames]}
           onChange={e => set('android', {...project.android, [key]: e.target.value})}/>
@@ -221,13 +221,13 @@ export function ProjectEditor({initial, save, cancel, busy, dirty, settled}: {
           });
         }}/></Field>)}
     </div></section>}
-    {tabs.includes('Expo Updates') && <section className="editor-section" data-section="Expo Updates"><h3>Expo Updates <ModuleInfo topic={editorGuides['Expo Updates']} icon="OTA Updates"/></h3><div className="fields">
+    {tabs.includes('Expo Updates') && <section className="editor-section" data-section="Expo Updates"><h3>Expo Updates <ModuleInfo topic={editorGuides['Expo Updates']} icon="Updates"/></h3><div className="fields">
       {Object.entries(otaNames).map(([key, name]) => <Field key={key} label={name}>
         <input spellCheck={false} value={project.ota[key as keyof typeof otaNames]} onChange={e => set('ota', {...project.ota, [key]: e.target.value})}/>
       </Field>)}
       <Field label="Initial rollout (%)"><input type="number" min={1} max={100} value={project.ota.rollout} onChange={e => set('ota', {...project.ota, rollout: e.target.valueAsNumber})}/></Field>
       <label className="toggle wide"><input type="checkbox" checked={project.ota.auto} onChange={e => set('ota', {...project.ota, auto: e.target.checked})}/> Authorize compatible automatic updates to this exact Expo project and channel</label>
-      <p className="muted wide">Capture the installed APK from a connected Android device in OTA Updates. ADM checks the runtime and signing certificate before publishing.</p>
+      <p className="muted wide">Capture the installed APK from a connected Android device in Builds, App updates. ADM checks the runtime and signing certificate before publishing.</p>
     </div></section>}
     </fieldset>
     {problem && <p className="error" role="alert" data-adm-private>{problem}</p>}
