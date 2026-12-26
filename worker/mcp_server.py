@@ -1697,7 +1697,7 @@ def host_job_start(project: str, command: str, cwd: str | None = None, name: str
         return adm_full.start(project, command, cwd, name, shell, env, timeout_seconds, needs_gib=needs_gib)
     left = policy.window_left(caller(), project, "host_terminal", policy.SESSION)
     return host.start_job(project, command, cwd, name, shell, env, min(timeout_seconds, left) if left else timeout_seconds,
-                          needs_gib=needs_gib)
+                          needs_gib=needs_gib, **({"allow_all": True} if policy.status()["allow_all"] else {}))
 
 
 @read_tool

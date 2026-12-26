@@ -1,5 +1,13 @@
 # Repository Session State
 
+## 0.8.0 installed (79872e2), and the timed Allow all · 2026-12-26
+
+- 79872e2 is installed on the owner's Mac: before-install.py compare 8 of 8, signature valid, both tunnels run on the new bridge. Always allow is still off.
+- New after that, not installed: adm_policy.allow_all, setting "allow_all" {since, until}. The owner chose the widest scope: every agent, ChatGPT too, also main, deploys and live databases. Kept out: adm_policy.STILL_ASKED (by the text of the command, so a script can hide it), ALWAYS_ASK, releases, Deny rules, and tasks (their own rules).
+- A rollback closes it first. Otherwise restrict_for_downgrade would save the temporary access as lasting grants.
+- Known: a sudo request made while it was on, by an agent without its own terminal grant, needs "Allow for 1 hour" after it ends. "Allow once" is not enough then. Stop now cancels background commands, not a program already running in an open terminal tab.
+- Clicked in a throwaway ADM with a stand-in for ChatGPT. Not run on this commit: the whole check-0.8.0.sh.
+
 ## 0.8.0: the first installation went back to 0.5.22 · 2026-12-26
 
 - The owner approved a13019f. Fetch, 667 tests, build, signing and the swap passed. Then finish_update reported "Homebrew could not restart the configured ADM tunnel service" and the updater restored 0.5.22. before-install.py compare: 8 of 8, nothing lost.

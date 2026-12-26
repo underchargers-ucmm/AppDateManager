@@ -42,6 +42,76 @@ class PolicyCase(unittest.TestCase):
         return policy.decide(row["id"], row["review_digest"], choice, channel)
 
 
+class AllowAllTests(PolicyCase):
+    def terminal(self, command, tool="host_run", **more):
+        return self.gate(operation="host_terminal", tool=tool, arguments={"project": self.a, "command": command, **more})
+
+    def test_everything_runs_without_asking_until_the_time_is_over(self):
+        self.rule("ask")
+        self.asked()
+        policy.allow_all(60, True)
+        for command in ("npm test", "git push origin main", "supabase db push", "vercel deploy --prod"):
+            self.assertIsNone(self.terminal(command), command)
+        self.assertIsNone(self.gate())
+        self.assertIsNone(self.gate(project=self.b, operation="start_build", tool="start_build"))  # What an agent lacked is a request too.
+        self.assertIsNone(policy.gate(self.actor, self.a, "start_build", "start_build", {}, "s1", "ChatGPT", unisolated=True))
+        left = policy.window_left(self.actor, self.a, "host_terminal", "s1")
+        self.assertTrue(3590 < left <= 3600, left)
+        with patch.object(policy.time, "time", return_value=time.time() + 3601):
+            self.asked()
+            self.asked(operation="host_terminal", tool="host_run", arguments={"command": "npm test"})
+            self.assertIsNone(policy.status()["allow_all"])
+            with store.database() as db:
+                self.assertNotIn("start_build", permissions.mcp_grants(db, self.b, self.actor))
+
+    def test_some_things_still_ask_and_a_deny_still_wins(self):
+        permissions.save(PROFILE, {self.a: ["run_tests", "host_terminal", "maintain_adm"], self.b: ["run_tests"]}, 1)
+        policy.allow_all(60, True)
+        self.asked(operation="maintain_adm", tool="start_adm_self_update", arguments={"project": self.a})
+        for command in ("sudo whoami", "eas submit -p ios", "npm publish", "stripe charges create"):
+            with self.subTest(command), self.assertRaises(policy.ApprovalRequired):
+                self.terminal(command)
+        with self.assertRaises(policy.ApprovalRequired):
+            self.terminal("", tool="ask_owner", commands=["git push origin main", "sudo ls"], reason="Both are needed.")
+        self.assertIsNone(self.terminal("", tool="ask_owner", commands=["git push origin main"], reason="No sudo here."))
+        self.asked(project=self.b, operation="host_terminal", tool="host_run", arguments={"command": "sudo ls"})  # Also without a grant of its own.
+        with self.assertRaisesRegex(ValueError, "Grant this operation"):
+            self.gate(operation="publish_ota", tool="publish_ota")
+        self.rule("deny")
+        with self.assertRaisesRegex(ValueError, "denied"):
+            self.gate()
+
+    def test_waiting_requests_are_answered_and_stop_takes_it_back(self):
+        self.rule("ask")
+        waiting = self.asked()
+        update = self.asked(operation="host_terminal", tool="host_run", arguments={"command": "sudo ls"})
+        states = lambda: {row["id"]: row["state"] for row in policy.requests()}
+        policy.allow_all(30, True)
+        self.assertEqual((states()[waiting["id"]], states()[update["id"]]), ("approved", "pending"))
+        with patch.object(host, "jobs", return_value=[{"id": "j1", "project": self.a, "state": "running", "allow_all": True}, {"id": "j2", "project": self.a, "state": "running"}]), \
+                patch.object(host, "cancel_job") as cancel:
+            policy.allow_all(None, True)
+        cancel.assert_called_once_with(self.a, "j1")
+        self.assertEqual(states()[waiting["id"]], "void")
+        self.asked()
+
+    def test_a_rollback_does_not_keep_it(self):
+        policy.allow_all(60, True)
+        with store.database() as db:
+            policy.restrict_for_downgrade(db)
+            self.assertEqual(permissions.mcp_grants(db, self.b, self.actor), {"run_tests"})
+        self.assertIsNone(policy.status()["allow_all"])
+
+    def test_only_the_owner_on_this_mac_sets_it(self):
+        for minutes, confirmed in ((60, False), (0, True), (1441, True), (True, True), ("60", True)):
+            with self.subTest(minutes=minutes), self.assertRaises(ValueError):
+                policy.allow_all(minutes, confirmed)
+        with self.assertRaisesRegex(ValueError, "local to ADM"):
+            worker.call("policy_allow_all", {"minutes": 60, "confirmed": True, "_actor": self.actor})
+        self.assertIsNone(policy.status()["allow_all"])
+        self.assertTrue(worker.call("policy_allow_all", {"minutes": 60, "confirmed": True})["allow_all"])
+
+
 class RuleTests(PolicyCase):
     def test_without_rules_existing_grants_decide(self):
         self.assertIsNone(self.gate())
