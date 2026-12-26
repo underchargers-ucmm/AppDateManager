@@ -2,6 +2,7 @@ import {useCallback, useEffect, useState} from 'react';
 import {actionFeedback, confirmAction} from './action-feedback';
 import {adm, type Project} from './adm';
 import {ModuleTitle} from './module-guide';
+import {ChromeWindows} from './chrome-windows';
 import {WebBrowser} from './web-browser';
 
 type Who = 'owner' | 'claude' | 'agents';
@@ -55,6 +56,7 @@ export function BrowserProfiles({projects, project}: {projects: Project[]; proje
   };
   const pin = current && (['github', 'supabase'] as const).some(key => current.accounts[key].active && !current.accounts[key].expected);
   return <>
+    <ChromeWindows project={project}/>
     <section className="panel" aria-label="Browser profiles">
       <div className="section-heading"><ModuleTitle topic="Browser profiles" icon="Browser"/>
         <div className="actions"><button disabled={busy} onClick={() => edit()}>New profile</button></div></div>

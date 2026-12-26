@@ -1292,7 +1292,8 @@ LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mo
                       "autopilot_setup", "autopilot_setup_act", "autopilot_setup_save", "autopilot_rehearse",
                       "space_list", "space_remove", "autopilot_login_accept",
                       "autopilot_enable", "autopilot_resume", "autopilot_chat_stop", "autopilot_chat_allow", "always_status", "always_set",
-                      "accounts_status", "accounts_access", "accounts_choose", "accounts_remove", "accounts_add", "accounts_sign_in", "accounts_cancel")
+                      "accounts_status", "accounts_access", "accounts_choose", "accounts_remove", "accounts_add", "accounts_sign_in", "accounts_cancel",
+                      "chrome_windows", "chrome_choose", "chrome_open", "chrome_add")
 
 
 def local_host_action(action, data):
@@ -1308,6 +1309,10 @@ def local_host_action(action, data):
     if action in ("always_status", "always_set"):
         import adm_always
         return adm_always.status() if action == "always_status" else adm_always.configure(data.get("projects"), data.get("on"), data.get("confirmed"))
+    if action.startswith("chrome_"):
+        import adm_chrome as chrome
+        return {"chrome_windows": chrome.windows, "chrome_choose": lambda: chrome.choose(data["project"], data["profile"]),
+                "chrome_open": lambda: chrome.show(data["profile"], data.get("address", "")), "chrome_add": chrome.add}[action]()
     if action.startswith("accounts_"):
         import adm_accounts as accounts
         service = data.get("service", "github")

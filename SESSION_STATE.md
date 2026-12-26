@@ -8,6 +8,12 @@
 - Tested: test_chrome.py, and scripts/qa-chrome-extension.py in Chrome for Testing with a stand-in page. Not tested: the real ChatGPT page, and whether ChatGPT asks for a confirmation before submit_ai_decision.
 - Not built: a button that runs adm_chrome.install(), the side panel, the answered list, the switch.
 
+## The owner's Chrome profiles · 2026-12-26
+
+- Source only, local commit, not pushed and not installed. adm_chrome.windows, choose, show, add; src/chrome-windows.tsx on the Browser page. Owner only: no AI can open or see these windows. Setting "chrome_profiles" {project: profile}.
+- Chrome takes --profile-directory from a second start, also while it is open. ADM numbers new profiles from 1001, because Chrome does not count them and would reuse the number. Chrome does not open chrome://settings pages this way.
+- Checked: 692 worker tests and 42 pytest tests, a click-through with stand-in profiles, and opening, adding and handing over in a separate Chrome for Testing. Not checked: the owner's own Chrome.
+
 ## Several GitHub and Supabase accounts · 2026-12-26
 
 - Source only, local commit, not pushed and not installed. worker/adm_accounts.py, src/accounts.tsx on the Key Manager page.

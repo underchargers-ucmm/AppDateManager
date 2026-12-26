@@ -514,3 +514,7 @@ dialog.panel { max-height: 85vh; overflow-y: auto; }
 .account-sign-in p { margin: 0; }
 .account-link { user-select: all; overflow-wrap: anywhere; }
 .account-code { font-family: ui-monospace, monospace; font-size: 20px; letter-spacing: 2px; user-select: all; }
+
+.chrome-open, .chrome-project {display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-block: 10px;}
+.chrome-open input, .chrome-open select, .chrome-project label {flex: 1 1 180px; min-width: 0;}
+.chrome-project select {width: 100%;}

@@ -39,6 +39,7 @@ SENSITIVE = re.compile(
     r"(?i)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|"
     r"\b(?:sk-(?:proj-)?[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,})|"
     r"\b(?:password|secret|api[_ -]?key|access[_ -]?token|refresh[_ -]?token)\s*[:=]\s*[^\s]{8,})")
+CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 TARGETS = {"chatgpt": "https://chatgpt.com/", "extensions": "chrome://extensions/"}
 SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -115,6 +116,14 @@ def chrome_profiles():
             name = ident
         profiles.append({"id": ident, "name": name})
     return sorted(profiles, key=lambda p: (p["name"].casefold(), p["id"]))
+
+
+def launch_chrome(ident, *addresses):
+    """Normal Chrome singleton handoff: a window of this profile, also when Chrome is open. No copied session, debug listener or cookie reads."""
+    if sys.platform != "darwin" or not pathlib.Path(CHROME).parents[2].is_dir():
+        raise ValueError("Install Google Chrome on the ADM Mac.")
+    subprocess.Popen([CHROME, "--profile-directory=" + ident, *addresses], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
 
 
 def existing_chrome_profile(ident):
@@ -895,13 +904,7 @@ def open_browser(project, target):
         raise ValueError("Install Google Chrome on the ADM Mac.")
     destination = cfg["chat_url"] if target == "chatgpt" and cfg["chat_url"] else TARGETS[target]
     if cfg["browser_profile"]:
-        # Normal Chrome singleton handoff uses this existing profile. No copied session,
-        # automation/debug listener, cookie reads, or new user-data-dir.
-        ident = existing_chrome_profile(cfg["browser_profile"])
-        subprocess.Popen(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-                          "--profile-directory=" + ident, destination],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        launch_chrome(existing_chrome_profile(cfg["browser_profile"]), destination)
         mode = "existing"
     else:
         profile = private_dir(private_dir(home() / "browser-profiles") / project_key(project))
