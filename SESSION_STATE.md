@@ -8,6 +8,12 @@
 - Tested: test_chrome.py, and scripts/qa-chrome-extension.py in Chrome for Testing with a stand-in page. Not tested: the real ChatGPT page, and whether ChatGPT asks for a confirmation before submit_ai_decision.
 - Not built: a button that runs adm_chrome.install(), the side panel, the answered list, the switch.
 
+## 0.8.1 installed (8e75d35) · 2026-12-26
+
+- Pushed to feat/control-center-phase1 and installed with the owner's approval. This covers every section below that says "not installed". The next install needs a new version number.
+- Native check 61 of 61 (692 worker tests, 22 skipped). After the install: signature valid, worker files equal to the commit, health good, Claude connected to 0.8.1.
+- Backup: ~/ADM-backup-0.8.0-20261226-200454. Still open: a first real GitHub and Supabase sign-in, the owner's own Chrome, and the extension with the real ChatGPT page.
+
 ## The owner's Chrome profiles · 2026-12-26
 
 - Source only, local commit, not pushed and not installed. adm_chrome.windows, choose, show, add; src/chrome-windows.tsx on the Browser page. Owner only: no AI can open or see these windows. Setting "chrome_profiles" {project: profile}.
