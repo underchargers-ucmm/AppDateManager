@@ -616,19 +616,24 @@ def ours():
     return {str(path) for place, name in ((HOME, "adm-check-*"), (HOME / "ADM-Jobs", "*"), (pathlib.Path("/private/tmp"), "adm-*")) for path in place.glob(name)}
 
 
-def afterwards(before, base):
-    """The check leaves nothing behind, and the installed ADM is as it was. Its database is only read."""
+def installed_setting():
+    """The full terminal in the installed ADM, as its owner set it. The database is only read."""
     import sqlite3
+    place = HOME / "Library/Application Support/com.underchargers.appdatemanager/jobs.sqlite"
+    with contextlib.closing(sqlite3.connect(f"file:{place}?mode=ro".replace(" ", "%20"), uri=True, timeout=15)) as db:
+        row = db.execute("SELECT value FROM settings WHERE key='full_terminal'").fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def afterwards(before, base, setting):
+    """The check leaves nothing behind, and the installed ADM is as it was."""
     left = lambda: (sorted(ours() - before), [line.strip()[:160] for line in subprocess.run(["/bin/ps", "-axww", "-o", "command="], capture_output=True, text=True, errors="replace").stdout.splitlines() if str(base) in line])
     until = time.monotonic() + 15  # What was just stopped needs a moment to end.
     while any(left()) and time.monotonic() < until:
         time.sleep(.5)
     folders, programs = left()
     check("this check left no folder and no running program behind", not folders and not programs, folders=folders, programs=programs)
-    place = HOME / "Library/Application Support/com.underchargers.appdatemanager/jobs.sqlite"
-    with contextlib.closing(sqlite3.connect(f"file:{place}?mode=ro".replace(" ", "%20"), uri=True, timeout=15)) as db:
-        row = db.execute("SELECT value FROM settings WHERE key='full_terminal'").fetchone()
-    check("the full terminal is off in your installed ADM", not row or json.loads(row[0]).get("enabled") is not True, setting="never set" if not row else "off")
+    check("this check did not change the full terminal in your installed ADM", installed_setting() == setting, before=setting, now=installed_setting())
 
 
 if __name__ == "__main__":
@@ -659,7 +664,7 @@ if __name__ == "__main__":
     kept = {name: found for name, found in kept.items() if found and name in before.get("finished", []) and all(row["passed"] for row in found) and name not in ("tunnel", "connections")}
     if kept:
         print("Already passed on this version:", ", ".join(kept), flush=True)
-    finished, there = list(kept), ours()
+    finished, there, setting = list(kept), ours(), installed_setting()
 
     def save():
         order = [row for found in kept.values() for row in found] + results
@@ -678,7 +683,7 @@ if __name__ == "__main__":
             attempt(name, work)
             finished.append(name)
             save()  # After every part, so stopping this loses nothing that passed.
-    attempt("afterwards", lambda: afterwards(there, base))
+    attempt("afterwards", lambda: afterwards(there, base, setting))
     order = save()
     print("RESULT", sum(row["passed"] for row in order), "of", len(order), "passed, commit", commit[:7])
     for text in skipped:
