@@ -10,7 +10,10 @@
 - Later on Dec 25, on the Mac: pushed up to fd493a1. In the owner's Terminal: outside Rust and Xcode builds are seen and hold the queue, the helper runs as its own process, both sandboxes hold, the app builds and its signature is valid. Four worker tests failed because they saw the Mac's real emulators; fixed.
 - In the approved terminal at b1e53ed: iPhone and browser 27 of 27, Android 15 of 15 twice after one failed run. See docs/DEVICE_LAB_UNIFIED.md.
 - On Linux: 527 worker tests passed, 6 skipped, at b1e53ed.
-- Next: the owner pushes and runs scripts/native-owner-check.py once more on the last commit. Ask for installation approval only if all of it passes.
+- Dec 26: scripts/native-owner-check.py passed 23 of 23 on a547f6f in the owner's Terminal, without emulators running.
+- 0.6.0 is a547f6f with a new version number, scripts/before-install.py and documents. It needed its own number: the updater refuses an equal one, and rollback skips a backup with the same number.
+- Going back: 0.5.22 opens a database that 0.6.0 used, with the same projects, profiles and grants (rehearsed on Linux).
+- Next: the owner pushes and runs scripts/before-install.py, then decides about the installation.
 - **Linux:** 494 worker tests passed, 6 skipped, at 836851d; TypeScript and the rendered checks passed.
 - **Mac, Dec 25:** iPhone 12 of 12, browser 11 of 11 plus 20 of 21 tests, build queue 12 of 12 tests. Android: each check passed at least once, no single run passed all. Details in the two documents. Queue tests ran without ADM's inner sandbox, because macOS does not nest sandboxes; the outer one stayed on.
 - Not proven on the Mac: the live helper as a separate process, detection of builds outside ADM (the terminal cannot run ps), physical phones, native acceptance on the final commit.

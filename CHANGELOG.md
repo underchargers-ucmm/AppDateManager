@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — Control Center Phase 2 (candidate)
 
 - Live screens in Device Lab: see and use iPhone simulators, Android emulators and phones inside ADM, with rotation, recording and app logs.
 - Browser: a Chrome profile per project inside ADM, with tabs, console, network and elements. Signing in happens in an ordinary Chrome window that ADM and agents are disconnected from.
@@ -11,7 +11,7 @@
 - QA scenarios: record what you or an agent does in the browser or on a device, add checks, replay, and see pictures, the failed step, logs and requests.
 - Shared tasks for Claude and ChatGPT: name a lead, take tasks with their files, hand over. ADM stops an AI from changing files another one has taken.
 - Agents learn when text they typed on Android did not arrive, and a moving screen is read again instead of refused.
-- Run on the owner's Mac, not installed. Results and open points: docs/DEVICE_LAB_UNIFIED.md and docs/ADM_BROWSER_WORKSPACE.md.
+- All native checks passed on the owner's Mac on Dec 26. Results and open points: docs/DEVICE_LAB_UNIFIED.md and docs/ADM_BROWSER_WORKSPACE.md.
 
 ## 0.5.22 — Control Center Phase 1 (candidate)
 
