@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 import adm_host as host
 import adm_live as live
+import adm_setup as setup  # Here, not inside a test: it keeps ADM's folder from the moment it is imported.
 import adm_permissions as permissions
 import adm_profiles as profiles
 import adm_store as store
@@ -580,7 +581,6 @@ class BrowserTests(unittest.TestCase):
 
     def test_always_allow_opens_the_browser_to_claude_only_and_holds_what_is_live(self):
         import adm_always as always
-        import adm_setup as setup
         with store.database() as db:
             store.put_setting(db, always.KEY, {self.project: {"since": 1}})
         claude = lambda operation, **fields: self.sessions.operate(self.project, operation, fields, agent="always")

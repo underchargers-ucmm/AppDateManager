@@ -82,11 +82,11 @@ def set_tunnel(on, confirmed):
 
 
 def caller():
-    """Who is behind this process. The answer holds while the same program is its parent."""
+    """Who is behind this process. A clear answer holds while the same program is its parent. An unknown one is looked at again at the next call."""
     if autopilot.mine():
         return "claude"  # attach() has checked that ADM itself started it.
     parent = os.getppid()
-    if _identity.get("parent") != parent:
+    if _identity.get("parent") != parent or _identity["name"] == "unknown":
         _identity.update(parent=parent, name=adm_caller.identify())
     return _identity["name"]
 

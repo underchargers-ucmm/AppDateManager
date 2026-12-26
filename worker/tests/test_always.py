@@ -23,6 +23,8 @@ import mcp_server as mcp
 from test_native_tunnel import native
 from test_tasks import TaskCase
 
+REAL_CALLER = full.caller  # TaskCase replaces it.
+
 
 class AlwaysCase(TaskCase):
     def setUp(self):
@@ -131,6 +133,12 @@ class SwitchTests(AlwaysCase):
         with store.database() as db:  # The connection's own profile loses the project.
             store.put_setting(db, permissions.key("work"), {"revision": 5, "projects": {}})
         works()
+
+    def test_one_unclear_look_at_the_connection_does_not_last(self):
+        answers = iter(["unknown", "claude"])
+        with patch.object(full, "_identity", {}), patch.object(full.adm_caller, "identify", lambda: next(answers)):
+            # The third call does not look again: a proven answer is kept.
+            self.assertEqual([REAL_CALLER() for _ in range(3)], ["unknown", "claude", "claude"])
 
     def test_the_full_terminals_switch_and_the_tunnel_change_nothing(self):
         self.turn()

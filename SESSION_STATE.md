@@ -1,5 +1,12 @@
 # Repository Session State
 
+## 0.8.0: Always allow, and why 0.5.22 asks for every sync · 2026-12-26
+
+- Cause, read on the Mac without changing anything: the saved host_terminal grant is intact for every project. Since c9f8c1f (0.5.22, installed Dec 23 17:02) that grant only lets an agent ask (adm_policy.TIMED). 0.5.21 host_grant() ran it directly. The owner's windows on Dec 25 lasted one hour each and belong to one MCP session, so each end or new session asks again.
+- worker/adm_always.py has its own setting, tied to no approval, session, revision or version.
+- adm_full.caller() kept "unknown" for the life of a connection. Now only a clear answer is kept.
+- Rolling back to a version before 0.5.22 still turns host access off, on purpose. The switch itself stays saved, and Settings, Approvals offers Restore earlier access.
+
 ## 0.7.1: branch feat/0.7.1 from the last 0.7.0 commit · 2026-12-26
 
 - Browser profiles: worker/adm_profiles.py (names, links, who, accounts, download folders), adm_web.py (sessions go by profile), src/browser-profiles.tsx. A project's first profile has the project's number, so nothing moves.
