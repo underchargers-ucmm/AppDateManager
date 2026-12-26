@@ -378,7 +378,7 @@ def require(kind):
     result = verified(kind)
     if not result["ok"]:
         raise ValueError("ADM refused to run this because isolation could not be proven on this Mac: "
-                         + ", ".join(result["escapes"]).replace("_", " ") + ". See Settings → Approvals.")
+                         + ", ".join(result["escapes"]).replace("_", " ") + ". See AI Workspace → Approvals.")
 
 
 # Keep a build from handing its work to a Gradle process that started outside the boundary.

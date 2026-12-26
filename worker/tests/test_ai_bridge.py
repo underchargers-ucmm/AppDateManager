@@ -216,6 +216,29 @@ class BridgeTests(unittest.TestCase):
                     actor=self.actor(project,"submit_ai_decision") if actor is None else actor)
         return bridge.submit_chat_decision(**{**args,**changes})
 
+    def test_a_question_with_options_gets_exactly_one_of_them(self):
+        self.enable_chat(self.a)
+        ask = lambda question, options, owner=False: bridge.submit(self.a, str(uuid.uuid4()), "qa_plan", question, "", owner, spawn=False, options=options)
+        for wrong in ([], ["One"], ["Same", "Same"], ["x"] * 7, ["ok", ""], "AB", ["ok", "y" * 201]):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                ask("Which layout?", wrong)
+        item = ask("Which layout?", ["Two columns", "One column"])
+        self.assertIn("Two columns", item["chat_prompt"])
+        for wrong in (None, "Three columns"):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "exactly one"):
+                self.reply(self.a, item, response={**self.model(), "choice": wrong})
+        self.assertEqual(self.reply(self.a, item, response={**self.model(), "choice": "One column"})["response"]["choice"], "One column")
+        # The owner answers with one click, also while ChatGPT has not answered. After that ChatGPT is too late.
+        item = ask("Which color?", ["Red", "Blue"])
+        note = lambda choice: bridge.owner_note(self.a, item["request_id"], item["request_sha256"], None, True, choice)
+        with self.assertRaisesRegex(ValueError, "offered"):
+            note("Green")
+        self.assertEqual((note("Blue")["state"], bridge.status(self.a, item["request_id"])["response"]["choice"]), ("owner_reviewed", "Blue"))
+        with self.assertRaisesRegex(ValueError, "no longer awaiting"):
+            self.reply(self.a, item, response={**self.model(), "choice": "Red"})
+        # What an option says counts too when ADM decides whether this is for the owner alone.
+        self.assertTrue(ask("What next?", ["Wait", "Run db push now"])["owner_approval_required"])
+
     def test_chat_default_no_cli_and_separate_contexts(self):
         bridge.configure(self.a, True, True, 12, "", 0, True)
         self.assertEqual(self.ask(self.a)["state"], "deferred")

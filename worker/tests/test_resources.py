@@ -31,6 +31,9 @@ class ResourceTests(unittest.TestCase):
         handle = patch.object(resources, "processes", lambda: "")  # This computer may be building something.
         handle.start()
         self.addCleanup(handle.stop)
+        handle = patch.object(host, "__file__", str(pathlib.Path(__file__).with_name("alone.py")))  # The same for a job's own process.
+        handle.start()
+        self.addCleanup(handle.stop)
         handle = patch.object(resources.shutil, "disk_usage", lambda path: Usage(500 * GIB, 0, self.free))
         handle.start()
         self.addCleanup(handle.stop)

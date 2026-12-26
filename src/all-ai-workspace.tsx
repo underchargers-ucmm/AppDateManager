@@ -2,7 +2,7 @@ import {useCallback, useEffect, useState} from 'react';
 import {adm, stamp, type Project} from './adm';
 import {confirmAction} from './action-feedback';
 import {AiSessionSetup} from './ai-session-setup';
-import {pending, needsOwner, stateLabel, type Config, type Workspace, type ChromeProfile} from './ai-workspace';
+import {Answer, pending, needsOwner, stateLabel, type Config, type Workspace, type ChromeProfile} from './ai-workspace';
 
 type Shared = Pick<Config, 'enabled' | 'browser_enabled' | 'browser_profile' | 'review_mode' | 'daily_limit' | 'rules'>;
 type Workspaces = Record<string, Workspace>;
@@ -89,7 +89,8 @@ export function AllAiWorkspace({projects, choose}: {projects: Project[]; choose:
         <div className="ai-request-head"><span className={'status '+tone}><i/>{label}</span><time>{stamp(item.created)}</time></div>
         <small>{projects.find(p => p.id === item.project)?.name}</small><h3>{item.request.question}</h3>
         {item.response && <p className="ai-text">{item.response.reason}</p>}
-        <button onClick={() => choose(item.project)}>Open project inbox</button>
+        <Answer item={item} done={async message => {await load(); setNotice(message);}}/>
+        <button className="quiet" onClick={() => choose(item.project)}>Open project inbox</button>
       </article>;})}
       </section>
       <section className="panel ai-settings">

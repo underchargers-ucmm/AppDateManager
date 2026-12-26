@@ -1787,7 +1787,7 @@ def call(action, data):
             return bridge.check_connection(project)
         if action == "ai_bridge_submit":
             return bridge.submit(project, data["request_id"], data["kind"], data["question"],
-                                 data.get("evidence", ""), data["requires_owner"], data.get("sha"), data.get("_actor"))
+                                 data.get("evidence", ""), data["requires_owner"], data.get("sha"), data.get("_actor"), options=data.get("options"))
         if action == "ai_bridge_chat_send":
             return bridge.send_chat_prompt(project, data["request_id"], data["request_sha256"],
                                            data["policy_revision"], data.get("_actor"))
@@ -1798,7 +1798,7 @@ def call(action, data):
             if data.get("_actor"):
                 raise ValueError("The owner instruction must be recorded locally.")
             return bridge.owner_note(project, data["request_id"], data["request_sha256"],
-                                     data["instruction"], data.get("confirmed"))
+                                     data.get("instruction"), data.get("confirmed"), data.get("choice"))
         if action == "ai_bridge_browser":
             return bridge.open_browser(project, data["target"])
         raise ValueError("Unsupported AI workspace action.")
@@ -2041,7 +2041,7 @@ def call(action, data):
         if action == "policy_remove":
             return policy.remove_rule(data["id"], data.get("confirmed"))
         if action == "policy_allow_all":
-            return policy.allow_all(data.get("minutes"), data.get("confirmed"))
+            return policy.allow_all(data.get("on"), data.get("confirmed"))
         if action == "policy_restore":
             return policy.restore_access(data.get("confirmed"))
         return policy.public(policy.decide(data["id"], data["review_digest"], data.get("choice"), "local_owner"))

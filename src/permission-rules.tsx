@@ -13,12 +13,11 @@ type Request = {id: string; review_digest: string; kind: string; agent: string; 
   tool: string; arguments: Record<string, unknown>; reason: string; current: string; proposed: string; consequence: string; recovery: string;
   risk: string; hidden: boolean; recommendation: Choice; created: number; expires: number; state: string; choices: Choice[]; choice?: Choice; channel?: string;
   receipt: {result: string} | null};
-type Policy = {rolled_back: boolean; allow_all: number | null; rules: Rule[]; requests: Request[]; agents: string[]; operations: string[]; environments: string[]};
+type Policy = {rolled_back: boolean; allow_all: boolean; rules: Rule[]; requests: Request[]; agents: string[]; operations: string[]; environments: string[]};
 type Channel = {state: 'off' | 'connected' | 'waiting_for_owner' | 'pairing_expired'; bot?: string; linked?: number; last_error?: string | null};
 
 const modes: Record<Mode, string> = {allow: 'Allow', ask: 'Ask me', local: 'Ask me on this Mac', deny: 'Deny'};
-const choiceNames: Record<Choice, string> = {once: 'Allow once', session: 'Allow for this session', project: 'Always allow in this project', window: 'Allow for 1 hour', reject: 'Reject', all: 'Allow all'};
-const times: [number, string][] = [[30, '30 minutes'], [60, '1 hour'], [240, '4 hours'], [480, '8 hours'], [1440, '24 hours']];
+const choiceNames: Record<Choice, string> = {once: 'Allow once', session: 'Allow for this session', project: 'Always allow in this project', window: 'Allow for 1 hour', reject: 'Reject', all: 'Approve all'};
 const channels: Record<string, string> = {local_owner: 'this Mac', telegram: 'Telegram', adm_cloud: 'your approval page'};
 const outcomes: Record<string, string> = {approved: 'Approved, not used yet', allowed: 'Allowed by rule', executing: 'Started, result unknown',
   completed: 'Used', rejected: 'Rejected', expired: 'Expired', void: 'Withdrawn after an access change'};
@@ -29,7 +28,6 @@ const text = (value: unknown) => typeof value === 'string' ? value : JSON.string
 export function PermissionRules({projects}: {projects: Project[]}) {
   const [policy, setPolicy] = useState<Policy>();
   const [rule, setRule] = useState(draft);
-  const [minutes, setMinutes] = useState(60);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const load = useCallback(async () => setPolicy(await adm<Policy>('policy_status')), []);
@@ -74,13 +72,11 @@ export function PermissionRules({projects}: {projects: Project[]}) {
     return 'Rule removed.';
   });
   const allowAll = (on: boolean) => run('all', async () => {
-    const time = times.find(([value]) => value === minutes)![1];
-    if (!await confirmAction(on ? `Allow all requests for ${time}? Claude, ChatGPT and every other connected agent then work without asking, each in the projects it is connected to. `
+    if (on && !await confirmAction('Approve everything until you turn it off? Claude, ChatGPT and every other connected agent then work without asking, each in the projects it is connected to. '
       + 'That includes pushing to main, deploying, changing live databases and deleting files anywhere on this Mac. Some of that cannot be undone. '
-      + 'ADM still asks for sudo, store releases, payments and updates of ADM itself. A rule that says Deny still holds.'
-      : 'Stop allowing all requests? Background commands that run because of it stop, and agents ask you again.')) return null;
-    await adm('policy_allow_all', {minutes: on ? minutes : null, confirmed: true});
-    return on ? `All requests are allowed for ${time}.` : 'Agents ask you again.';
+      + 'ADM still asks for sudo, store releases, payments and updates of ADM itself. A rule that says Deny still holds.')) return null;
+    await adm('policy_allow_all', {on, confirmed: true});
+    return on ? 'Everything is approved until you turn it off.' : 'Agents ask you again. Background commands that ran because of it were stopped.';
   });
   const restore = () => run('restore', async () => {
     if (!await confirmAction('Restore the access agents had before the rollback? Your permission rules apply again.')) return null;
@@ -97,14 +93,11 @@ export function PermissionRules({projects}: {projects: Project[]}) {
     {policy?.rolled_back && <section className="panel" aria-label="Access after rollback"><div className="setting-row"><div><b>Access is limited after a rollback</b>
       <small>The older version could not follow your rules, so ADM removed every permission that needs you.</small></div>
       <button disabled={!!busy} onClick={() => void restore()}>Restore earlier access</button></div></section>}
-    <section className="panel" aria-label="Allow all requests">
-      <div className="setting-row"><div><b>Allow all requests</b>
-        <small>{policy?.allow_all ? `On until ${stamp(policy.allow_all)}, for Claude, ChatGPT and other agents. Then agents ask you again.`
-          : 'For a time you choose, no agent asks you. ADM still asks for sudo, store releases, payments and its own updates.'}</small></div>
-        <div className="actions">{policy?.allow_all ? <button className="danger" disabled={!!busy} onClick={() => void allowAll(false)}>Stop now</button>
-          : <><select aria-label="For how long" value={minutes} disabled={!!busy} onChange={event => setMinutes(Number(event.target.value))}>
-              {times.map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select>
-            <button disabled={!!busy || !policy} onClick={() => void allowAll(true)}>Allow all</button></>}</div></div>
+    <section className="panel" aria-label="Approve all">
+      <div className="setting-row"><div><b>Approve all</b>
+        <small>{policy?.allow_all ? 'On, for Claude, ChatGPT and other agents. It stays on until you turn it off.'
+          : 'Off. Turn it on and no agent asks you. ADM still asks for sudo, store releases, payments and its own updates.'}</small></div>
+        <input aria-label="Approve all" type="checkbox" checked={policy?.allow_all ?? false} disabled={!!busy || !policy} onChange={event => void allowAll(event.target.checked)}/></div>
     </section>
     <section className="panel" aria-label="Agent requests" data-adm-private>
       <div className="section-heading"><h2>Agent requests{pending.length ? ` (${pending.length})` : ''}</h2></div>

@@ -454,7 +454,12 @@ dialog.panel { max-height: 85vh; overflow-y: auto; }
 .ai-response p:last-child, .ai-help p { margin-bottom: 0; }
 .ai-response ul { padding-left: 18px; margin: 8px 0 0; color: var(--muted); }
 .ai-owner-note { margin-top: 12px; }
-.ai-owner-note button { margin-top: 8px; }
+.ai-owner-note form { display: flex; gap: 8px; margin-top: 8px; }
+.ai-owner-note input { flex: 1; min-width: 0; }
+.ai-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.ai-choices button { white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.ai-options { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+.ai-options .chosen { color: var(--text); font-weight: 600; }
 .ai-warning { margin-top: 10px; color: var(--warning); }
 .ai-field { display: grid; gap: 6px; margin-top: 12px; font-size: 13px; color: var(--text); font-weight: 600; min-width: 0; }
 .ai-field :is(input,select,textarea) { width: 100%; font-weight: 400; min-width: 0; }

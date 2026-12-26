@@ -698,8 +698,9 @@ def get_ai_supervisor(project: str, request_id: str | None = None) -> dict:
 
 @mcp.tool()
 def ask_ai_supervisor(project: str, request_id: str, kind: str, question: str, requires_owner: bool,
-                      evidence: str = "", sha: str | None = None) -> dict:
-    """Submit one sanitized QA question; returns immediately. Owner-only questions can be routed
+                      evidence: str = "", sha: str | None = None, options: list[str] | None = None) -> dict:
+    """Submit one sanitized QA question; returns immediately. Give options whenever the answer is a choice: 2 to 6 short ones,
+    your recommendation first. ChatGPT or the owner picks one, and get_ai_supervisor returns it as response.choice. Owner-only questions can be routed
     as notifications to the locally authorized exact chat, never as AI approvals; otherwise deferred.
     Use a UUID for idempotency. When awaiting_chat, use the prepared prompt and send_ai_chat_prompt.
     Read get_ai_supervisor after independent QA, not continuously. owner_notified means send clicked,
@@ -709,7 +710,7 @@ def ask_ai_supervisor(project: str, request_id: str, kind: str, question: str, r
     grant("ask_ai_supervisor", project)
     return call("ai_bridge_submit", {"project": project, "request_id": request_id, "kind": kind,
                  "question": question, "requires_owner": requires_owner, "evidence": evidence,
-                 "sha": sha, "_actor": caller()})
+                 "sha": sha, "options": options, "_actor": caller()})
 
 
 @mcp.tool()
@@ -732,14 +733,15 @@ def send_ai_chat_prompt(project: str, request_id: str, request_sha256: str, poli
 @mcp.tool()
 def submit_ai_decision(project: str, request_id: str, request_sha256: str, policy_revision: int,
                        recommendation: Literal["proceed_within_scope", "revise", "defer_owner"],
-                       reason: str, next_safe_steps: list[str]) -> dict:
+                       reason: str, next_safe_steps: list[str], choice: str | None = None) -> dict:
     """Return an advisory answer to ADM from the ChatGPT conversation; not owner or platform approval.
     Use the exact identity in the question. Reject mismatched, stale, owner-only or resolved requests.
-    Same response can be retried. A tunnel grant is not proof of model or person identity."""
+    When the question has options, choice is exactly one of them. Same response can be retried. A tunnel grant is not proof of model or person identity."""
     grant("submit_ai_decision", project)
     return call("ai_bridge_chat_decision", {"project": project, "request_id": request_id,
                 "request_sha256": request_sha256, "policy_revision": policy_revision, "_actor": caller(),
-                "response": {"recommendation": recommendation, "reason": reason, "next_safe_steps": next_safe_steps}})
+                "response": {"recommendation": recommendation, "reason": reason, "next_safe_steps": next_safe_steps,
+                             **({"choice": choice} if choice is not None else {})}})
 
 
 @read_tool

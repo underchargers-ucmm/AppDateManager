@@ -66,11 +66,9 @@ try{
  await wait("document.body.innerText.includes('Synthetic save failure')");
  assert(await ev("document.querySelector('.ai-settings textarea').value==='Rejected synthetic rules' && window.__fixture.state.config.rules==='Changed synthetic rules'"),'Failure preserves draft and persisted rules');
  await ev('window.__fixture.fail=false');await click('Discard changes');assert(await ev("document.querySelector('.ai-settings textarea').value==='Changed synthetic rules'"),'Discard restored saved state');
- await choose('owner');await fill('.ai-owner-note textarea','Defer this synthetic test');
- await click('Record instruction');await wait("!!document.querySelector('dialog[open]')");await click('Cancel',"document.querySelector('dialog[open]')");
- assert(await mutations('ai_bridge_owner_note')===0,'Cancelled note');
- await click('Record instruction');await wait("!!document.querySelector('dialog[open]')");await click('Confirm',"document.querySelector('dialog[open]')");
- await wait("document.body.innerText.includes('Owner instruction recorded.')");
+ await choose('owner');assert(await buttonDisabled('Answer'),'No empty answer');
+ await fill('.ai-owner-note input','Defer this synthetic test');await click('Answer');
+ await wait("document.body.innerText.includes('Answered: Defer this synthetic test')");
  assert(await mutations('ai_bridge_owner_note')===1,'One recorded note');
  await choose('resolved');assert(await ev("document.querySelectorAll('.ai-request').length===2 && document.body.innerText.includes('Defer this synthetic test')"),'Resolved review persisted in receipt');
  await choose('all');

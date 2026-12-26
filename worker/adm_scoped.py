@@ -119,7 +119,7 @@ def prepare(project, command, cwd):
         if setting(db, "self_update_pending", None):
             raise ValueError("Finish the ADM update before using the terminal")
     if not saved["enabled"]:
-        raise ValueError("The owner has not enabled the scoped terminal for this project. Use Settings → Approvals on the Mac.")
+        raise ValueError("The owner has not enabled the scoped terminal for this project. Use AI Workspace → Approvals on the Mac.")
     sandbox.require("scoped")
     import adm_cloud
     import adm_regression

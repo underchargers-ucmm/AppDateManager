@@ -16,7 +16,7 @@ import adm_permissions as permissions
 from adm_store import database, project_row, put_setting, seal, setting
 
 RULES, REQUESTS = "permission_rules", "permission_requests"
-ALL = "allow_all"  # Until when the owner lets every request through, also those of ChatGPT.
+ALL = "allow_all"  # The owner's switch that lets every request through, also those of ChatGPT.
 STILL_ASKED = {"sudo", "a release or a cloud build", "publishing a package", "payments"}  # Names in adm_autopilot.NEVER.
 REMOTE = ("telegram", "adm_cloud")  # Channels that verify the owner themselves.
 MODES = ("deny", "local", "ask", "allow")  # Most restrictive first: earlier wins a tie.
@@ -142,16 +142,15 @@ def match(active, agent, project, operation, session, resources=None):
     return best and best[1]
 
 
-# ---- everything, for a time ----
+# ---- everything ----
 
-def open_until(db):
-    until = setting(db, ALL, {}).get("until", 0)
-    return until if until > time.time() else None
+def all_on(db):
+    return setting(db, ALL, {}).get("on") is True
 
 
 def opened(db, tool, operation, arguments):
-    """True while the owner's "Allow all" covers this call. Text decides about commands here, so a script can hide one."""
-    if tool in ALWAYS_ASK or not open_until(db):
+    """True while the owner's "Approve all" covers this call. Text decides about commands here, so a script can hide one."""
+    if tool in ALWAYS_ASK or not all_on(db):
         return False
     if operation not in ("host_terminal", "interactive_terminal"):
         return True
@@ -160,33 +159,32 @@ def opened(db, tool, operation, arguments):
     return not any(name in STILL_ASKED and pattern.search(given.replace("\\n", " ")) for pattern, name in adm_autopilot.NEVER)
 
 
-def allow_all(minutes, confirmed):
-    """Local owner only. minutes=None ends it."""
+def allow_all(on, confirmed):
+    """Local owner only. It stays as it is until the owner changes it."""
     import adm_always
     import adm_host as host
-    if confirmed is not True or minutes is not None and (type(minutes) is not int or not 1 <= minutes * 60 <= MAX_WINDOW):
-        raise ValueError("Confirm it in ADM, with a time of up to 24 hours.")
+    if confirmed is not True or type(on) is not bool:
+        raise ValueError("Confirm it in ADM.")
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         if setting(db, "self_update_pending", None):
             raise ValueError("Wait until the ADM update finishes.")
         now = time.time()
-        until = now + minutes * 60 if minutes else 0
-        put_setting(db, ALL, {"since": now, "until": until})
+        put_setting(db, ALL, {"since": now, "on": on})
         rows = setting(db, REQUESTS, {})
         expire(rows)
         for row in rows.values():
-            if not minutes and row["state"] == "approved" and row.get("choice") == "all":
+            if not on and row["state"] == "approved" and row.get("choice") == "all":
                 row["state"] = "void"
-            elif minutes and row["state"] == "pending" and not row["hidden"]:
+            elif on and row["state"] == "pending" and not row["hidden"]:
                 if row["kind"] == "grant" and row["operation"] in adm_always.operations():
                     row.update(state="allowed", choice="all", channel="local_owner", decided=now)
                 elif row["kind"] == "call" and opened(db, row["tool"], row["operation"], row["arguments"]):
-                    row.update(state="approved", choice="all", channel="local_owner", decided=now, use_by=until)
+                    row.update(state="approved", choice="all", channel="local_owner", decided=now, use_by=now + USE_WITHIN)
         put_setting(db, REQUESTS, rows)
         seal(db)
-    host.audit("owner", "allow_all", on=bool(minutes), minutes=minutes)
-    if not minutes:
+    host.audit("owner", "allow_all", on=on)
+    if not on:
         for job in host.jobs(200):
             if job.get("allow_all") and job["state"] in host.LIVE:
                 try:
@@ -199,7 +197,7 @@ def allow_all(minutes, confirmed):
 def adjust(db, project, actor, granted):
     """Saved grants, plus what the owner allowed by a decision, minus what the owner denied."""
     active = active_rules(db, project)
-    if open_until(db):
+    if all_on(db):
         import adm_always
         granted = set(granted) | adm_always.operations()
     if not active[1]:
@@ -345,8 +343,9 @@ def window_left(actor, project, operation, session):
     """Seconds left in the owner's window, so work started inside it also ends with it. None after a single approval."""
     with database() as db:
         rule = match(active_rules(db, project), agent_of(actor), project, operation, session)
-        ends = max(open_until(db) or 0, rule["expires"] or 0 if rule and rule["mode"] == "allow" else 0)
-    return max(1, int(ends - time.time())) if ends else None
+        if all_on(db):
+            return None
+    return max(1, int(rule["expires"] - time.time())) if rule and rule["mode"] == "allow" and rule["expires"] else None
 
 
 def gate(actor, project, operation, tool, arguments, session, client, reads=False, unisolated=False, full=False, effect=None):
@@ -372,7 +371,7 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
         db.execute("BEGIN IMMEDIATE")
         everything = opened(db, tool, operation, arguments)
         granted = operation in permissions.mcp_grants(db, project, actor, adjusted=False)
-        lent = not granted and open_until(db) is not None and operation in adm_always.operations()
+        lent = not granted and all_on(db) and operation in adm_always.operations()
         granted = granted or lent
         rule = match(active_rules(db, project), agent, project, operation, session, resources)
         mode = rule["mode"] if rule else "allow" if granted else None
@@ -571,7 +570,7 @@ def restrict_for_downgrade(db):
 
     Older versions cannot ask or time-limit, so whatever needs the owner now becomes unavailable, and host access is off.
     """
-    put_setting(db, ALL, {})  # What is open for an hour must not become a lasting grant of the older version.
+    put_setting(db, ALL, {})  # Otherwise the switch would become lasting grants, and the older version has no switch to end them.
     before = {"profiles": {}, "development": {}, "host": setting(db, "owner_host_access", {}),
               "shared": setting(db, "development_shared", {}), "at": time.time()}
     projects = [row["id"] for row in db.execute("SELECT id FROM projects")]
@@ -636,6 +635,6 @@ def status():
     with database() as db:
         rollback = bool(setting(db, DOWNGRADE, None))
         profiles = [row["key"].split(":", 1)[1] for row in db.execute("SELECT key FROM settings WHERE key LIKE 'mcp_permissions:%' ORDER BY key")]
-        until = open_until(db)
-    return {"rolled_back": rollback, "allow_all": until, "rules": rules(), "requests": [{**public(row), "choices": choices(row, "local_owner")} for row in requests()[:60]],
+        everything = all_on(db)
+    return {"rolled_back": rollback, "allow_all": everything, "rules": rules(), "requests": [{**public(row), "choices": choices(row, "local_owner")} for row in requests()[:60]],
             "agents": profiles, "operations": sorted(permissions.OPERATIONS), "environments": list(ENVIRONMENTS)}

@@ -236,7 +236,8 @@ function AppUpdates({blocked}: {blocked: boolean}) {
 
 function App() {
   const [page, setPage] = useState<Page>('Dashboard');
-  const [settingsStart, setSettingsStart] = useState<'Worker' | 'Templates' | 'MCP access' | 'Approvals'>('Worker');
+  const [settingsStart, setSettingsStart] = useState<'Worker' | 'Templates' | 'MCP access'>('Worker');
+  const [aiStart, setAiStart] = useState<'Questions' | 'Approvals'>('Questions');
   const main = useRef<HTMLElement>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [projectId, setProjectId] = useState('');
@@ -315,6 +316,7 @@ function App() {
   };
   const go = (target: Page, settingsTab: 'Worker' | 'Templates' = 'Worker') => leaveEditor(() => {
     if (target === 'Settings') setSettingsStart(settingsTab);
+    if (target === 'AI Workspace') setAiStart('Questions');
     if (projectId && ((target === 'Device Lab' && !projects.some(p => p.id === projectId && androidAdapters.has(p.adapter)))
       || (target === 'OTA Updates' && !projects.some(p => p.id === projectId && p.adapter === 'expo')))) setProjectId('');
     setPage(target); setEditing(undefined); setEnrolled(false); setNotice(''); setError(''); setConfirm(undefined);
@@ -492,8 +494,11 @@ function App() {
       {busy && <div className="progress" role="status" aria-label="Working"/>}
       {!snapshot && !error && <section className="panel"><div className="empty" role="status"><span className="loading-ring"/>Loading local workspace…</div></section>}
 
-      {snapshot && page === 'AI Workspace' && (selected ? <><TeamTasks key={'team:' + selected.id} project={selected}/><AiWorkspace key={selected.id} project={selected}/></> :
-        <AllAiWorkspace key={'all:'+projects.map(p=>p.id).join(',')} projects={projects} choose={chooseProject}/>)}
+      {snapshot && page === 'AI Workspace' && <ModuleSections key={'ai:' + aiStart} initial={aiStart} label="AI Workspace sections" sections={[
+        {label: 'Questions', icon: 'AI Workspace', content: selected ? <><TeamTasks key={'team:' + selected.id} project={selected}/><AiWorkspace key={selected.id} project={selected}/></> :
+          <AllAiWorkspace key={'all:'+projects.map(p=>p.id).join(',')} projects={projects} choose={chooseProject}/>},
+        {label: 'Approvals', icon: 'Shield', content: <PermissionRules projects={projects}/>},
+      ]}/>}
       {snapshot && page === 'Tasks' && <ModuleSections key={'tasks:' + projectId} label="Task sections" sections={[
         {label: 'Tasks', icon: 'Tasks', content: <Tasks projects={projects} project={selected}
           setup={() => document.querySelector<HTMLButtonElement>('[aria-label="Task sections"] [role="tab"]:nth-child(2)')?.click()}/>},
@@ -538,7 +543,8 @@ function App() {
           </section>
           <ApprovalInbox projects={projects} open={(target, project, section) => {
             chooseProject(project ?? ''); setProjectTab('Overview');
-            if (target === 'Settings') setSettingsStart(section ?? 'MCP access');
+            if (target === 'Settings') setSettingsStart('MCP access');
+            if (target === 'AI Workspace') setAiStart(section ?? 'Questions');
             setPage(target);
           }}/>
         </div>
@@ -784,7 +790,6 @@ function App() {
           <div className="actions editor-footer"><button disabled={busy} onClick={() => void perform(() => adm('restart'), 'Worker restart requested.')}>Restart worker</button></div>
         </section>},
         {label: 'Updates', icon: 'OTA Updates', content: <AppUpdates blocked={allJobs.some(job => active.has(job.state))}/>},
-        {label: 'Approvals', icon: 'Shield', content: <PermissionRules projects={projects}/>},
         {label: 'Resources', icon: 'Monitor', content: <ResourceStatus projects={projects}/>},
         {label: 'MCP access', icon: 'Key Manager', content: <McpPermissions projects={projects}/>},
         {label: 'Cloud', icon: 'Cloud', content: <CloudSync projects={projects}/>},

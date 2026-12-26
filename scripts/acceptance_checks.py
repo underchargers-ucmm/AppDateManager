@@ -11,6 +11,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+WORKER = ROOT / "worker/adm_worker.py"
 AGP, KOTLIN = "8.12.0", "2.1.20"  # Runs on Gradle 8.13 and later.
 PACKAGE = "com.example.admacceptance"
 SOURCES = {
@@ -112,7 +113,7 @@ def android_build(folder, env):
         run(*git, *args, cwd=source)
 
     base["GRADLE_USER_HOME"] = str(folder / "gradle-home")
-    worker = [sys.executable, str(ROOT / "worker/adm_worker.py")]
+    worker = [sys.executable, str(WORKER)]
 
     def call(action, **data):
         reply = json.loads(run(*worker, "call", cwd=ROOT / "worker", input=json.dumps({"action": action, "data": data})))

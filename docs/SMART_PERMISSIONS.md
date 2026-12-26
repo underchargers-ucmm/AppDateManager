@@ -1,6 +1,6 @@
 # Smart permissions
 
-Grants under **Settings → MCP access** remain the base. Rules under **Settings → Approvals** decide when a granted call may run. Upgrading adds no rules. One thing changes on purpose: a saved grant for the host terminal, host files or registering projects now lets an agent ask, where before it ran directly.
+Grants under **Settings → MCP access** remain the base. Rules under **AI Workspace → Approvals** decide when a granted call may run. Upgrading adds no rules. One thing changes on purpose: a saved grant for the host terminal, host files or registering projects now lets an agent ask, where before it ran directly.
 
 | Mode | Effect |
 | --- | --- |
@@ -34,7 +34,7 @@ A window belongs to one agent connection. Shells and jobs started inside it end 
 
 **Protected places.** Agent-started commands cannot reach ADM's database, approvals, audit log and backups, the ADM app, the login Keychain, login items, shell startup files, Git and npm settings in your home folder, Homebrew and SDK programs, or Git hooks and config in ADM's checkouts. They cannot use `launchctl`, `open`, `osascript`, `security`, `sudo` or `crontab`, and the scoped terminal cannot either. They cannot connect to other programs' Unix sockets (Docker, tmux, Watchman, an editor), and Gradle uses its own background process instead of one started outside. Project scripts cannot use simulators; a command you approve for the host terminal can. Project scripts run by ADM's own tests and builds have the same limits, because an agent can write those scripts.
 
-**ADM tests this on your Mac.** Before first use, and after each macOS or ADM update, it runs real escape attempts in throwaway folders. One pass leaves out the list of blocked programs and checks only what changed outside, so the result does not depend on that list. If one works, agent commands are refused and Settings → Approvals names it.
+**ADM tests this on your Mac.** Before first use, and after each macOS or ADM update, it runs real escape attempts in throwaway folders. One pass leaves out the list of blocked programs and checks only what changed outside, so the result does not depend on that list. If one works, agent commands are refused and AI Workspace → Approvals names it.
 
 ## Agents can propose terminal boundaries
 
@@ -56,7 +56,7 @@ It needs three steps that are not done yet: apply `20261223040000_adm_owner_appr
 
 ## Approve in Telegram
 
-Optional and off by default. Create a bot with @BotFather, paste its token under **Settings → Approvals**, and send the pairing code within 10 minutes. ADM accepts a decision only from the paired account, in the private chat, on the message it sent for that request. Telegram bot chats are not end-to-end encrypted.
+Optional and off by default. Create a bot with @BotFather, paste its token under **AI Workspace → Approvals**, and send the pairing code within 10 minutes. ADM accepts a decision only from the paired account, in the private chat, on the message it sent for that request. Telegram bot chats are not end-to-end encrypted.
 
 ## Rolling back
 
@@ -65,7 +65,7 @@ Versions before 0.5.22 cannot follow these rules, so they must not get the chanc
 - After an install finishes, 0.5.22 marks its database. Older versions refuse to open it. Replacing the app by hand stops there.
 - ADM's own rollback first writes the current limits into the only settings the older version reads. Whatever needs your decision becomes unavailable, development profiles become exact lists, and host access is off. If a tunnel grants operations on its command line that ADM cannot narrow, the rollback stops before changing anything.
 - If the rollback fails, the database from just before it is restored with the original access.
-- Back on 0.5.22 or later, Settings → Approvals offers **Restore earlier access**.
+- Back on 0.5.22 or later, AI Workspace → Approvals offers **Restore earlier access**.
 
 ## Limits
 

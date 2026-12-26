@@ -17,6 +17,7 @@ import zipfile
 import adm_artifacts as artifacts
 import adm_files as files
 import adm_permissions as permissions
+import adm_resources as resources
 import adm_sources as sources
 import adm_store as store
 import adm_worker as worker
@@ -32,6 +33,7 @@ class SourceTests(unittest.TestCase):
         for module in (store, worker, files, artifacts):
             self.stack.enter_context(patch.object(module, "ROOT", self.state))
         self.stack.enter_context(patch.object(worker, "ensure_worker"))
+        self.stack.enter_context(patch.object(resources, "processes", return_value=""))  # Other builds on this Mac.
         self.source = self.root / "source"
         self.source.mkdir()
         self.write_source("initial")

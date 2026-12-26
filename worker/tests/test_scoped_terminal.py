@@ -456,6 +456,7 @@ class ReservationTests(Case):
     def test_a_large_command_needs_its_declared_space_and_the_build_slot(self):
         import collections
         usage = collections.namedtuple("Usage", "total used free")
+        self.replace(resources, "processes", lambda: "")  # Other builds on this Mac.
         self.replace(resources.shutil, "disk_usage", lambda path: usage(500 << 30, 0, 20 << 30))
         with self.assertRaisesRegex(ValueError, "20.0 GiB is free"):
             host.start_job(self.a, "true", needs_gib=30)

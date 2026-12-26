@@ -6,10 +6,10 @@ import {BrowserLab} from './browser-lab';
 
 export type Config = {enabled: boolean; browser_enabled: boolean; browser_profile: string; review_mode: "chat" | "codex"; chat_url: string; chat_send_enabled: boolean; daily_limit: number; rules: string; revision: number};
 export type ChromeProfile = {id: string; name: string};
-type Decision = {project: string; request_id: string; request_sha256: string; state: string; created: number; policy_current: boolean; owner_approval_required?: boolean; chat_prompt?: string; chat_url?: string;
-  request: {kind: string; question: string; evidence: string; requires_owner: boolean; sha?: string};
+export type Decision = {project: string; request_id: string; request_sha256: string; state: string; created: number; policy_current: boolean; owner_approval_required?: boolean; chat_prompt?: string; chat_url?: string;
+  request: {kind: string; question: string; evidence: string; requires_owner: boolean; sha?: string; options?: string[]};
   dispatch?: {result: string; explanation: string; at: number} | null;
-  response?: {recommendation: string; reason: string; next_safe_steps: string[]}};
+  response?: {recommendation: string; reason: string; next_safe_steps: string[]; choice?: string}};
 type Connection = {ready: boolean; tested: number; checks: {label: string; ok: boolean | null; detail: string}[]};
 export type SharedReviewer = Partial<Pick<Config, "enabled"|"browser_enabled"|"browser_profile"|"review_mode"|"daily_limit"|"rules">>;
 export type Workspace = {config: Config; codex_available: boolean; requests: Decision[]; shared?: {defaults: SharedReviewer; revision: number; overrides: string[]}};
@@ -25,11 +25,42 @@ const states: Record<string, [string, string]> = {
 export const stateLabel = (item: Decision) => !item.policy_current ? ['Policy changed','uncertain']
   : item.state === 'deferred' && item.owner_approval_required ? ['Needs your decision', 'queued'] : states[item.state] ?? [sentence(item.state),''];
 
+const answerable = (item: Decision) => needsOwner(item) || ['awaiting_chat','chat_sent','chat_uncertain'].includes(item.state);
+
+/** The answer so far, and the owner's own: one click on a choice, or his own words. */
+export function Answer({item, done}: {item: Decision; done: (message: string) => Promise<void>}) {
+  const [words, setWords] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const send = async (answer: {choice: string} | {instruction: string}) => {
+    setBusy(true); setError('');
+    try {
+      await adm('ai_bridge_owner_note', {project: item.project, request_id: item.request_id, request_sha256: item.request_sha256, ...answer, confirmed: true});
+      await done('Answered: ' + ('choice' in answer ? answer.choice : answer.instruction));
+    } catch (e) {setError(String(e));}
+    finally {setBusy(false);}
+  };
+  const open = answerable(item);
+  return <>
+    {item.request.options && !open && <ul className="ai-options">{item.request.options.map(option => <li key={option} className={option === item.response?.choice ? 'chosen' : ''}>
+      {option}{option === item.response?.choice && ' ✓'}</li>)}</ul>}
+    {open && <div className="ai-owner-note">
+      {item.request.options && <div className="ai-choices" role="group" aria-label="Choose an answer">{item.request.options.map(option =>
+        <button key={option} disabled={busy} onClick={event => {if (event.isTrusted) void send({choice: option});}}>{option}</button>)}</div>}
+      <form onSubmit={event => {event.preventDefault(); void send({instruction: words.trim()});}}>
+        <input aria-label="Your own answer" placeholder={item.request.options ? 'Or write your own answer' : 'Write your answer'} maxLength={3500} value={words} disabled={busy}
+          onChange={e => setWords(e.target.value)}/>
+        <button disabled={busy || !words.trim()}>Answer</button>
+      </form>
+      {error && <p className="error" role="alert">{error}</p>}
+    </div>}
+  </>;
+}
+
 export function AiWorkspace({project}: {project: Project}) {
   const [value, setValue] = useState<Workspace>();
   const [draft, setDraft] = useState<Config>();
   const [profiles, setProfiles] = useState<ChromeProfile[]>([]);
-  const [notes, setNotes] = useState<Record<string, string>>({});
   const [filter, setFilter] = useState('all');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -86,12 +117,6 @@ export function AiWorkspace({project}: {project: Project}) {
     if (!await confirmAction('Save permissions for ' + project.name + ' only? Owner-only requests remain deferred.\n\n' + browser + '\n' + mode)) return;
     await act('ai_bridge_configure', {...draft, confirmed: true, as_override:true, share_chat:share}, 'Project permissions saved.', true);
     setConnection(undefined);
-  };
-  const record = async (item: Decision) => {
-    const instruction = notes[item.request_id]?.trim();
-    if (!instruction || !await confirmAction('Record your instruction for this exact request? This does not execute a change or replace required provider approvals.')) return;
-    await act('ai_bridge_owner_note', {request_id: item.request_id, request_sha256: item.request_sha256,
-      instruction, confirmed: true}, 'Owner instruction recorded.');
   };
   const inherit = async () => {
     if (!value?.shared || !await confirmAction('Use the saved shared reviewer settings for this project? The conversation URL stays assigned. A changed browser or reviewer mode can require sending consent again.')) return;
@@ -162,11 +187,7 @@ export function AiWorkspace({project}: {project: Project}) {
               <p className="ai-text">{item.response.reason}</p>
               {item.response.next_safe_steps.length > 0 && <ul>{item.response.next_safe_steps.map((step,index) => <li key={index}>{step}</li>)}</ul>}
             </div>}
-            {needsOwner(item) && <div className="ai-owner-note">
-              <label className="ai-field">Owner instruction<textarea maxLength={3500} rows={3} value={notes[item.request_id] ?? ''} disabled={busy}
-                onChange={e => setNotes(previous => ({...previous,[item.request_id]:e.target.value}))}/></label>
-              <button disabled={busy || !notes[item.request_id]?.trim()} onClick={() => void record(item)}>Record instruction</button>
-            </div>}
+            <Answer item={item} done={async message => {await load(); setNotice(message);}}/>
           </article>;
         })}
       </section>

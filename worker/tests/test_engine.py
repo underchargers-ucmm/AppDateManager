@@ -14,6 +14,7 @@ from unittest import mock
 import zipfile
 
 WORKER = pathlib.Path(__file__).resolve().parents[1] / "adm_worker.py"
+ALONE = pathlib.Path(__file__).resolve().parent / "alone.py"
 sys.path.insert(0, str(WORKER.parent))
 import adm_android
 import adm_expo
@@ -76,10 +77,10 @@ class EngineTests(unittest.TestCase):
         return self.call("save", project={**template, **settings})
 
     def once(self):
-        subprocess.run([sys.executable, str(WORKER), "worker", "--once"], env=self.env, check=True, timeout=20)
+        subprocess.run([sys.executable, str(ALONE), "worker", "--once"], env=self.env, check=True, timeout=20)
 
     def start_worker(self):
-        process = subprocess.Popen([sys.executable, str(WORKER), "worker"], env=self.env)
+        process = subprocess.Popen([sys.executable, str(ALONE), "worker"], env=self.env)
         self.processes.append(process)
         return process
 

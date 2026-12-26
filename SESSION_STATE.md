@@ -8,6 +8,15 @@
 - Tested: test_chrome.py, and scripts/qa-chrome-extension.py in Chrome for Testing with a stand-in page. Not tested: the real ChatGPT page, and whether ChatGPT asks for a confirmation before submit_ai_decision.
 - Not built: a button that runs adm_chrome.install(), the side panel, the answered list, the switch.
 
+## Questions and approvals together in AI Workspace · 2026-12-26
+
+- Source only, local commit, not pushed and not installed. Version stays 0.8.1, which was never installed.
+- Settings → Approvals is now AI Workspace → Approvals. PermissionRules is unchanged apart from Approve all.
+- Approve all replaces the timed Allow all below: setting "allow_all" {since, on}, no end time, survives restarts. Off voids unused approvals and cancels the background jobs it let through. Still asked: sudo, store releases, payments, ADM's own updates. The audit log stays; the owner wants no list of it in the UI.
+- ask_ai_supervisor takes options (2 to 6). They are part of the request digest, only when given. submit_ai_decision must return one of them as choice, unless it defers. The owner answers with one click, also before ChatGPT has.
+- An Xcode build elsewhere on the Mac made tests in five files fail, which would have stopped an installation. Tests now run the worker through worker/tests/alone.py, blind to other builds. ADM's own waiting is unchanged and has its own test.
+- Checked: 677 worker tests with a stand-in xcodebuild running, 42 pytest tests, both qa-ai-workspace runs, a click-through in a throwaway ADM. Not run: scripts/qa-workspace-ui.py (Playwright is not installed), a native build, the real ChatGPT.
+
 ## 0.8.0 installed (79872e2), and the timed Allow all · 2026-12-26
 
 - 79872e2 is installed on the owner's Mac: before-install.py compare 8 of 8, signature valid, both tunnels run on the new bridge. Always allow is still off.

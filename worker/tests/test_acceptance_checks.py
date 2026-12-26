@@ -49,7 +49,8 @@ class AndroidBuildTests(unittest.TestCase):
     def build(self, signer):
         program(self.sdk / "build-tools/36.0.0/apksigner", signer)
         env = {**os.environ, "ANDROID_HOME": str(self.sdk), "ADM_DATA_DIR": str(self.work / "state"), "ADM_NATIVE_TERMINAL": "off"}
-        with patch.object(checks, "gradles", lambda: [((8, 14, 3), self.gradle)]):
+        with patch.object(checks, "gradles", lambda: [((8, 14, 3), self.gradle)]), \
+                patch.object(checks, "WORKER", pathlib.Path(__file__).with_name("alone.py")):  # Other builds on this Mac.
             return checks.android_build(self.work, env)
 
     def test_the_build_goes_through_the_real_queue_and_keeps_a_verified_artifact(self):

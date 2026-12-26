@@ -3,12 +3,12 @@ import {adm, type Project} from './adm';
 
 type Item = {project: string | null; kind: 'source' | 'release' | 'question' | 'settings' | 'permission'; title: string};
 const targets = {
-  source: ['Source', 'Projects'], release: ['Release', 'Artifacts'], question: ['Claude’s question', 'AI Workspace'], settings: ['Settings', 'Settings', 'MCP access'],
-  permission: ['Permission', 'Settings', 'Approvals'],
+  source: ['Source', 'Projects'], release: ['Release', 'Artifacts'], question: ['Claude’s question', 'AI Workspace'], settings: ['Settings', 'Settings'],
+  permission: ['Permission', 'AI Workspace', 'Approvals'],
 } as const;
 
 export function ApprovalInbox({projects, open}: {
-  projects: Project[]; open: (page: typeof targets[keyof typeof targets][1], project: string | null, section?: 'MCP access' | 'Approvals') => void;
+  projects: Project[]; open: (page: typeof targets[keyof typeof targets][1], project: string | null, section?: 'Approvals') => void;
 }) {
   const [items, setItems] = useState<Item[]>();
   const [error, setError] = useState('');

@@ -358,7 +358,7 @@ except ValueError as e: print(json.dumps({"refused": str(e)}))"""
     agent = lambda: json.loads(subprocess.run([sys.executable, "-c", code, fixture.mobile], env=fixture.env, cwd=fixture.worker.parent,
                                               capture_output=True, text=True, check=True).stdout)
     assert agent() == {"ran": True}
-    nav(page, "Settings")
+    nav(page, "AI Workspace")
     page.get_by_role("tab", name="Approvals").click()
     rules = page.get_by_role("region", name="Permission rules")
     expect(rules).to_contain_text("Every granted operation runs without asking")
