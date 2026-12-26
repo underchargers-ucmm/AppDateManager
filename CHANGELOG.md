@@ -1,6 +1,6 @@
 # Changelog
 
-## Next version — New layout (in development, not installed)
+## 0.8.2 — New layout, chats, and websites in your Chrome
 
 - Ten pages instead of seventeen: Dashboard, Projects, Files, Terminal, Browser, AI Workspace, Builds, Testing, Accounts, Settings.
 - Dashboard: what waits for you, projects, the folders of the projects by repository owner, the number of built files, recent activity and active jobs.
