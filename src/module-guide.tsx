@@ -16,6 +16,7 @@ export const guides = {
   'Build History': ['Review completed jobs and their outcomes.', 'Filter by result, then open Logs to inspect failed or successful runs. Retry is available for eligible jobs.'],
   Artifacts: ['Inspect and export files produced by ADM.', 'Check the checksum or package identity before using an artifact. Use APK recovery to verify retained output from a failed build.'],
   'OTA Updates': ['Check and release compatible Expo updates.', 'Capture an installed APK baseline, compare it with the target commit, then review the exact channel and rollout before publishing.'],
+  'GitHub accounts': ['Use a different GitHub account for each project.', 'Add an account, enter the code on GitHub, then choose its projects. Fetches, builds, pushes and gh commands of a project use its account, also when Claude runs them. With another account behind the login ADM stops.'],
   'Key Manager': ['Manage credentials in macOS Keychain.', 'Add or import a credential, assign it to a project and environment, then use Validate to check access.'],
   'Device Lab': ['Set up test devices and run Android scenarios.', 'Verify Android signing, then choose Emulators or Physical devices. App actions require a verified APK.'],
   Environment: ['Check tools and project inputs before a run.', 'Start with Diagnostics. Use the other sections to verify project variables, choose Node, manage the Android SDK, or run browser tests.'],

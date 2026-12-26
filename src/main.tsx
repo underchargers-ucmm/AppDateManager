@@ -26,6 +26,7 @@ import {StandaloneQA} from './standalone-qa';
 import {WebLab} from './web-lab';
 import {Terminal} from './terminal';
 import {KeyManager} from './key-manager';
+import {GithubAccounts} from './github-accounts';
 import {BrowserProfiles} from './browser-profiles';
 import {Tasks, TaskSetup} from './autopilot';
 import {DevelopmentAccess, AllDevelopmentAccess} from './development-access';
@@ -710,7 +711,7 @@ function App() {
           </section>},
         ]}/>)}
 
-      {snapshot && page === 'Key Manager' && <KeyManager projects={projects} selected={projectId || undefined}/>}
+      {snapshot && page === 'Key Manager' && <><GithubAccounts/><KeyManager projects={projects} selected={projectId || undefined}/></>}
 
       {page === 'Development Files' && (selected
         ? <ModuleSections key={selected.id} label="Development sections" sections={[

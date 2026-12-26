@@ -117,6 +117,7 @@
       "../worker/adm_self_update.py": "worker/adm_self_update.py",
       "../worker/adm_storage.py": "worker/adm_storage.py",
       "../worker/adm_logins.py": "worker/adm_logins.py",
+      "../worker/adm_github.py": "worker/adm_github.py",
       "../worker/adm_sign.py": "worker/adm_sign.py",
       "../worker/adm_setup.py": "worker/adm_setup.py",
       "../worker/adm_always.py": "worker/adm_always.py",

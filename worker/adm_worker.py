@@ -101,10 +101,20 @@ def secrets_for(runner, project, wanted=None, *, environment=None):
             runner.credential_ids.add(row["id"])
     return result
 
+def github_token(runner, project):
+    import adm_logins
+    token = secrets_for(runner, project, {"GITHUB_TOKEN"}).get("GITHUB_TOKEN")
+    if token:
+        with database() as db:
+            known = adm_logins.expected(db, project["id"], "github")
+        if known:  # A token that no one tied to an account may be of a kind that has none.
+            adm_logins.check(project["id"], "github", token)
+    return token
+
 def git_credentials(runner, project):
     result = {}
     if project["repo"].startswith("https://github.com/"):
-        token = secrets_for(runner, project, {"GITHUB_TOKEN"}).get("GITHUB_TOKEN")
+        token = github_token(runner, project)
         if token:
             header = base64.b64encode(f"x-access-token:{token}".encode()).decode()
             runner.add_secret(header)
@@ -567,8 +577,8 @@ def distribute(runner, project, request):
     gh = android.tool(runner.env, "gh")
     repo = project["repo"].removeprefix("https://github.com/").removesuffix(".git")
     tag = request["tag"]
-    env = secrets_for(runner, project, {"GITHUB_TOKEN"})
-    env = {"GH_TOKEN": env["GITHUB_TOKEN"]} if env else {}
+    token = github_token(runner, project)
+    env = {"GH_TOKEN": token} if token else {}
     raw = runner.text(ROOT, [gh, "release", "view", "--repo", repo, "--json", "isDraft,targetCommitish,assets", "--", tag],
                       "Verify existing draft release", quiet=True, env=env)
     release = json.loads(raw)
@@ -1280,7 +1290,8 @@ LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mo
                       "full_terminal_tab", "autopilot_status", "autopilot_start", "autopilot_stop", "autopilot_remove",
                       "autopilot_setup", "autopilot_setup_act", "autopilot_setup_save", "autopilot_rehearse",
                       "space_list", "space_remove", "autopilot_login_accept",
-                      "autopilot_enable", "autopilot_resume", "autopilot_chat_stop", "autopilot_chat_allow", "always_status", "always_set")
+                      "autopilot_enable", "autopilot_resume", "autopilot_chat_stop", "autopilot_chat_allow", "always_status", "always_set",
+                      "github_status", "github_access", "github_sign_in", "github_cancel", "github_choose", "github_remove")
 
 
 def local_host_action(action, data):
@@ -1296,6 +1307,11 @@ def local_host_action(action, data):
     if action in ("always_status", "always_set"):
         import adm_always
         return adm_always.status() if action == "always_status" else adm_always.configure(data.get("projects"), data.get("on"), data.get("confirmed"))
+    if action.startswith("github_"):
+        import adm_github
+        return {"github_status": adm_github.status, "github_access": adm_github.overview, "github_sign_in": adm_github.start, "github_cancel": adm_github.cancel,
+                "github_choose": lambda: adm_github.choose(data["project"], data["account"]),
+                "github_remove": lambda: adm_github.remove(data["account"], data.get("confirmed"))}[action]()
     if action in ("space_list", "space_remove"):
         import adm_storage
         return adm_storage.surplus() if action == "space_list" else adm_storage.remove(data.get("digest"), data.get("confirmed"))

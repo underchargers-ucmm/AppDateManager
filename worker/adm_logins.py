@@ -103,7 +103,7 @@ def status(project, service):
     except (OSError, ValueError) as error:
         return False, str(error)
     if not value:
-        return False, f"No login. Add a token as {name} in Key Manager and assign it to this project."
+        return False, "No login. " + ("Choose an account in Key Manager, GitHub accounts." if service == "github" else f"Add a token as {name} in Key Manager and assign it to this project.")
     mark = hashlib.sha256(value.encode()).hexdigest()[:16]
     with database() as db:  # The setup page asks every few seconds.
         last = setting(db, KEY + "_seen", {}).get(project + service, {})
@@ -124,6 +124,13 @@ def header(value):
     return "Authorization: Basic " + base64.b64encode(f"x-access-token:{value}".encode()).decode()
 
 
+def github(value):
+    """For gh, and for git also where a repository's address is an SSH one: that would use the Mac's key, whoever's it is."""
+    config = [("http.https://github.com/.extraheader", header(value)), *(("url.https://github.com/.insteadOf", address) for address in ("git@github.com:", "ssh://git@github.com/"))]
+    return {"GH_TOKEN": value, "GIT_CONFIG_COUNT": str(len(config)),
+            **{f"GIT_CONFIG_{kind}_{n}": pair[part] for n, pair in enumerate(config) for part, kind in enumerate(("KEY", "VALUE"))}}
+
+
 def environment(project, command):
     """For the owner's and Claude's own terminal commands: the logins of this project, when the command uses that service."""
     result = {}
@@ -132,8 +139,7 @@ def environment(project, command):
         if not value:
             continue
         check(project, service, value)
-        result.update({"GH_TOKEN": value, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_0": header(value)}
-                      if service == "github" else {name: value})
+        result.update(github(value) if service == "github" else {name: value})
     return result
 
 
@@ -154,7 +160,7 @@ def push(project, place, branch):
         raise ValueError("Push from this project's checkout or from the job's folder.")
     value = token(project, "github")
     if not value:
-        raise ValueError("This project has no GitHub login. The owner can add one in Key Manager.")
+        raise ValueError("This project has no GitHub login. The owner can choose one in Key Manager, GitHub accounts.")
     name = check(project, "github", value)
     commit = adm_full.git(path, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
     common = adm_full.git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")

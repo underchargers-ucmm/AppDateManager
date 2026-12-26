@@ -8,6 +8,14 @@
 - Tested: test_chrome.py, and scripts/qa-chrome-extension.py in Chrome for Testing with a stand-in page. Not tested: the real ChatGPT page, and whether ChatGPT asks for a confirmation before submit_ai_decision.
 - Not built: a button that runs adm_chrome.install(), the side panel, the answered list, the switch.
 
+## Several GitHub accounts · 2026-12-26
+
+- Source only, local commit, not pushed and not installed. worker/adm_github.py, src/github-accounts.tsx on the Key Manager page.
+- Signing in: gh auth login --web in its own process, with a private GH_CONFIG_DIR and without /usr/bin/security (sandbox-exec). Otherwise gh would sign the Mac's active account out of the Keychain. The login goes to Key Manager as GITHUB_TOKEN; setting "github_accounts" {key: account}. ADM shows GitHub's link instead of opening it: the default browser may be signed in to another account.
+- Choosing an account assigns its key to the project in every environment and saves the expected account (project_logins). The worker now checks that account for fetches and release uploads too, when one is known.
+- git gets url.insteadOf for SSH addresses of github.com, so the Mac's SSH key is never used in place of the chosen account.
+- Checked: 686 worker tests and 42 pytest tests, a click-through with a stand-in gh, Keychain and GitHub, and that the real gh prints a code while it cannot read the Keychain. Not checked: a completed sign-in at the real GitHub.
+
 ## Questions and approvals together in AI Workspace · 2026-12-26
 
 - Source only, local commit, not pushed and not installed. Version stays 0.8.1, which was never installed.
