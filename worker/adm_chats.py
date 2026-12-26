@@ -124,7 +124,8 @@ CANCEL = {"host_job_cancel", "dev_job_cancel", "cancel_build"}
 READS = re.compile(r"\s*(ls|cat|head|tail|grep|rg|wc|pwd|which|stat|du|file|tree|git(\s+-C\s+\S+)?\s+(status|log|diff|show|rev-parse|ls-files|worktree\s+list))\b[^;&>`$()\n]*")
 CD = re.compile(r"(?:^|[;&|(\n])\s*cd\s+(\"[^\"]+\"|'[^']+'|[^\s;&|)]+)")
 SERIAL = re.compile(r"\b(emulator-\d{4,5})\b")
-UDID = re.compile(r"\b([0-9A-F]{8}-(?:[0-9A-F]{4}-){3}[0-9A-F]{12}|[0-9A-F]{8}-[0-9A-F]{16})\b", re.I)
+# Folders can have such a number in their name too. Inside a path it is a device only in the simulators' own folder.
+UDID = re.compile(r"(?:(?<=Devices/)|(?<![\w/-]))([0-9A-F]{8}-(?:[0-9A-F]{4}-){3}[0-9A-F]{12}|[0-9A-F]{8}-[0-9A-F]{16})\b", re.I)
 NAMED = re.compile(r"(?:\badb\s+(?:-[deH]\s+\S*\s*)*-s\s+|\bANDROID_SERIAL=|--(?:device|udid|serial)[= ]\s*)[\"']?([A-Za-z0-9._:-]+)")
 AVD = re.compile(r"\bemulator\b[^;&|\n]*?\s(?:-avd\s+|@)[\"']?([A-Za-z0-9._-]+)")
 # These act on whatever device is connected.

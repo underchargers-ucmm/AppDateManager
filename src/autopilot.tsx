@@ -17,6 +17,7 @@ const open = (job: Run) => ['queued', 'running', 'waiting', 'paused'].includes(j
 const times: [number, string][] = [[30, '30 minutes'], [60, '1 hour'], [120, '2 hours'], [240, '4 hours'], [480, '8 hours'], [720, '12 hours'], [1440, '24 hours']];
 const color: Record<string, string> = {paused: 'uncertain', done: 'success', running: 'running', failed: 'failed', stopped: 'cancelled', ok: 'success', todo: 'failed', unknown: 'uncertain', extra: 'cancelled'};
 const label: Record<string, string> = {done: 'Finished', ok: 'Ready', todo: 'Needs you', unknown: 'Cannot be checked', extra: 'Optional'};
+const stopTask = 'Stop this task? Its commands end and it writes its report.';
 const Mark = ({state}: {state: string}) => <span className={'status ' + (color[state] ?? state)}><i/>{label[state] ?? sentence(state)}</span>;
 
 function usePolling(load: () => Promise<void>, every: number) {
@@ -51,7 +52,7 @@ function JobCard({job, reload}: {job: Run; reload: () => Promise<void>}) {
     <div className="section-heading"><div><h3>{job.goal.startsWith("This is ADM's rehearsal") ? 'Rehearsal' : job.goal.split('\n')[0].slice(0, 140)}</h3>
       <small>{job.project_name} · {stamp(job.started ?? job.created)} · {job.steps} steps{job.tasks.length > 0 && ` · ${finished} of ${job.tasks.length} tasks`}</small></div>
       <div className="actions"><Mark state={job.state}/>
-        {open(job) ? <button className="danger" disabled={busy} onClick={() => void act('autopilot_stop', 'The task stopped. Its report is ready.')}>Stop</button>
+        {open(job) ? <button className="danger" disabled={busy} onClick={async () => {if (await confirmAction(stopTask)) await act('autopilot_stop', 'The task stopped. Its report is ready.');}}>Stop</button>
           : <button disabled={busy} onClick={async () => {if (await confirmAction('Remove this task from the list? Its folder and report stay.')) await act('autopilot_remove', 'Removed.');}}>Remove</button>}</div></div>
     {error && <p className="error" role="alert">{error}</p>}
     {job.until && job.state === 'running' && <p role="status"><b>The full terminal is on for this task until {stamp(job.until)}.</b>{job.steps === 0 ? ' Now type "continue" in any Claude chat, and name the project.' : ''}</p>}
@@ -87,7 +88,7 @@ function InUse({rows, reload}: {rows: User[]; reload: () => Promise<void>}) {
         {!row.uses.length && !row.commands.length && <small>{row.stopped ? 'Stopped by you. ADM refuses its calls.' : 'Uses nothing that others must wait for.'}</small>}</div>
       <div className="actions">{row.stopped ? <button disabled={!!busy} onClick={() => void act(row, 'autopilot_chat_allow', 'This chat can work again.')}>Allow again</button>
         : <button className="danger" aria-label={'Stop ' + row.title} disabled={!!busy} onClick={async () => {
-          if (await confirmAction(row.kind === 'task' ? 'Stop this task? Its commands end and it writes its report.'
+          if (await confirmAction(row.kind === 'task' ? stopTask
             : `Stop ${row.title}? Its commands end, and what it uses is free again.${row.kind === 'chat' ? ' Its calls are refused until you allow it again.' : ''}`))
             await act(row, 'autopilot_chat_stop', 'Stopped.');
         }}>Stop</button>}</div></div>)}
@@ -158,13 +159,13 @@ function AlwaysAllow() {
   if (!status) return <section className="panel"><p role="status">{error || 'Loading…'}</p></section>;
   return <section className="panel" aria-label="Always allow">
     <div className="section-heading"><h3>Always allow</h3>
-      {status.projects.some(row => !row.on) && <button className="primary" disabled={busy} onClick={() => void change(null, true, 'all projects')}>Turn on for all projects</button>}</div>
+      {status.projects.some(row => !row.on) && <button className="primary" disabled={busy || !status.host_access} onClick={() => void change(null, true, 'all projects')}>Turn on for all projects</button>}</div>
     <p className="muted">Normal development without questions, from every Claude chat. It has no time limit, and stays on after restarts and updates. Only you turn it off, here.</p>
     {(problem || error) && <p className="error" role="alert">{problem || error}</p>}
-    {!status.host_access && <p className="error" role="alert">ADM's access to this Mac is off, so Claude still cannot work. Turn it on in Settings.</p>}
+    {!status.host_access && <p className="error" role="alert">ADM's access to this Mac is off, so this cannot work yet. First turn on "ADM may work on this Mac" below.</p>}
     {status.projects.map(row => <div className="setting-row" key={row.id}>
       <div><b>{row.name}</b><small>{row.on ? `On since ${stamp(row.since ?? 0)}` : 'Off: Claude asks'}</small></div>
-      <button role="switch" aria-checked={row.on} aria-label={'Always allow for ' + row.name} disabled={busy} onClick={() => void change([row.id], !row.on, row.name)}>{row.on ? 'Turn off' : 'Turn on'}</button></div>)}
+      <button role="switch" aria-checked={row.on} aria-label={'Always allow for ' + row.name} disabled={busy || !row.on && !status.host_access} onClick={() => void change([row.id], !row.on, row.name)}>{row.on ? 'Turn off' : 'Turn on'}</button></div>)}
   </section>;
 }
 
@@ -244,7 +245,7 @@ export function TaskSetup({projects, project}: {projects: Project[]; project?: P
       <div className="section-heading"><ModuleTitle topic="Task setup" icon="Shield"/><Mark state={status.ready ? 'ok' : 'todo'}/></div>
       {(problem || error) && <p className="error" role="alert">{problem || error}</p>}
       <p role="status">{status.ready ? 'READY. Every item is set, and a rehearsal did every action without a question from macOS.'
-        : status.left ? `${status.left} ${status.left === 1 ? 'item needs' : 'items need'} you.` : 'Nothing is left to set. Now run the rehearsal.'}</p>
+        : status.left ? `${status.left} ${status.left === 1 ? 'item' : 'items'} for this Mac ${status.left === 1 ? 'needs' : 'need'} you. What a project needs is further below.` : 'Nothing is left to set. Now run the rehearsal.'}</p>
       {status.rehearsal && <p>Last rehearsal: {status.rehearsal.passed ? 'passed.' : status.rehearsal.state === 'done' ? 'did not pass.' : sentence(status.rehearsal.state) + '.'}</p>}
       {status.rehearsal && status.rehearsal.problems.length > 0 && <ul>{status.rehearsal.problems.map(text => <li key={text}>{text}</li>)}</ul>}
       {test && <div className="actions"><button className="primary" disabled={!!busy} onClick={async () => {

@@ -1,5 +1,13 @@
 # Repository Session State
 
+## 0.8.0: the new screens clicked through, and the four cd75238 failures · 2026-12-26
+
+- Clicked in a throwaway ADM with test projects: Always allow on, for all, off; a task; In use now; stop a chat, a task, a command under Always allow; Allow again. Fixed: src/autopilot.tsx, src/style.css.
+- adm_chats.UDID also matched UUIDs in folder names, so two chats blocked each other over a device that does not exist. Inside a path it now counts only after Devices/.
+- The four failures on cd75238 came from the check: it sent an outdated revision, so the owner's own full terminal stayed on for the later parts. With that switch off, the four pass on cd75238 itself; with it on, exactly these four fail.
+- New test: a task's rights end with its time, also before tick() pauses it. The Mac check had this, the unit tests did not.
+- Not run on this commit: the whole check-0.8.0.sh. It passed on 49192cb.
+
 ## 0.8.0: Always allow, and why 0.5.22 asks for every sync · 2026-12-26
 
 - Cause, read on the Mac without changing anything: the saved host_terminal grant is intact for every project. Since c9f8c1f (0.5.22, installed Dec 23 17:02) that grant only lets an agent ask (adm_policy.TIMED). 0.5.21 host_grant() ran it directly. The owner's windows on Dec 25 lasted one hour each and belong to one MCP session, so each end or new session asks again.

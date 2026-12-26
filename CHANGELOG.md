@@ -9,6 +9,8 @@ One version with everything below that is not installed yet.
 - Syncing from GitHub or a bundle keeps uncommitted work. A conflict stops only that sync, and nothing changes.
 - The tunnel and other programs never get it, by macOS signature. It keeps working while the tunnel runs.
 - One unclear look at who is behind a connection no longer makes that chat ask until Claude restarts. ADM looks again at the next call.
+- Setup says where to turn on ADM's access to this Mac, and Always allow waits for it instead of failing. Both Stop buttons of a task ask first.
+- A number in a folder's name is no longer taken for a simulator, so two chats no longer wait for a device that does not exist.
 
 - Tasks: the owner starts a long task in ADM, for one project and for a time he chooses. Any Claude chat then works on it without approvals. Several tasks run at the same time. The full terminal goes off for a task when it ends, is stopped, or its time is over, and stays on for the others.
 - Every chat of the Claude app can use all of ADM. What the owner allows holds for all of them. ADM gives each chat a code by itself, so it can tell them apart.

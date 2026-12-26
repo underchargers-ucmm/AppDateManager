@@ -95,6 +95,13 @@ class TurnTests(ChatCase):
         self.use(self.two, "control_device", device="avd:Shared-E", operation="click")
         self.assertEqual(self.holds("chat:" + self.two), ["device:avd:Shared-E"])
 
+    def test_a_number_in_a_folders_name_is_not_a_device(self):
+        number = "3B7B8706-FB0E-4892-813B-567904C84130"
+        for command, devices_ in ((f"cat '/Users/a/{number}/app/x.txt'", []), (f"cd ~/work/copy-{number} && ls", []), (f"xcrun simctl launch {number.lower()} app", [number]),
+                                  (f"xcodebuild -destination 'platform=iOS Simulator,id={number}'", [number]), (f"rm -rf ~/Library/Developer/CoreSimulator/Devices/{number}/data/tmp", [number])):
+            with self.subTest(command):
+                self.assertEqual(chats.named(command), [("device", name) for name in devices_])
+
     def test_it_says_which_device_is_free(self):
         with store.database() as db:
             store.put_setting(db, devices.KEY + self.a, {"devices": ["avd:Shared-D", "avd:Shared-E"], "agents": True})

@@ -122,6 +122,15 @@ class RuleTests(TaskCase):
         tasks.stop(identifier)
         self.assertNotIn(host.job(job["id"])["state"], host.LIVE)
 
+    def test_the_rights_end_with_the_time_also_before_adm_pauses_the_task(self):
+        identifier = self.task()
+        with self.call("host_run", project=self.a, command="echo x"):
+            self.assertTrue(tasks.mine())
+            tasks.change(identifier, until=time.time() - 1)
+            self.assertEqual(tasks.row(identifier)["state"], "running")
+            with self.assertRaisesRegex(tasks.Ended, "time is up"):
+                full.run(self.a, "echo x", str(self.work), 30)
+
     def test_every_step_is_kept_even_without_a_note(self):
         identifier = self.task()
         for number in range(45):
