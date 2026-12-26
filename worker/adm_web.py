@@ -28,6 +28,7 @@ HANDOVER = 4 * 3600
 READS = {"GET", "HEAD", "OPTIONS"}
 HOLD = 180  # Seconds a change waits for the owner before it is blocked.
 CHANGES = ("ask", "every_page", "allow")
+ANY = "every site"
 # A page load should only read, but some sites change things that way. These words, or a value ADM does not recognize, make it wait.
 ACTIONS = set("""abort accept activate add apply approve archive assign ban block buy cancel charge checkout clear close confirm deactivate decline delete demote
     deploy destroy detach disable discard disconnect dismiss drop enable erase execute grant install invite kick kill leave lock logout logoff merge move pause pay
@@ -191,7 +192,34 @@ def control(key):
     return saved if saved.get("until", 0) > time.time() else {"sites": [], "until": 0}
 
 
-def set_agents(key, sites, changes="ask"):
+def given(key, agent=None):
+    """What holds for the browser now. With "Always allow" Claude may use every site. Changes on sites that manage live things wait for the owner, and so do
+    all changes until he said that the project has a test backend. Another AI has only what he handed over by name."""
+    named = control(key)
+    if named["sites"] or agent and agent != "always":
+        return named
+    import adm_always
+    import adm_setup
+    with database() as db:
+        profile, taken = profiles.row(db, key), setting(db, KEY + key + ":taken", False)
+        since = setting(db, adm_always.KEY, {}).get(profile["project"], {}).get("since")
+    if not since or taken or profile["who"] == "owner":
+        return named
+    return {"sites": [ANY], "until": since, "changes": "consoles" if adm_setup.answers(profile["project"]).get("backend") == "test" else "ask"}
+
+
+def listed(url, sites):
+    return ANY in sites or site(url) in sites
+
+
+def console(url):
+    """A site that manages live things. A project's own Supabase address is its backend, not a console."""
+    import adm_autopilot
+    place = site(url)
+    return bool(adm_autopilot.CONSOLE.search(place)) and not re.search(r"//[a-z0-9]{20}\.supabase\.co$", place)
+
+
+def set_agents(key, sites, changes="ask", owner=False):
     """The owner lets agents use the named sites, or takes control back with an empty list.
     With "ask", every request that could change something waits for the owner. "every_page" also holds every page load."""
     if changes not in CHANGES:
@@ -205,6 +233,7 @@ def set_agents(key, sites, changes="ask"):
         if sites and profile["who"] == "owner":
             raise ValueError("This profile is only for you. Change who may use it first.")
         put_setting(db, KEY + key, value if sites else None)
+        put_setting(db, KEY + key + ":taken", owner and not sites)
     host.audit(profile["project"] or "owner", "browser_agents", profile=profile["name"], sites=", ".join(value["sites"]) or "none", changes=changes)
     return control(key)
 
@@ -371,7 +400,7 @@ class Browser:
             if reads and page and (request["url"] in self.expected or data.get("redirectedRequestId") in self.passed):
                 self.expected.discard(request["url"])
                 self.passed.append(data["requestId"])
-            elif self.gated and (not reads or acts(request["url"], data.get("resourceType"), page) or page and self.gated == "every_page"
+            elif self.gated and (self.gated != "consoles" or console(request["url"])) and (not reads or acts(request["url"], data.get("resourceType"), page) or page and self.gated == "every_page"
                                  and request["url"].startswith("http")):
                 self.held[data["requestId"]] = {"id": data["requestId"], "method": request["method"], "url": shown(request["url"]), "at": time.monotonic(),
                                                 "body": adm_live.clean(request.get("postData", "") or urllib.parse.urlsplit(request["url"]).query)[:300],
@@ -409,13 +438,15 @@ class Browser:
         origin = site(url)
         if not self.gated:
             self.live = True
+        elif self.gated == "consoles":
+            return
         elif rule == 1 and origin not in self.refused | self.opened:
             self.held.setdefault("live:" + origin, {"id": "live:" + origin, "method": "LIVE", "url": origin, "at": time.monotonic(), "frame": None,
                                                     "body": "A live connection. Once it is open, ADM cannot hold single messages."})
 
     def rules(self):
         kinds = ["websocket", "webtransport"]
-        found = [{"id": 1, "priority": 1, "action": {"type": "block" if self.gated else "allow"}, "condition": {"urlFilter": "*", "resourceTypes": kinds}}]
+        found = [{"id": 1, "priority": 1, "action": {"type": "block" if self.gated and self.gated != "consoles" else "allow"}, "condition": {"urlFilter": "*", "resourceTypes": kinds}}]
         found += [{"id": number, "priority": 2, "action": {"type": "allow"}, "condition": {"urlFilter": f"|{origin}/", "resourceTypes": kinds}}
                   for number, origin in enumerate(sorted(self.opened), 2)]
         script = "chrome.declarativeNetRequest.getSessionRules().then(old => chrome.declarativeNetRequest.updateSessionRules({removeRuleIds: old.map(r => r.id), addRules: %s})).then(() => 'set')"
@@ -665,14 +696,14 @@ class Sessions:
             browser.quit()
 
     def status(self, project, agent):
-        browser, window, given = self.items.get(project), self.windows.get(project), control(project)
+        browser, window, now = self.items.get(project), self.windows.get(project), given(project)
         about = lambda: {"profile": profiles.brief(project)}
         if window and window.poll() is None:
-            return {"state": "owner_window", "tabs": [], "dialog": None, "control": given, "held": 0 if agent else [], **about()}
+            return {"state": "owner_window", "tabs": [], "dialog": None, "control": now, "held": 0 if agent else [], **about()}
         if not browser or not browser.running():
-            return {"state": "closed", "tabs": [], "dialog": None, "control": given, "held": 0 if agent else [], **about()}
+            return {"state": "closed", "tabs": [], "dialog": None, "control": now, "held": 0 if agent else [], **about()}
         with contextlib.suppress(ValueError):  # allow() reports it to the agent that would act.
-            browser.gate(given)
+            browser.gate(now)
         browser.refresh()
         if time.monotonic() - browser.looked > 5 and not browser.dialogs.get(browser.active):
             with contextlib.suppress(ValueError):
@@ -684,25 +715,26 @@ class Sessions:
             chooser = browser.choosers.get(browser.active)
             files = list(reversed(browser.files.values()))[:20]
         if agent:
-            tabs = [{**tab, "url": shown(tab["url"])} for tab in tabs if site(tab["url"]) in given["sites"]]
-        return {"state": "open", "tabs": tabs, "dialog": dialog, "control": given, "size": browser.size, "held": len(held) if agent else held,
+            sites = given(project, agent)["sites"]
+            tabs = [{**tab, "url": shown(tab["url"])} for tab in tabs if listed(tab["url"], sites)]
+        return {"state": "open", "tabs": tabs, "dialog": dialog, "control": now, "size": browser.size, "held": len(held) if agent else held,
                 "file_wanted": {"multiple": chooser["multiple"]} if chooser else None, "downloads": files, **about()}
 
-    def allow(self, project, browser, operation, fields):
+    def allow(self, project, browser, operation, fields, agent=True):
         """Everything an agent does passes here before it starts, and again before it gets an answer."""
         window = self.windows.get(project)
         if window and window.poll() is None:
             raise ValueError("The owner is signing in. Work on something else.")
         if profiles.get(project)["who"] == "owner":
             raise ValueError("The owner keeps this browser profile to themselves.")
-        sites = control(project)["sites"]
+        sites = given(project, agent)["sites"]
         if not sites:
             raise ValueError(CONTROL)
         if operation in OWNER_ONLY:
             raise ValueError(f"Only the owner can use {operation}.")
-        if "url" in fields and site(address(fields["url"])) not in sites:
+        if "url" in fields and not listed(address(fields["url"]), sites):
             raise ValueError("This site is not on the list the owner gave you. Ask the owner to add it.")
-        if browser and browser.running() and not browser.gate(control(project)):  # Before the agent can cause anything.
+        if browser and browser.running() and not browser.gate(given(project, agent)):  # Before the agent can cause anything.
             raise ValueError("This Chrome cannot hold live connections for your approval, so agents cannot use it while changes wait for you. Update Google Chrome.")
         if operation in LEAVING:
             return
@@ -711,12 +743,12 @@ class Sessions:
         browser.refresh()
         if operation in ("select_tab", "close_tab"):
             url = next((t["url"] for t in browser.tabs.values() if t["id"] == fields["tab"]), "")
-            if site(url) not in sites:
+            if not listed(url, sites):
                 raise ValueError("This tab is not on the list the owner gave you.")
             return
         if browser.dialogs.get(browser.active):
             raise ValueError("The owner must answer the question on this page.")
-        if site(browser.current()) not in sites:
+        if not listed(browser.current(), sites):
             raise ValueError("This page is not on the list the owner gave you. Navigate to a listed site.")
         if browser.private():
             raise ValueError(WAIT)
@@ -736,7 +768,7 @@ class Sessions:
             if browser:
                 browser.frames.used = time.monotonic()
             if agent:
-                self.allow(project, browser, operation, fields)
+                self.allow(project, browser, operation, fields, agent)
                 profile = profiles.get(project)
                 host.audit(profile["project"], "browser_" + operation, by="agent", profile=profile["name"], site=site(fields.get("url") or (browser.current() if browser else "")))
             note = self.recorder and (browser and browser.active or "url" in fields) and self.recorder(project, "browser", operation, fields, agent, browser)
@@ -744,7 +776,7 @@ class Sessions:
             if note:
                 note()
             if agent and result is not None:
-                self.allow(project, self.items.get(project), operation, fields)
+                self.allow(project, self.items.get(project), operation, fields, agent)
             return self.status(project, agent) if result is None else result
 
     def act(self, project, browser, operation, fields, agent):
@@ -792,7 +824,7 @@ class Sessions:
         browser = self.items.get(project)
         if not browser or not browser.running():
             browser = self.items[project] = Browser(project)
-            if not browser.gate(control(project)) and agent:
+            if not browser.gate(given(project, agent or None)) and agent:
                 raise ValueError("This Chrome cannot hold live connections. Update Google Chrome.")
         if not agent:
             browser.expect(url)

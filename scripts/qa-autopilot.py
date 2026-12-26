@@ -115,6 +115,15 @@ def main():
             expect(page.get_by_text("Nothing to remove.")).to_be_visible(timeout=20000)
             assert [path.exists() for path in old] == [False, False, True], "only the newest stays"
             page.screenshot(path=options.out / "1-setup.png", full_page=True)
+            always = page.get_by_label("Always allow", exact=True)
+            always.get_by_role("button", name="Turn on for all projects").click()
+            ui.confirm(page)
+            expect(always.get_by_role("switch", name="Always allow for Mobile app")).to_be_checked(timeout=20000)
+            page.screenshot(path=options.out / "1b-always.png", full_page=True)
+            for switch in always.get_by_role("switch").all():
+                switch.click()
+                ui.confirm(page)
+                expect(switch).not_to_be_checked(timeout=20000)
             page.get_by_role("tab", name="Tasks").click()
             page.get_by_label("What should be done?").fill("Test the profile screen")
             page.get_by_label("Project of the task").select_option(fixture.mobile)

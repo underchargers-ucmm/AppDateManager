@@ -116,6 +116,7 @@
       "../worker/adm_logins.py": "worker/adm_logins.py",
       "../worker/adm_sign.py": "worker/adm_sign.py",
       "../worker/adm_setup.py": "worker/adm_setup.py",
+      "../worker/adm_always.py": "worker/adm_always.py",
       "../worker/adm_autopilot.py": "worker/adm_autopilot.py",
       "../worker/adm_chats.py": "worker/adm_chats.py",
       "../worker/adm_recover.py": "worker/adm_recover.py",

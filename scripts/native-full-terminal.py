@@ -377,6 +377,102 @@ def claude_code_job(base):
         storage.erase(place)
 
 
+def connector(base):
+    """Real connections to the throwaway ADM, the way a chat makes them."""
+    import asyncio
+    import adm_store as store
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    server = ROOT / "worker/mcp_server.py"
+
+    def connect(who, calls, chat=None, together=False):
+        """One connection. who is what ADM takes it for; None leaves that to macOS. chat is the code that a chat sends along."""
+        wrapper = base / f"chat-{who}.py"
+        wrapper.write_text(f"import runpy, sys\nsys.path.insert(0, {str(server.parent)!r})\nimport adm_caller\nadm_caller.tunnel_running = lambda: False\n"
+                           + (f"adm_caller.identify = lambda pid=None: {who!r}\n" if who else "")
+                           + f"sys.argv[0] = {str(server)!r}\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
+        env = {"ADM_DATA_DIR": str(store.ROOT), "ADM_NATIVE_TERMINAL": "off", "HOME": str(pathlib.Path.home()), "PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1",
+               "PYTHONPATH": os.environ.get("PYTHONPATH", "")}
+
+        async def ask():
+            params = StdioServerParameters(command=sys.executable, args=[str(wrapper), "--permission-profile", "work"], env=env)
+            async with stdio_client(params) as (receive, send), ClientSession(receive, send) as session:
+                await session.initialize()
+                call = lambda name, arguments: session.call_tool(name, {**({"chat": chat} if chat else {}), **arguments})
+                if together:
+                    return [answer.content[0].text for answer in await asyncio.gather(*(call(*item) for item in calls))]
+                return [(await call(*item)).content[0].text for item in calls]
+        return asyncio.run(asyncio.wait_for(ask(), 180))
+    return connect
+
+
+def always_allow(base):
+    """The switch "Always allow" for one project, over real connections and with macOS's own protection."""
+    import adm_always as always
+    import adm_full as full
+    import adm_host as host
+    import adm_permissions as permissions
+    import adm_storage as storage
+    import adm_store as store
+    place = HOME / f"adm-check-{os.getpid()}"
+    server, repo = base / "always-server", place / "copy"  # Like GitHub, the server is outside what the protection covers.
+    place.mkdir()
+    git = lambda where, *words: subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.invalid", "-C", str(where), *words], capture_output=True, text=True).stdout.strip()
+    git(place, "init", "-q", "-b", "main", str(server))
+    (server / "a.txt").write_text("one")
+    git(server, "add", "."), git(server, "commit", "-qm", "one"), git(place, "clone", "-q", str(server), str(repo))
+    git(repo, "config", "user.name", "T"), git(repo, "config", "user.email", "t@example.invalid")
+    with store.database() as db:
+        project, other = [store.save_project(db, {"name": name, "repo": str(path)})["id"] for name, path in (("Always check", repo), ("Asks as before", server))]
+        store.put_setting(db, host.KEY, {"enabled": True, "revision": 1})
+        store.put_setting(db, permissions.key("work"), {"revision": 1, "projects": {project: [], other: []}})
+        for item in (project, other):
+            store.put_setting(db, "development_access:" + item, {"profile": "full_development", "revision": 1})
+    seen, connect = full.adm_caller.tunnel_running, connector(base)
+    run = lambda command, target=project, **more: ("host_run", {"project": target, "command": command, "mode": "background", "cwd": str(HOME), **more})
+    waits, codes = "Waiting for the owner", []
+    chat = lambda: codes.append(re.search(r"\d+-[0-9a-f]{6}", connect("claude", [run("echo x")])[0])[0]) or codes[-1]
+    try:
+        check("the switch is off until you turn it on, and then Claude asks", not full.status()["enabled"] and waits in connect("claude", [run("echo x")], chat())[0])
+        always.configure([project], True, True)
+        done = connect("claude", [run("git checkout -q -b adm/x && echo two > b.txt && git add . && git commit -qm two && git checkout -q main && git merge -q adm/x && echo merged", cwd=str(repo)),
+                                  run("npm init -y >/dev/null && npm install --no-audit --no-fund is-odd >/dev/null 2>&1 && rm -rf node_modules package*.json && echo installed", cwd=str(repo)),
+                                  run("git push -q origin adm/x && echo pushed", cwd=str(repo))], chat())
+        check("one chat commits, merges, installs and pushes a branch without a question", all(word in text for word, text in zip(("merged", "installed", "pushed"), done)), answers=[text[-200:] for text in done])
+        check("another chat has it too", '"exit_code": 0' in connect("claude", [run("git status", cwd=str(repo))], chat())[0])
+        (server / "c.txt").write_text("three")
+        git(server, "add", "."), git(server, "commit", "-qm", "three"), git(server, "bundle", "create", "-q", str(place / "new.bundle"), "main")
+        (repo / "a.txt").write_text("my work")
+        sync = ("sync_checkout", {"project": project, "folder": str(repo), "source": str(place / "new.bundle"), "branch": "main"})
+        text = connect("claude", [sync], codes[1])[0]
+        check("a sync from a bundle works without a question and keeps uncommitted work", '"synced": true' in text and (repo / "c.txt").exists() and (repo / "a.txt").read_text() == "my work", answer=text[-300:])
+        (server / "a.txt").write_text("theirs")
+        git(server, "commit", "-qam", "four"), git(server, "bundle", "create", "-q", str(place / "new.bundle"), "main")
+        head, text = git(repo, "rev-parse", "HEAD"), connect("claude", [sync], codes[1])[0]
+        check("a conflict stops only that sync and changes nothing", '"synced": false' in text and "a.txt" in text and (repo / "a.txt").read_text() == "my work" and git(repo, "rev-parse", "HEAD") == head, answer=text[-300:])
+        held = connect("claude", [run(command) for command in ("git push origin main", "sudo ls", "vercel deploy --prod", "supabase db push")], codes[-1])
+        check("your list never runs by itself", all("call ask_owner once" in text for text in held), answers=[text[:140] for text in held])
+        (place / "keep.txt").write_text("keep")
+        connect("claude", [run(f"rm -f '{place}/keep.txt'")], codes[-1])
+        if sys.platform == "darwin":
+            check("deleting outside the project does not work", (place / "keep.txt").exists())
+        asked = connect("claude", [("ask_owner", {"project": project, "reason": "A check of the combined request.", "commands": ["git push origin main", "sudo ls"], "deletes": [str(place / "new.bundle")]})], codes[-1])[0]
+        import adm_policy as policy
+        rows = [row for row in policy.requests(project=project) if row["tool"] == "ask_owner"]
+        check("everything that needs you comes in one request with the reason", waits in asked and len(rows) == 1 and rows[0]["reason"] and "3. Deletes" in rows[0]["consequence"], request=rows and rows[0]["consequence"])
+        check("ChatGPT, other programs and other projects still wait for you", all(waits in connect(who, [run("echo x")])[0] for who in ("tunnel", None)) and waits in connect("claude", [run("echo x", other)], codes[-1])[0])
+        full.adm_caller.tunnel_running = seen
+        always.configure([project], False, True)
+        check("after you turn it off, Claude asks again", waits in connect("claude", [run("echo different")], codes[-1])[0])
+    finally:
+        full.adm_caller.tunnel_running = seen
+        always.configure([project, other], False, True)
+        import adm_chats
+        for item in codes:
+            storage.erase(adm_chats.place("chat:" + item))
+        storage.erase(place)
+
+
 def chat_task(base):
     """A long task the way your Claude chat does it, without Claude: this script asks for the same tools over the same kind of connection."""
     import asyncio
@@ -415,26 +511,7 @@ def chat_task(base):
     seen = full.adm_caller.tunnel_running
     without_tunnel()
     full._tunnel.clear()
-    server = ROOT / "worker/mcp_server.py"
-
-    def connect(who, calls, chat=None, together=False):
-        """One connection. who is what ADM takes it for; None leaves that to macOS. chat is the code that a chat sends along."""
-        wrapper = base / f"chat-{who}.py"
-        wrapper.write_text(f"import runpy, sys\nsys.path.insert(0, {str(server.parent)!r})\nimport adm_caller\nadm_caller.tunnel_running = lambda: False\n"
-                           + (f"adm_caller.identify = lambda pid=None: {who!r}\n" if who else "")
-                           + f"sys.argv[0] = {str(server)!r}\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
-        env = {"ADM_DATA_DIR": str(store.ROOT), "ADM_NATIVE_TERMINAL": "off", "HOME": str(pathlib.Path.home()), "PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1",
-               "PYTHONPATH": os.environ.get("PYTHONPATH", "")}
-
-        async def ask():
-            params = StdioServerParameters(command=sys.executable, args=[str(wrapper), "--permission-profile", "work"], env=env)
-            async with stdio_client(params) as (receive, send), ClientSession(receive, send) as session:
-                await session.initialize()
-                call = lambda name, arguments: session.call_tool(name, {**({"chat": chat} if chat else {}), **arguments})
-                if together:
-                    return [answer.content[0].text for answer in await asyncio.gather(*(call(*item) for item in calls))]
-                return [(await call(*item)).content[0].text for item in calls]
-        return asyncio.run(asyncio.wait_for(ask(), 180))
+    connect = connector(base)
     run = lambda command, target=project, **more: ("host_run", {"project": target, "command": command, "mode": "background", **more})
     waits = "Waiting for the owner"
     code = lambda text: (re.search(r"\d+-[0-9a-f]{6}", text) or [""])[0]
@@ -561,7 +638,7 @@ if __name__ == "__main__":
     again = sys.argv[2:] == ["failed"]
     parts = {"the switch": lambda: switch(base), "a task from your Claude chat": lambda: chat_task(base), "worker tests": lambda: tests(FAILED)} if again else {
              "tunnel": lambda: tunnel(base), "connections": connections, "protection": protection, "commands": lambda: commands(base), "the switch": lambda: switch(base), "signature": lambda: signature(base),
-             "Touch ID": touch_id, "a task from your Claude chat": lambda: chat_task(base), "worker tests": tests, **({"Claude Code": lambda: claude_code_job(base)} if sys.argv[2:] else {})}
+             "Touch ID": touch_id, "Always allow": lambda: always_allow(base), "a task from your Claude chat": lambda: chat_task(base), "worker tests": tests, **({"Claude Code": lambda: claude_code_job(base)} if sys.argv[2:] else {})}
     skipped = [] if sys.argv[2:] == ["claude-code"] else ["Claude Code: its sign-in and its real job. It is optional and off."]
     commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     macos = subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip()

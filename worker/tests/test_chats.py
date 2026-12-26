@@ -44,7 +44,7 @@ class WhoTests(ChatCase):
             with self.assertRaisesRegex(ValueError, r"This chat's code is \d+-[0-9a-f]{6}"):
                 mcp.begin("host_run", {"project": self.a}, given, "claude-ai")
         self.assertEqual(mcp.begin("host_list", {"project": self.a}, None, "claude-ai")[0]["id"], None)  # Looking works at once.
-        who, _ = mcp.begin("host_run", {"project": self.a}, self.one + " Testing the login", "claude-ai")
+        who, _, _ = mcp.begin("host_run", {"project": self.a}, self.one + " Testing the login", "claude-ai")
         self.assertEqual(who["id"], "chat:" + self.one)
         self.assertEqual(chats.title(who["id"]), f"Chat {self.one.split('-')[0]} (Testing the login)")
 
@@ -137,6 +137,14 @@ class TurnTests(ChatCase):
         self.use(self.two, "host_file_operation", operation="copy", path=str(self.repo / "src"), destination=str(self.work / "copy"))
         with self.assertRaisesRegex(chats.Busy, "worktree add"):
             self.use(self.two, "host_run", command="npm test", cwd=str(self.repo))
+
+    def test_a_call_that_only_waits_for_the_owner_takes_nothing(self):
+        self.use(self.one, "control_device", device="avd:Shared-D", operation="click")
+        for device in ("avd:Shared-D", "avd:Shared-E"):
+            with self.call("control_device", self.one, project=self.a, device=device, operation="click"):
+                chats.guard(self.a, "control_device", {"device": device, "operation": "click"})
+                chats.not_run()
+        self.assertEqual(self.holds("chat:" + self.one), ["device:avd:Shared-D"])
 
     def test_the_home_folder_belongs_to_nobody(self):
         for chat in (self.one, self.two):

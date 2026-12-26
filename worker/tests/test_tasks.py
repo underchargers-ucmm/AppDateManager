@@ -30,7 +30,7 @@ class TaskCase(Case):
     def call(self, name, chat=None, **arguments):
         """One tool call, the way mcp_server.begin() prepares it."""
         with patch.object(mcp.autopilot, "MINE", {}):
-            who, task = mcp.begin(name, arguments, chat or self.chat, "claude-ai")
+            who, task, _ = mcp.begin(name, arguments, chat or self.chat, "claude-ai")
         tokens = tasks.CHAT.set(task), chats.NOW.set(who)
         try:
             yield
@@ -165,7 +165,7 @@ class ConnectionTests(Case):
         self.replace(native, "HOME", self.home)
         native.chat_task(self.base)
         self.assertEqual([row for row in native.results if not row["passed"]], [])
-        self.assertEqual(len(native.results), 19)
+        self.assertEqual(len(native.results), 20)
         self.assertEqual(list((self.home / "ADM-Jobs").iterdir()), [])
 
 

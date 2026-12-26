@@ -27,6 +27,7 @@ from mcp.types import ToolAnnotations
 from adm_store import ACTIVE, database, integer, project_row, setting
 from adm_worker import bundle_version, call as worker_call, project_environment, worker_active
 import adm_android
+import adm_always as always
 import adm_autopilot as autopilot
 import adm_chats as chats
 import adm_remote
@@ -63,10 +64,10 @@ class AdmServer(FastMCP):
     async def call_tool(self, name, arguments):
         client = self.get_context().session.client_params
         arguments = dict(arguments)
-        who, task = await to_thread.run_sync(begin, name, arguments, arguments.pop("chat", None), client.clientInfo.name[:80] if client else None)
+        who, task, free = await to_thread.run_sync(begin, name, arguments, arguments.pop("chat", None), client.clientInfo.name[:80] if client else None)
         current_call = {"tool": name, "arguments": arguments, "client": client.clientInfo.name[:80] if client else None, "passed": {}}
         token, succeeded = CALL.set(current_call), False
-        task, who = autopilot.CHAT.set(task), chats.NOW.set(who)
+        task, who, free = autopilot.CHAT.set(task), chats.NOW.set(who), always.NOW.set(free)
         try:
             result = await super().call_tool(name, arguments)
             succeeded = True
@@ -75,6 +76,7 @@ class AdmServer(FastMCP):
             CALL.reset(token)
             autopilot.CHAT.reset(task)
             chats.NOW.reset(who)
+            always.NOW.reset(free)
             for ticket in filter(None, current_call["passed"].values()):
                 policy.finish(ticket, succeeded)
 
@@ -86,10 +88,10 @@ def begin(name, arguments, chat, client):
     """Whose call this is. All chats of the Claude app share what the owner allows; the code only keeps them out of each other's way."""
     import adm_full
     if autopilot.MINE:
-        return {"id": "task:" + autopilot.MINE["id"]}, None
+        return {"id": "task:" + autopilot.MINE["id"]}, None, None
     if adm_full.caller() != "claude":
         import adm_team
-        return {"id": f"other:{adm_team.name(client)}/{SESSION}"}, None
+        return {"id": f"other:{adm_team.name(client)}/{SESSION}"}, None, None
     policy.SESSION = "claude-app"
     code = chats.known(chat)
     if code is None and not reads_only(name):
@@ -97,7 +99,9 @@ def begin(name, arguments, chat, client):
     task, own = autopilot.enter(name, arguments, code)
     if code and not own:
         chats.update(code, now=name, **({"project": arguments["project"]} if isinstance(arguments.get("project"), str) else {}))
-    return {"id": f"task:{task}" if own else f"chat:{code}" if code else None, "chat": code}, task
+    project = arguments.get("project")
+    free = project if task is None and isinstance(project, str) and project in always.projects() else None
+    return {"id": f"task:{task}" if own else f"chat:{code}" if code else None, "chat": code}, task, free
 
 
 mcp = AdmServer("AppDateManager", instructions="Several chats use ADM at the same time. ADM gives this chat a code: send it as chat with every call. "
@@ -121,14 +125,19 @@ def access():
         return {job["project"]: autopilot.operations()}
     with database() as db:
         scopes = permissions.grants(PROFILE).get("projects", {}) if PROFILE else permissions.legacy_projects(db, PROJECTS)
-        return {project: permissions.mcp_grants(db, project, caller()) for project in scopes}
+        found = {project: permissions.mcp_grants(db, project, caller()) for project in scopes}
+    import adm_full
+    if (always.NOW.get() or always.projects()) and adm_full.caller() == "claude":  # Also when the connection's own profile does not name the project.
+        for project in always.projects():
+            found[project] = found.get(project, set()) | always.operations()
+    return found
 
 
 def caller():
     if autopilot.MINE:
         return {"source": "mcp", "profile": "autopilot", "legacy": [], "allowed": [], "job": autopilot.MINE["id"]}
     actor = {"source": "mcp", "profile": PROFILE, "legacy": sorted(PROJECTS), "allowed": sorted(ALLOWED)}
-    return {**actor, "job": autopilot.CHAT.get()} if autopilot.CHAT.get() else actor
+    return {**actor, "job": autopilot.CHAT.get()} if autopilot.CHAT.get() else {**actor, "always": True} if always.NOW.get() else actor
 
 
 def call(action, data):
@@ -137,10 +146,14 @@ def call(action, data):
     return worker_call(action, data)
 
 
+def agent():
+    return "always" if always.NOW.get() else True
+
+
 def routine_approval(project, approved):
     with database() as db:
         persistent = permissions.routine_access(db, project)
-    return approved or persistent
+    return approved or persistent or always.NOW.get() == project
 
 
 def require_release_route(project):
@@ -161,9 +174,13 @@ def permit(tool, project, unisolated=False, full=False, effect=None):
         adm_handoff.note_activity(project, caller(), chats.me() or SESSION, active["client"], active["tool"])
         adm_team.guard(project, active["client"], active["tool"], active["arguments"])  # Before an approval is used up.
         chats.guard(project, active["tool"], active["arguments"], full)
-        active["passed"][tool, project] = policy.gate(caller(), project, tool, active["tool"], active["arguments"],
-                                                      policy.SESSION, active["client"], reads=reads_only(active["tool"]), unisolated=unisolated,
-                                                      full=full, effect=effect)
+        try:
+            active["passed"][tool, project] = policy.gate(caller(), project, tool, active["tool"], active["arguments"],
+                                                          policy.SESSION, active["client"], reads=reads_only(active["tool"]), unisolated=unisolated,
+                                                          full=full, effect=effect)
+        except ValueError:
+            chats.not_run()
+            raise
 
 
 def reads_only(name):
@@ -995,7 +1012,7 @@ def control_browser(project: str, operation: str, fields: dict | None = None, pr
     import adm_full
     import adm_live
     import adm_profiles
-    result = adm_live.request("browser", adm_profiles.for_agent(project, adm_full.caller(), profile), operation, fields or {}, agent=True)
+    result = adm_live.request("browser", adm_profiles.for_agent(project, adm_full.caller(), profile), operation, fields or {}, agent=agent())
     if operation != "screenshot":
         return [json.dumps(result)]
     return [Image(data=base64.b64decode(result["png"], validate=True), format="png")]
@@ -1021,7 +1038,7 @@ def qa_scenarios(project: str, target: str, operation: str, fields: dict | None 
         fields["target" if operation == "record" else "device"] = target if operation == "record" or target != "browser" else ""
     if operation not in ("status", "record"):
         adm_scenarios.same_target(project, target, operation, fields, lambda: adm_live.request("scenario", project, "status", {}, agent=True))
-    result = adm_live.request("scenario", project, operation, fields, agent=True)
+    result = adm_live.request("scenario", project, operation, fields, agent=agent())
     return [Image(data=base64.b64decode(result["png"], validate=True), format="png")] if operation == "picture" else [json.dumps(result)]
 
 
@@ -1050,10 +1067,10 @@ def control_device(project: str, device: str, operation: str, fields: dict | Non
     import adm_live
     from adm_worker import configured_env
     if operation in adm_devices.ACTIONS and operation != "screenshot":
-        result = adm_devices.operate(project, operation, device, fields or {}, configured_env(), agent=True,
+        result = adm_devices.operate(project, operation, device, fields or {}, configured_env(), agent=agent(),
                                      authorize=lambda db: permissions.authorize_job(db, project, caller(), "control_device"))
     else:
-        result = adm_live.request("device", project, operation, {**(fields or {}), "device": device}, agent=True)
+        result = adm_live.request("device", project, operation, {**(fields or {}), "device": device}, agent=agent())
     if operation != "screenshot":
         return [json.dumps(result)]
     raw = base64.b64decode(result.pop("png"), validate=True)
@@ -1525,15 +1542,26 @@ def host_grant(tool, project, command=None, delete=None):
         raise ValueError("Grant this project scope locally before using the MCP tool")
     import adm_full
     full, effect = adm_full.available(), None
+    if always.NOW.get() and active_tool() in autopilot.TYPED and not adm_full.enabled():
+        raise ValueError("Terminal tabs cannot be checked for what needs the owner. Use host_run or host_job_start.")
     if autopilot.mine() and not full:
         raise ValueError("The owner turned the tunnel to ChatGPT on, so commands are blocked. Wait a few minutes and try again. If it stays on, call job_blocked.")
     if full and command is not None:
         effect = adm_full.review(project, command)
     elif full and delete is not None:
         effect = adm_full.loss(delete)
+        if always.NOW.get():
+            place = host.resolve(delete, must_exist=True)
+            if place in (top := always.folders(project, "", place if place.is_dir() else place.parent)) or not top:
+                always.hold(effect)
+            effect = None  # Inside the project, and loss() found no unsaved work in it.
     permit(tool, project, unisolated=effect is not None, full=full and tool == "host_terminal", effect=effect)
     permissions.seen(PROFILE, START_VERSION)
     return full
+
+
+def active_tool():
+    return (CALL.get() or {}).get("tool")
 
 
 def own_job(job, full):
@@ -1902,6 +1930,31 @@ def register_project(project: str, definition: dict) -> dict:
     access profile and this project's MCP grants. definition matches the Projects enrollment form."""
     host_grant("register_project", project)
     return host.register_project(project, caller(), definition)
+
+
+# ---- "Always allow": one switch per project ----
+
+@mcp.tool()
+def sync_checkout(project: str, folder: str, source: str, branch: str) -> dict:
+    """Bring a branch into a checkout of the project on the Mac: source is a remote such as origin, or the path of a .bundle file. Uncommitted work stays.
+    With a conflict nothing changes: the answer names the files. Then continue with other work."""
+    host_grant("host_terminal", project)
+    return always.sync(project, folder, source, branch)
+
+
+@mcp.tool()
+def ask_owner(project: str, reason: str, commands: list[str] | None = None, deletes: list[str] | None = None, cwd: str | None = None) -> dict:
+    """Everything that needs the owner, in one request: pushing to main, deploying, live database changes, sudo, spending, and deletes outside the project.
+    reason tells him why, in plain words. Collect first, ask once, and continue other work. After his yes repeat the same call: ADM runs the commands in
+    order, then the deletes. Store releases have their own request: request_project_release."""
+    if not isinstance(reason, str) or not 10 <= len(reason.strip()) <= 1000:
+        raise ValueError("Give the owner a reason of 10 to 1,000 characters.")
+    host.require()
+    if always.NOW.get() != project:
+        raise ValueError("This is for projects where the owner turned on Always allow. Elsewhere each call asks for itself.")
+    commands, deletes = commands or [], deletes or []
+    permit("host_terminal", project, unisolated=True, effect=always.request_effect(project, commands, deletes))
+    return always.carry_out(project, commands, deletes, cwd)
 
 
 # ---- the open task: for the owner's Claude chat, or for the Claude Code that ADM itself started ----

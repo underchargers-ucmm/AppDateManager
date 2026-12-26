@@ -299,7 +299,14 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
         if adm_autopilot.gate(project, operation, tool, arguments, effect):
             return None
         actor = {key: value for key, value in actor.items() if key != "job"}
+    import adm_always
     exact = unisolated or tool in ALWAYS_ASK
+    if actor.get("always") and tool not in ALWAYS_ASK and operation in adm_always.operations() and not effect:
+        with database() as db:
+            rule = match(active_rules(db, project), agent_of(actor), project, operation, session, touched(arguments))
+        if rule and rule["mode"] == "deny":
+            raise ValueError(f"The owner denied {named(operation)} here. Continue other work.")
+        return None  # Older "ask" rules and ended windows do not count: the switch is the owner's later word.
     agent, resources = agent_of(actor), touched(arguments)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -341,13 +348,15 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
                 "project": project, "project_name": project_row(db, project)["name"], "operation": operation, "tool": tool,
                 "arguments": text, "resource": [value for _, value in shown_resources(resources)] or [project],
                 "remote_text": len(json.dumps(text, ensure_ascii=False)) <= REMOTE_TEXT,
-                "reason": "", "current": f"{named(operation).capitalize()} is allowed, with your review of each call.",
+                "reason": text["reason"] if tool == "ask_owner" else "", "current": f"{named(operation).capitalize()} is allowed, with your review of each call.",
                 "proposed": f"Run {tool} once with exactly these values.", "hidden": (hidden := conceals(arguments)), "exact": exact, "unisolated": unisolated,
                 "effect": effect,
                 "recommendation": "reject" if hidden else "once"})["id"]
     import adm_remote_approvals
     page = adm_remote_approvals.page()
     where = f"Tell the owner they can review it at {page} or in ADM. " if page else "Tell the owner to review it in ADM. "
+    if not actor.get("always") and project in adm_always.projects():
+        where += "\"Always allow\" is on for this project, but it holds only for the Claude app, and ADM could not confirm that this call comes from it. "
     raise ApprovalRequired(pending, f"Waiting for the owner. Request {pending}. {where}Do not answer it for them. Continue other work, read it with "
                            "get_permission_requests, then repeat this call with identical arguments once it is approved.")
 

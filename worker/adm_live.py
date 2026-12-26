@@ -84,7 +84,7 @@ def answer(client, managers, port, token):
             if not raw or len(raw) > 65536:
                 raise ValueError("Invalid request length")
             data = json.loads(raw)
-            result = managers[data["kind"]].operate(data["project"], data["operation"], data["fields"], agent=data["agent"] is not False)
+            result = managers[data["kind"]].operate(data["project"], data["operation"], data["fields"], agent=data["agent"] if data["agent"] in (False, "always") else True)
             if data["agent"] is False and result.get("state") == "open":
                 key = managers[data["kind"]].key(data["project"], data["fields"])
                 result["view"] = f"http://127.0.0.1:{port}/video/{token}/" + urllib.parse.quote(f"{data['kind']}-{key}", safe="")

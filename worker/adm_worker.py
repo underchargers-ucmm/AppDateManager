@@ -1276,7 +1276,7 @@ LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mo
                       "full_terminal_tab", "autopilot_status", "autopilot_start", "autopilot_stop", "autopilot_remove",
                       "autopilot_setup", "autopilot_setup_act", "autopilot_setup_save", "autopilot_rehearse",
                       "space_list", "space_remove", "autopilot_login_accept",
-                      "autopilot_enable", "autopilot_resume", "autopilot_chat_stop", "autopilot_chat_allow")
+                      "autopilot_enable", "autopilot_resume", "autopilot_chat_stop", "autopilot_chat_allow", "always_status", "always_set")
 
 
 def local_host_action(action, data):
@@ -1289,6 +1289,9 @@ def local_host_action(action, data):
     if action == "host_access_set":
         return adm_host.configure(data.get("enabled"), data.get("confirmed"), data.get("revision"),
                                   data.get("default_profile", "full_development"), data.get("terminal_mode"))
+    if action in ("always_status", "always_set"):
+        import adm_always
+        return adm_always.status() if action == "always_status" else adm_always.configure(data.get("projects"), data.get("on"), data.get("confirmed"))
     if action in ("space_list", "space_remove"):
         import adm_storage
         return adm_storage.surplus() if action == "space_list" else adm_storage.remove(data.get("digest"), data.get("confirmed"))
@@ -1973,7 +1976,7 @@ def call(action, data):
             return {"opened": True}
         if action == "web_browser_agents":
             import adm_web
-            return adm_web.set_agents(data["profile"], data["sites"], data.get("changes", "ask"))
+            return adm_web.set_agents(data["profile"], data["sites"], data.get("changes", "ask"), owner=True)
         if action == "web_browser_choose":
             return adm_live.request("browser", data["profile"], "upload", {"paths": choose_files(data.get("multiple") is True)})
         return adm_live.request("browser", data["profile"], data["operation"], data["fields"])
@@ -1989,7 +1992,7 @@ def call(action, data):
         if action == "devices_assign":
             return devices.assign(data["project"], data["devices"], configured_env())
         if action == "devices_agents":
-            return devices.set_agents(data["project"], data["allowed"])
+            return devices.set_agents(data["project"], data["allowed"], owner=True)
         return devices.operate(data["project"], data["operation"], data["device"], data.get("fields", {}), configured_env())
     if action=="diagnostic_history":
         import adm_device_lab as lab

@@ -578,6 +578,36 @@ class BrowserTests(unittest.TestCase):
             finally:  # Inside the isolated state. Outside it, this would reach the real ADM.
                 live.request("browser", self.project, "close", {})
 
+    def test_always_allow_opens_the_browser_to_claude_only_and_holds_what_is_live(self):
+        import adm_always as always
+        import adm_setup as setup
+        with store.database() as db:
+            store.put_setting(db, always.KEY, {self.project: {"since": 1}})
+        claude = lambda operation, **fields: self.sessions.operate(self.project, operation, fields, agent="always")
+        press = lambda name: claude("click_element", ref=next(e["ref"] for e in claude("inspect")["elements"] if e["name"] == name))
+        changed = lambda: [row for row in Site.changes if row == "button"]
+        Site.changes.clear()
+        claude("open", url=self.url + "/act")
+        self.title("Act")
+        press("Continue")  # Nobody said yet that this is a test backend.
+        time.sleep(1)
+        self.assertEqual((changed(), claude("status")["held"]), ([], 1))
+        self.sessions.items[self.project].decide(next(iter(self.sessions.items[self.project].held)), False)
+        setup.save(self.project, backend="test")
+        claude("reload")
+        self.title("Act")
+        press("Continue")
+        deadline = time.monotonic() + 10
+        while not changed() and time.monotonic() < deadline:
+            time.sleep(.1)
+        self.assertEqual(len(changed()), 1)
+        with patch.object(web, "console", lambda url: True):  # The same button, on a site that manages live things.
+            press("Continue")
+            time.sleep(1)
+        self.assertEqual(len(changed()), 1)
+        with self.assertRaisesRegex(ValueError, "owner has control"):
+            self.agent("screenshot")
+
     def test_upgrading_grants_nobody_the_browser(self):
         self.assertIn("control_browser", permissions.OPERATIONS)
         self.assertNotIn("control_browser", permissions.FULL | permissions.ROUTINE)

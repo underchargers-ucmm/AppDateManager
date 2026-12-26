@@ -139,6 +139,35 @@ export function Tasks({projects, project, setup}: {projects: Project[]; project?
   </>;
 }
 
+type Always = {projects: {id: string; name: string; on: boolean; since: number | null}[]; host_access: boolean};
+
+function AlwaysAllow() {
+  const [status, setStatus] = useState<Always>();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const load = useCallback(async () => setStatus(await adm<Always>('always_status')), []);
+  const error = usePolling(load, 5000);
+  const change = async (projects: string[] | null, on: boolean, name: string) => {
+    if (!await confirmAction(on ? `Always allow normal development on ${name}? Every Claude chat can then run commands, sync, commit, build, test and use devices and the browser there without asking, with no end date. `
+      + 'ADM still asks for pushing to main, deploying, live database changes, store releases, sudo, spending and deleting outside the project. ChatGPT and other programs do not get this.'
+      : `Turn Always allow off for ${name}? Commands that run under it stop, and Claude asks again.`)) return;
+    setBusy(true); setProblem('');
+    try {setStatus(await adm<Always>('always_set', {projects, on, confirmed: true})); actionFeedback(on ? 'Always allow is on.' : 'Always allow is off.');}
+    catch (reason) {setProblem(String(reason));} finally {setBusy(false);}
+  };
+  if (!status) return <section className="panel"><p role="status">{error || 'Loading…'}</p></section>;
+  return <section className="panel" aria-label="Always allow">
+    <div className="section-heading"><h3>Always allow</h3>
+      {status.projects.some(row => !row.on) && <button className="primary" disabled={busy} onClick={() => void change(null, true, 'all projects')}>Turn on for all projects</button>}</div>
+    <p className="muted">Normal development without questions, from every Claude chat. It has no time limit, and stays on after restarts and updates. Only you turn it off, here.</p>
+    {(problem || error) && <p className="error" role="alert">{problem || error}</p>}
+    {!status.host_access && <p className="error" role="alert">ADM's access to this Mac is off, so Claude still cannot work. Turn it on in Settings.</p>}
+    {status.projects.map(row => <div className="setting-row" key={row.id}>
+      <div><b>{row.name}</b><small>{row.on ? `On since ${stamp(row.since ?? 0)}` : 'Off: Claude asks'}</small></div>
+      <button role="switch" aria-checked={row.on} aria-label={'Always allow for ' + row.name} disabled={busy} onClick={() => void change([row.id], !row.on, row.name)}>{row.on ? 'Turn off' : 'Turn on'}</button></div>)}
+  </section>;
+}
+
 function Optional() {
   const [on, setOn] = useState<boolean>();
   const [error, setError] = useState('');
@@ -210,6 +239,7 @@ export function TaskSetup({projects, project}: {projects: Project[]; project?: P
   const items = status.items.filter(item => !item.project || shown.some(row => row.id === item.project));
   const test = project ?? projects[0];
   return <>
+    <AlwaysAllow/>
     <section className="panel" aria-label="Task setup">
       <div className="section-heading"><ModuleTitle topic="Task setup" icon="Shield"/><Mark state={status.ready ? 'ok' : 'todo'}/></div>
       {(problem || error) && <p className="error" role="alert">{problem || error}</p>}

@@ -1,8 +1,13 @@
 # Changelog
 
-## 0.8.0 — Long tasks from the Claude chat (in development, not installed)
+## 0.8.0 — Always allow, and long tasks from every Claude chat (in development, not installed)
 
 One version with everything below that is not installed yet.
+
+- Always allow: one switch per project, or one click for all, under Tasks, Setup. Every Claude chat then does normal development there without asking. It has no end date and depends on nothing that expires: not on an approval, a session, a version or the full terminal. Only the owner turns it off.
+- It still asks for pushing to main, deploying, live databases, store releases, sudo, spending and deleting outside the project, in one request with the reason.
+- Syncing from GitHub or a bundle keeps uncommitted work. A conflict stops only that sync, and nothing changes.
+- The tunnel and other programs never get it, by macOS signature. It keeps working while the tunnel runs.
 
 - Tasks: the owner starts a long task in ADM, for one project and for a time he chooses. Any Claude chat then works on it without approvals. Several tasks run at the same time. The full terminal goes off for a task when it ends, is stopped, or its time is over, and stays on for the others.
 - Every chat of the Claude app can use all of ADM. What the owner allows holds for all of them. ADM gives each chat a code by itself, so it can tell them apart.

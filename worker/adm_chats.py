@@ -214,6 +214,8 @@ def needs(tool, project, given, full=False):
     elif tool in WORKSPACE:
         import adm_files
         takes.append(("folder", str(adm_files.directory(project))))
+    elif tool == "sync_checkout":
+        takes += [("folder", place) for place in [folder(str(given.get("folder") or ""))] if place]
     elif tool in ("host_write", "host_file_operation"):
         places = [given.get("path") if tool == "host_write" or operation not in ("hash", "copy", "archive", "extract") else None, given.get("destination")]
         takes += [("folder", place) for place in map(folder, filter(None, places)) if place]
@@ -366,6 +368,8 @@ def guard(project, tool, arguments, full=False):
         return
     if tool in CANCEL:
         return own(tool, arguments.get("job"), holder)
+    with database() as db:
+        before = {key for key, row in setting(db, HELD, {}).items() if row["by"] == holder}
     takes, looks = needs(tool, project, arguments, full)
     command = arguments.get("command") or arguments.get("text") or ""
     if tool in COMMANDS and command:
@@ -383,6 +387,16 @@ def guard(project, tool, arguments, full=False):
         time.sleep(.5)
     row = NOW.get()
     row["uses"] = [":".join(want) for want in [*takes, *looks]]
+    row["new"] = [key for key in row["uses"] if key not in before]
+
+
+def not_run():
+    """The call waits for the owner or was refused, so what it took a moment ago is free again."""
+    row = NOW.get() or {}
+    if new := row.pop("new", None):
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            put_setting(db, HELD, {key: value for key, value in setting(db, HELD, {}).items() if key not in new or value["by"] != row["id"]})
 
 
 def own(tool, job, holder):

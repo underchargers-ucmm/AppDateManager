@@ -154,6 +154,9 @@ def enter(name, arguments, chat):
         remember(own["id"], name, arguments)
         return own["id"], True
     found = [saved for saved in every.values() if saved.get("until") and saved["state"] == "running" and project == saved["project"]]
+    import adm_always
+    if project in adm_always.projects():  # That has no limit of time, and asks for what a task would refuse.
+        return None, False
     return max(found, key=lambda saved: saved["until"])["id"] if found and name not in CHAT_TOOLS else None, False
 
 

@@ -16,6 +16,7 @@ import subprocess
 import time
 import uuid
 
+import adm_always as always
 import adm_autopilot as autopilot
 import adm_caller
 import adm_chats as chats
@@ -52,6 +53,8 @@ def tunnel():
 
 def require(db):
     """A job that the owner started has the full terminal for as long as it runs."""
+    if always.NOW.get():  # Checked for this call: the Claude app itself, so a tunnel beside it changes nothing.
+        return host.require(db)
     if autopilot.mine():
         host.require(db)
     elif not config(db)["enabled"]:
@@ -90,6 +93,8 @@ def caller():
 
 def available():
     """Claude only. ChatGPT connects through the tunnel, and anything unclear counts as unknown."""
+    if always.NOW.get():
+        return True
     if autopilot.mine():
         return not tunnel()
     return enabled() and caller() == "claude"
@@ -98,7 +103,7 @@ def available():
 def folders(db, project):
     """Where this project's files may be deleted: its verified agent terminal folders, and those the owner added."""
     chosen = [*scoped.config(db, project)["folders"], *config(db)["folders"].get(project, [])]
-    if autopilot.mine():  # Git replaces its own files, so without the project's checkout a task could not even commit.
+    if autopilot.mine() or always.NOW.get() == project:  # Git replaces its own files, so without the project's checkout a task could not even commit.
         chosen.append(checkout(db, project))
     return [path for path in dict.fromkeys(map(pathlib.Path, filter(None, chosen))) if path.is_dir() and path.resolve() == path]
 
@@ -159,7 +164,7 @@ def configure(on, chosen, revision, confirmed):
 
 def stop_all():
     for row in host.jobs(200):
-        if row.get("full") and row["state"] in host.LIVE:
+        if row.get("full") and not row.get("always") and row["state"] in host.LIVE:
             with contextlib.suppress(ValueError, OSError):
                 host.cancel_job("owner", row["id"])
 
@@ -227,17 +232,20 @@ def checked(argv, name):
     return argv
 
 
-def review(project, command):
+def review(project, command, guarded=True):
     """None when the command may start now, or the effect that the owner must approve first. Discarding unsaved work is refused."""
     if autopilot.mine():
         autopilot.review(command)
     if DISCARD.search(command):
         with database() as db:
-            places = [*folders(db, project), *own(project)]
+            places = [*folders(db, project), *own(project), *(always.folders(project, command, host.HOME) if always.NOW.get() else [])]
         for repo in filter(None, map(repository, places)):
             if changes(repo):
                 raise ValueError(f"{repo} has unsaved work that this command could discard. Commit it first.")
-    return next((effect for pattern, effect in ASK if pattern.search(command)), None)
+    found = next((effect for pattern, effect in ASK if pattern.search(command)), None)
+    if guarded and always.NOW.get() and (what := " ".join(filter(None, [always.effect(command), found]))):
+        always.hold(what)
+    return found
 
 
 # ---- unsaved work ----
@@ -264,10 +272,10 @@ def changes(repo):
     return lines + ([f"{int(local)} commits that are on no remote"] if local.isdigit() and int(local) else [])
 
 
-def keep_unsaved(project):
+def keep_unsaved(project, more=()):
     """Copy uncommitted work and unpushed commits into ADM's private state before a command runs. Ignored files are not included."""
     with database() as db:
-        places = [*folders(db, project), *own(project)]
+        places = [*folders(db, project), *own(project), *more]
     notes = []
     for repo in dict.fromkeys(filter(None, map(repository, places))):
         index = None
@@ -330,6 +338,8 @@ def start(project, command, cwd=None, name="", shell_name="zsh", env=None, timeo
     place = pathlib.Path(cwd).expanduser() if cwd else (places or [host.HOME])[0]
     if not place.is_absolute() or not place.is_dir() or host.within(place, ROOT) and not any(host.within(place, item) for item in own(project)):
         raise ValueError("Choose an existing folder outside ADM's private state.")
+    more = always.folders(project, command, place) if always.NOW.get() else []
+    places = [*dict.fromkeys([*places, *more])]
     variables = host.environment(env)
     plain = program(command, variables)
     if plain and env and {name for name in env if name in ("PATH", "HOME") or name.startswith("DYLD_")}:
@@ -338,10 +348,10 @@ def start(project, command, cwd=None, name="", shell_name="zsh", env=None, timeo
         import adm_logins
         variables.update(adm_logins.environment(project, command))  # Not into env: that is saved with the command.
     argv = checked(*plain) if plain else sandbox.full([host.shell(shell_name), "-lc", command], [*places, *([mine] if mine else [])], own(project), autopilot.SIGN_INS if job else (), closed_ := chats.closed(chats.me()))
-    notes = keep_unsaved(project)
+    notes = keep_unsaved(project, more)
     if not plain and (other := next((item for item in closed_ if host.within(place.resolve(), item)), None)):
         notes.append(f"Another chat or task uses {other}, so this command could read it and not change it. {chats.copy(other)}")
-    marks = {"autopilot": job["id"]} if job else {}
+    marks = {"autopilot": job["id"]} if job else {"always": project} if always.NOW.get() else {}
     job = host.start_job(project, command, str(place), name, needs_gib=needs_gib, timeout=timeout, prepared=(argv, variables), stdin=stdin,
                          full=True, unprotected=plain is not None, keep=keep is True, notes=notes, **marks)
     exact = host.job_dir() / (job["id"] + ".again")  # The record shows a redacted command, so the exact one is kept apart.

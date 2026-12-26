@@ -494,6 +494,14 @@ def mcp_grants(db, project, actor, adjusted=True):
         if job.get("state") != "running" or job["project"] != project:
             raise ValueError("This job is over, or it works on another project.")
         return adm_autopilot.operations()
+    if actor.get("always"):  # Looked up again at every use, so the owner's switch also stops what is still in the queue.
+        import adm_always
+        if adm_always.on(db, project):
+            try:
+                own = mcp_grants(db, project, {key: value for key, value in actor.items() if key != "always"}, adjusted)
+            except ValueError:
+                own = set()
+            return own | adm_always.operations()
     profile = actor.get("profile")
     if profile:
         scopes = setting(db, key(profile), {}).get("projects", {})

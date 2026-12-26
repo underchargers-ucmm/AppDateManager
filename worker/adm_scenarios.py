@@ -117,7 +117,7 @@ class Runner:
         """Agents need the owner's hand-over of the same browser or device, also to read what a run saw."""
         if target == "browser":
             import adm_web
-            if agent and not adm_web.control(profiles.chosen(project))["sites"]:
+            if agent and not adm_web.given(profiles.chosen(project), agent)["sites"]:
                 raise ValueError(adm_web.CONTROL)
         else:
             import adm_devices

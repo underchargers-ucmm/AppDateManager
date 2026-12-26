@@ -120,7 +120,7 @@ def assign(project, identifiers, env):
     return status(project, env)
 
 
-def set_agents(project, allowed):
+def set_agents(project, allowed, owner=False):
     """The owner hands control to agents or takes it back. Taking it back also stops agent screenshots."""
     if type(allowed) is not bool:
         raise ValueError("Choose whether agents may control the devices")
@@ -130,7 +130,7 @@ def set_agents(project, allowed):
         saved = setting(db, KEY + project, {})
         if not saved.get("devices"):
             raise ValueError("Assign a device first")
-        put_setting(db, KEY + project, {**saved, "agents": allowed})
+        put_setting(db, KEY + project, {**saved, "agents": allowed, "taken": owner and not allowed})
     return {"agents": allowed}
 
 
@@ -140,6 +140,12 @@ def allowed(project, identifier, agent, authorize):
         if authorize:
             authorize(db)
         saved = setting(db, KEY + project, {})
+    if agent == "always" and not saved.get("taken"):  # The switch "Always allow". A device that another project has stays with it.
+        with database() as db:
+            for other in db.execute("SELECT id FROM projects WHERE id<>?", (project,)).fetchall():
+                if identifier in setting(db, KEY + other["id"], {}).get("devices", ()):
+                    raise ValueError(f"This device belongs to {project_row(db, other['id'])['name']}.")
+        return row
     if identifier not in saved.get("devices", ()):
         raise ValueError("Assign this device to the project in Device Lab first")
     if agent and not saved.get("agents"):
