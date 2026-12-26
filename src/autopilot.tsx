@@ -8,7 +8,9 @@ type Run = {id: string; project: string; project_name: string; goal: string; sta
   notes: {at: number; text: string}[]; blocked: {what: string; needed: string}[]; refused: {what: string}[]; resumed: {at: number; why: string}[]; popups?: string[]};
 type Status = {claude: string | null; jobs: Run[]};
 type Item = {id: string; group: string; title: string; status: 'ok' | 'todo' | 'unknown' | 'extra'; detail: string; button: string | null; project?: string};
-type SetupStatus = {items: Item[]; ready: boolean; left: number; projects: Record<string, {backend?: string; accounts?: string}>;
+type Answers = {backend?: string; accounts?: string; sites?: string[]};
+type Space = {items: {why: string; path: string; bytes: number}[]; bytes: number; digest: string; freed?: number; problems?: string[]};
+type SetupStatus = {items: Item[]; ready: boolean; left: number; projects: Record<string, Answers>;
   rehearsal: {job: string; state: string; passed: boolean; problems: string[]} | null};
 const open = (job: Run) => ['queued', 'running', 'waiting'].includes(job.state);
 const color: Record<string, string> = {done: 'success', running: 'running', failed: 'failed', stopped: 'cancelled', ok: 'success', todo: 'failed', unknown: 'uncertain', extra: 'cancelled'};
@@ -91,15 +93,46 @@ export function Autopilot({projects, project, setup}: {projects: Project[]; proj
   </>;
 }
 
-function ProjectAnswers({project, saved, save}: {project: Project; saved: {backend?: string; accounts?: string}; save: (fields: Record<string, string>) => Promise<void>}) {
+function ProjectAnswers({project, saved, save}: {project: Project; saved: Answers; save: (fields: Record<string, unknown>) => Promise<void>}) {
   const [text, setText] = useState<string>();
+  const [sites, setSites] = useState<string>();
   return <>
     <label className="ai-field">Backend of {project.name}<select aria-label={'Backend of ' + project.name} value={saved.backend ?? ''} onChange={event => void save({backend: event.target.value})}>
       <option value="">Not chosen: jobs only read</option><option value="test">Test backend: jobs may create test data</option><option value="live">Live: jobs only read</option></select></label>
     <label className="ai-field">Test accounts of {project.name}<textarea rows={2} value={text ?? saved.accounts ?? ''} placeholder="Which accounts, on which device, and how login codes arrive. No passwords."
       onChange={event => setText(event.target.value)}/></label>
     {text !== undefined && text !== (saved.accounts ?? '') && <div className="actions"><button className="primary" onClick={() => void save({accounts: text}).then(() => setText(undefined))}>Save accounts</button></div>}
+    <label className="ai-field">Websites for jobs of {project.name}<textarea rows={2} value={sites ?? saved.sites?.join('\n') ?? ''} placeholder="gotrif.com" onChange={event => setSites(event.target.value)}/>
+      <small>One per line. With a test backend jobs may change things there. On sites that manage live things, such as Supabase and GitHub, jobs only read.</small></label>
+    {sites !== undefined && sites !== (saved.sites?.join('\n') ?? '') && <div className="actions"><button className="primary"
+      onClick={() => void save({sites: sites.split('\n').map(line => line.trim()).filter(Boolean)}).then(() => setSites(undefined))}>Save websites</button></div>}
   </>;
+}
+
+const amount = (bytes: number) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
+
+function FreeSpace() {
+  const [space, setSpace] = useState<Space>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const act = async (work: () => Promise<Space>) => {
+    setBusy(true); setError('');
+    try {const next = await work(); setSpace(next); if (next.freed) actionFeedback(`${amount(next.freed)} is free again.`);} catch (reason) {setError(String(reason));} finally {setBusy(false);}
+  };
+  return <section className="panel" aria-label="Free up space">
+    <div className="section-heading"><h3>Free up space</h3><button disabled={busy} onClick={() => void act(() => adm<Space>('space_list'))}>{busy ? 'Working…' : 'Find what can go'}</button></div>
+    <p className="muted">Keeps the newest ADM backup of each kind, the newest two builds per app, and everything that was released. Nothing goes without your yes.</p>
+    {error && <p className="error" role="alert">{error}</p>}
+    {space?.problems?.map(text => <p className="error" key={text}>{text}</p>)}
+    {space && !space.items.length && <p role="status">Nothing to remove.</p>}
+    {space && space.items.length > 0 && <>
+      <div className="table-scroll"><table><thead><tr><th>What</th><th>Size</th><th>Path</th></tr></thead>
+        <tbody>{space.items.map(item => <tr key={item.path}><td>{item.why}</td><td>{amount(item.bytes)}</td><td className="mono">{item.path}</td></tr>)}</tbody></table></div>
+      <div className="actions"><button className="danger" disabled={busy} onClick={async () => {
+        if (await confirmAction(`Delete these ${space.items.length} items for good? This frees ${amount(space.bytes)} and cannot be undone.`))
+          await act(() => adm<Space>('space_remove', {digest: space.digest, confirmed: true}));
+      }}>Delete {space.items.length} items, {amount(space.bytes)}</button></div></>}
+  </section>;
 }
 
 export function AutopilotSetup({projects, project}: {projects: Project[]; project?: Project}) {
@@ -132,10 +165,13 @@ export function AutopilotSetup({projects, project}: {projects: Project[]; projec
       <h3>{group}</h3>
       {items.filter(item => item.group === group).map(item => <div className="setting-row" key={(item.project ?? '') + item.id}>
         <div><b>{item.title}</b><small>{item.detail}</small></div>
-        <div className="actions"><Mark state={item.status}/>{item.button && !item.project && item.status !== 'ok' && <button disabled={!!busy} aria-label={`${item.button}: ${item.title}`}
+        <div className="actions"><Mark state={item.status}/>{item.button === 'Use this account' && <button disabled={!!busy} onClick={async () => {
+          if (await confirmAction(`${item.detail} Use the new account for this project from now on?`)) await run(item.id, 'autopilot_login_accept', {project: item.project, service: item.id});
+        }}>{item.button}</button>}{item.button && !item.project && item.status !== 'ok' && <button disabled={!!busy} aria-label={`${item.button}: ${item.title}`}
           onClick={() => void run(item.id, 'autopilot_setup_act', {item: item.id})}>{busy === item.id ? 'Working…' : item.button}</button>}</div></div>)}
       {shown.filter(row => items.some(item => item.group === group && item.project === row.id)).map(row => <ProjectAnswers key={row.id} project={row} saved={status.projects[row.id] ?? {}}
         save={fields => run('save', 'autopilot_setup_save', {project: row.id, ...fields})}/>)}
     </section>)}
+    <FreeSpace/>
   </>;
 }

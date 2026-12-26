@@ -278,7 +278,7 @@ def list_artifacts(project: str) -> list[dict]:
     with database() as db:
         share = setting(db, "device_lab_enabled:" + project, False) is True
         return [dict(row) for row in db.execute("""SELECT id,job,kind,sha256 FROM artifacts
-                WHERE project=? AND (? OR kind NOT LIKE 'lab-%') ORDER BY id DESC LIMIT 100""", (project, share))]
+                WHERE project=? AND (? OR kind NOT LIKE 'lab-%') AND kind NOT LIKE '%-deleted' ORDER BY id DESC LIMIT 100""", (project, share))]
 
 @read_tool
 def get_release_history(project: str) -> list[dict]:
@@ -1473,6 +1473,8 @@ def host_grant(tool, project, command=None, delete=None):
         raise ValueError("Grant this project scope locally before using the MCP tool")
     import adm_full
     full, effect = adm_full.available(), None
+    if autopilot.MINE and not full:
+        raise ValueError("The owner turned the tunnel to ChatGPT on, so commands are blocked. Wait a few minutes and try again. If it stays on, call job_blocked.")
     if full and command is not None:
         effect = adm_full.review(project, command)
     elif full and delete is not None:
@@ -1871,6 +1873,14 @@ def job_blocked(what: str, needed: str) -> dict:
 
 
 @mcp.tool()
+def job_push(folder: str, branch: str) -> dict:
+    """Push a branch named adm/<name> to this project's own GitHub repository. folder is the checkout or worktree that has it. Commit first."""
+    import adm_logins
+    job = autopilot.mine()
+    return adm_logins.push(job["project"], folder, branch)
+
+
+@mcp.tool()
 def job_finish(report: str) -> dict:
     """End the job. report is Markdown for the owner: what works, what fails, what was not tested, where the evidence is."""
     return autopilot.done(report)
@@ -1890,7 +1900,7 @@ def main():
         for name in [tool.name for tool in mcp._tool_manager.list_tools() if tool.name not in autopilot.TOOLS]:
             mcp._tool_manager.remove_tool(name)
         return mcp.run(transport="stdio")
-    for name in ("job_state", "job_progress", "job_blocked", "job_finish"):
+    for name in ("job_state", "job_progress", "job_blocked", "job_finish", "job_push"):
         mcp._tool_manager.remove_tool(name)
     if args.permission_profile:
         permissions.key(args.permission_profile)

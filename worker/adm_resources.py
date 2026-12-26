@@ -10,18 +10,18 @@ import sys
 import threading
 import time
 
-from adm_adapters import ANDROID
 from adm_store import ROOT, database, integer, project_row, put_setting, setting
 
 GIB = 1024 ** 3
 HEAVY = ("build", "auto")
 KEEP = 10
+BUILD_GIB = 15  # The owner's rule: with less free space, no new build starts.
 WAITING = "Waiting for "
 HOME = pathlib.Path.home()
 
 
 def minimum(project):
-    return project.get("min_free_gib", 4 if project["adapter"] in ANDROID else 1)
+    return max(BUILD_GIB, project.get("min_free_gib", 0))
 
 
 NOT_A_BUILD = r"(?!.*\s(?:test-without-building|-version|-list|-showsdks|-showBuildSettings|-showdestinations|-runFirstLaunch)\b)"
@@ -73,12 +73,19 @@ def occupied(db):
     return f"{'an' if name == 'Xcode' else 'a'} {name} build outside ADM" if name else None
 
 
+def blocked(db):
+    """Why a large command cannot run right now, for callers that do not wait."""
+    reason = turn(db)
+    return reason and "This looks like a large build. " + reason.replace("It starts by itself.", "").replace("It starts when space is available.", "").strip() + \
+        " Start it with host_job_start: it waits for its turn."
+
+
 def turn(db, needs=0):
     """Why a large command should wait, or None. The caller holds the write lock that claim() also takes, so two cannot start together."""
     reason = occupied(db)
     if reason:
         return f"{WAITING}{reason}. ADM runs one large build at a time. It starts by itself."
-    free = shutil.disk_usage(ROOT).free / GIB
+    free, needs = shutil.disk_usage(ROOT).free / GIB, max(needs, BUILD_GIB)
     return f"{WAITING}disk space: {free:.1f} GiB free, needs {needs} GiB. It starts when space is available." if free < needs else None
 
 

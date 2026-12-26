@@ -155,7 +155,7 @@ class RealClaudeTests(Case):
         self.assertTrue((pathlib.Path(row["folder"]) / "report.md").exists())
 
     def test_what_is_not_allowed_is_refused_at_once_and_reported(self):
-        commands = ["sudo ls", "git push origin main", "git push --force origin adm/x", "npx eas submit -p ios", "supabase db push", "gh pr merge 3"]
+        commands = ["sudo ls", "git push origin main", "git push origin adm/x", "npx eas submit -p ios", "supabase db push", "gh pr merge 3"]
         steps = [*(use("host_run", project=self.a, command=command) for command in commands), use("host_file_operation", project=self.a, operation="delete", path=str(self.work)),
                  use("host_run", project=self.b, command="echo other"), use("job_finish", report="Refused.")]
         api = self.model(lambda messages, request: steps[len(results(messages))] if len(results(messages)) < len(steps) else say("Done."))
@@ -196,9 +196,9 @@ class RuleTests(Case):
         self.assertEqual(autopilot.MINE, {})
 
     def test_pushes_and_releases(self):
-        allowed = ["git push origin adm/fix-login", "git push -u origin adm/x && echo ok", "git -C /Users/a/app push origin HEAD:adm/x", "supabase db reset", "supabase start",
+        allowed = ["supabase db reset", "supabase start",
                    "npm run build", "git log --grep push", "npx expo start"]
-        refused = ["git push", "git push origin main", "git push origin adm/x:main", "git push origin +adm/x", "git push --all", "cd x; git push origin HEAD",
+        refused = ["git push", "git push origin adm/fix", "git -C /Users/a/app push origin HEAD:adm/x", "git push origin main", "git push origin adm/x:main", "git push origin +adm/x", "git push --all", "cd x; git push origin HEAD",
                    "npx eas-cli build", "supabase functions deploy pay", "supabase db reset --linked", "vercel --prod", "npm publish", "gh release create v1", "stripe charges list"]
         for command in allowed:
             autopilot.review(command)

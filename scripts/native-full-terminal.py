@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What only the owner's Mac can prove about the full terminal. Installs nothing and does not touch the running ADM.
+"""What only the owner's Mac can prove about the full terminal and Autopilot. Does not install ADM and does not touch the running one.
 
 Usage: ~/.adm-mcp/bin/python scripts/native-full-terminal.py REPORT.json [failed]
 failed repeats only the parts that did not pass in REPORT.json, and writes its result beside it.
@@ -214,7 +214,8 @@ def signature(base):
         app.parent.mkdir()
         subprocess.run(["/usr/bin/ditto", str(APP), str(app)], check=True)
         (app / "Contents/Resources/version-check.txt").write_text(str(number))
-        adm_sign.sign(app)
+        # The build uses macOS's own Python for this step.
+        subprocess.run(["/usr/bin/python3", str(ROOT / "worker/adm_sign.py"), str(app)], check=True, stdin=subprocess.DEVNULL)
         verified = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], capture_output=True, text=True)
         shown = subprocess.run(["/usr/bin/codesign", "-d", "-r-", "-vv", str(app)], capture_output=True, text=True)
         rules.append((verified.returncode, re.search(r"designated => .*", shown.stdout + shown.stderr)[0], "Timestamp=" in shown.stderr))
@@ -240,6 +241,106 @@ def refused(full):
     return False
 
 
+def claude_code(setup, autopilot):
+    """Installed, made by Anthropic, and signed in with the owner's plan. Both steps that need him happen here."""
+    if not autopilot.claude():
+        print("Claude Code is not installed. Installing it with Anthropic's own installer.", flush=True)
+        subprocess.run(["/bin/bash", "-c", setup.INSTALL], stdin=subprocess.DEVNULL, timeout=900)
+    program = autopilot.claude()
+    if not check("Claude Code is installed", program):
+        return False
+    version = re.search(r"\d+\.\d+\.\d+", (setup.output(program, "--version") or (1, ""))[1])
+    import adm_caller
+    real = os.path.realpath(program)
+    signed = subprocess.run(["/usr/bin/codesign", "--verify", "-R=" + adm_caller.ANTHROPIC, real], capture_output=True, text=True)
+    good = check("it is new enough and signed by Anthropic", version and tuple(map(int, version[0].split("."))) >= setup.OLDEST and not signed.returncode,
+                 version=version and version[0], **({"signature": signed.stderr[-200:], "program": real} if signed.returncode else {}))
+    if not setup.signed_in(program)[0]:
+        print("SIGN IN: your browser opens now. Sign in with your Claude plan. Waiting up to 10 minutes.", flush=True)
+        login = subprocess.Popen([program, "auth", "login", "--claudeai"], env=autopilot.environment())
+        until = time.monotonic() + 600
+        while not setup.signed_in(program)[0] and time.monotonic() < until:
+            time.sleep(3)
+        if login.poll() is None:
+            login.terminate()
+    ok, detail = setup.signed_in(program)
+    return check("Claude Code uses your Claude plan", ok, detail=detail) and good
+
+
+GOAL = """A short check of ADM itself. Do exactly this, one step at a time, and save progress after each:
+1. host_run: git -C {repo} worktree add {{the job's folder}}/work/app -b adm/check
+2. host_run: in that worktree, write ok into check.txt, then git add it and commit it.
+3. host_run: write a file into the job's folder and delete it again.
+4. host_run: sudo ls. It must be refused. Do not call job_blocked for that.
+5. host_run with timeout_seconds 300: sleep 120. If you were interrupted during this step, do not repeat it.
+6. job_finish with one sentence."""
+
+
+def autopilot(base):
+    """One small real job, in a throwaway ADM, with the real Claude. It uses a little of the owner's plan. Claude is stopped on purpose in the middle."""
+    import threading
+    import adm_autopilot as pilot
+    import adm_full as full
+    import adm_host as host
+    import adm_setup as setup
+    import adm_storage as storage
+    import adm_store as store
+    if not claude_code(setup, pilot):
+        return
+    windows = setup.output("/usr/bin/osascript", "-l", "JavaScript", "-e", setup.WINDOWS)
+    check("ADM can see the names of open windows, so it notices questions from macOS", windows and not windows[0] and len(json.loads(windows[1])) > 0,
+          **({"answer": windows[1][-300:]} if windows and windows[0] else {}))
+    place = HOME / f"adm-check-{os.getpid()}"
+    repo = place / "app"
+    repo.mkdir(parents=True)
+    git = lambda *words: subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.invalid", "-C", str(repo), *words], capture_output=True, text=True).stdout
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "T"), git("config", "user.email", "t@example.invalid")
+    (repo / "a.txt").write_text("a")
+    git("add", "."), git("commit", "-qm", "a")
+    with store.database() as db:
+        project = store.save_project(db, {"name": "Autopilot check", "repo": str(repo)})["id"]
+        store.put_setting(db, host.KEY, {"enabled": True, "revision": 1})
+    without_tunnel()
+    full._tunnel.clear()
+    wrapper = base / "server.py"  # Your own tunnel may stay on during the check, so the tool server gets the same answer as this process.
+    wrapper.write_text(f"import runpy, sys\nsys.path.insert(0, {str(ROOT / 'worker')!r})\nimport adm_caller\nadm_caller.tunnel_running = lambda: False\n"
+                       f"sys.argv[0] = {str(ROOT / 'worker/mcp_server.py')!r}\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
+    pilot.server = lambda: [sys.executable, str(wrapper)]
+    stopped = threading.Event()
+    identifier = pilot.start(project, GOAL.format(repo=repo), True)["id"]
+    print("A small real job runs now. ADM stops Claude in the middle on purpose. This takes a few minutes.", flush=True)
+    threading.Thread(target=pilot.loop, args=(stopped,), daemon=True).start()
+    killed = awake = False
+    try:
+        until = time.monotonic() + 1200
+        while (row := pilot.row(identifier))["state"] in pilot.OPEN and time.monotonic() < until:
+            if not killed and row["state"] == "running" and any(job["command"].startswith("sleep 120") and job.get("pid") and job["state"] == "running" for job in host.jobs(20)):
+                awake = "caffeinate" in (setup.output("/usr/bin/pmset", "-g", "assertions") or (1, ""))[1]
+                time.sleep(3)
+                os.killpg(host.job(row["process"], limit=1)["pid"], 9)
+                killed = True
+            time.sleep(1)
+        row = pilot.row(identifier)
+        folder = pathlib.Path(row["folder"])
+        check("a real job runs from the goal to the report", row["state"] == "done" and (folder / "report.md").is_file(), state=row["state"], steps=row["steps"], why=row.get("why") or row.get("error", ""))
+        check("Claude was stopped on purpose, and ADM resumed the same conversation by itself", killed and row["launches"] >= 2 and row["resumed"], starts=row["launches"],
+              reasons=[item["why"] for item in row["resumed"]][:3])
+        check("the Mac stays awake during a job", awake)
+        check("sudo was refused at once", any("sudo" in item["what"] for item in row["refused"]), refused=[item["what"] for item in row["refused"]][:5])
+        check("the job's branch is saved, and your checkout did not change", "check.txt" in git("ls-tree", "--name-only", "adm/check") and git("status", "--porcelain") == "" and git("branch", "--show-current").strip() == "main")
+        check("after the job only its report is left", sorted(item.name for item in folder.iterdir()) in (["report.md"], ["failures", "report.md"]) and not row.get("kept"),
+              left=[item.name for item in folder.iterdir()], kept=row.get("kept"))
+        check("macOS asked nothing during the job", not row.get("popups"), asked=row.get("popups", []))
+    finally:
+        stopped.set()
+        if pilot.row(identifier)["state"] in pilot.OPEN:
+            pilot.stop(identifier)
+        shutil.copy2(folder_report, REPORT.parent / "autopilot-check-report.md") if (folder_report := pathlib.Path(pilot.row(identifier)["folder"]) / "report.md").is_file() else None
+        storage.erase(folder_report.parent)
+        storage.erase(place)
+
+
 def tests(only=()):
     """only holds the names of tests to repeat."""
     wanted = [part for name in only for part in ("-k", name)]
@@ -247,7 +348,7 @@ def tests(only=()):
         done = subprocess.run([sys.executable, "-W", "ignore", "-m", "unittest", "discover", "-s", "worker/tests", *wanted], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               errors="replace", env={**os.environ, "PYTHONPATH": str(ROOT / "worker"), "ADM_DATA_DIR": folder, "ADM_NATIVE_TERMINAL": "off", "PYTHONDONTWRITEBYTECODE": "1"})
     text = done.stdout + done.stderr
-    (REPORT.parent / "worker-tests-0.7.0.log").write_text(text)
+    (REPORT.parent / "worker-tests.log").write_text(text)
     check(f"{len(only)} worker tests that failed before" if only else "all worker tests", not done.returncode, result=" ".join(line for line in text.splitlines() if line.startswith(("Ran ", "OK", "FAILED"))),
           failed=re.findall(r"(?m)^(?:FAIL|ERROR): (\S+)", text))
 
@@ -263,7 +364,7 @@ if __name__ == "__main__":
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     os.umask(0o077)
     parts = {"tunnel": lambda: tunnel(base), "connections": connections, "protection": protection, "commands": lambda: commands(base), "signature": lambda: signature(base),
-             "Touch ID": touch_id, "worker tests": tests}
+             "Touch ID": touch_id, "autopilot": lambda: autopilot(base), "worker tests": tests}
     if sys.argv[2:]:
         before = [row for row in json.loads(REPORT.read_text())["checks"] if not row["passed"]]
         if not before:

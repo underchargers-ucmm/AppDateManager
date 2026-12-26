@@ -402,11 +402,7 @@ class Run:
         self.copy_app(self.app, target)
         if previous and not adm_recover.valid(target, previous):
             raise ValueError("The backup of the installed ADM bundle could not be verified")
-        keep = {target.parent}
-        for stale in sorted(backups.iterdir(), key=lambda p: p.stat().st_mtime)[:-3]:
-            if stale not in keep:
-                shutil.rmtree(stale, ignore_errors=True)
-        return target
+        return target  # Older ones stay until the owner approves the list in adm_storage.
 
     def swap(self, new_app):
         staged = self.app.with_name(".AppDateManager.app.adm-new")

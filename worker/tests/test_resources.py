@@ -55,7 +55,7 @@ class ResourceTests(unittest.TestCase):
         self.assertIsNone(worker.claim())
         held = self.job(build)
         self.assertEqual((held["state"], held["attempt"]), ("queued", 0))
-        self.assertIn("2.0 GiB free, needs 8 GiB", held["detail"])
+        self.assertIn("2.0 GiB free, needs 15 GiB", held["detail"])
         self.free = 9 * GIB
         self.assertEqual(worker.claim()["id"], build)
         self.assertEqual(self.job(build)["detail"], "")

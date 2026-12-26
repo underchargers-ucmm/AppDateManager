@@ -2,6 +2,7 @@
 """What the owner runs in his own Terminal before an ADM update: a backup, and the worker tests beside a real emulator.
 
 Usage: ~/.adm-mcp/bin/python scripts/before-install.py            back up, then test
+       ~/.adm-mcp/bin/python scripts/before-install.py backup     back up only
        ~/.adm-mcp/bin/python scripts/before-install.py compare    after the update: compare ADM's records with the newest backup
 Installs nothing. ADM's approved terminal cannot do this: it has no access to ADM's data, and macOS does not nest its isolation.
 """
@@ -169,7 +170,8 @@ def main():
         compare()
     else:
         place = backup()
-        beside_an_emulator()
+        if sys.argv[1:] != ["backup"]:
+            beside_an_emulator()
     commit = run("git", "-C", ROOT, "rev-parse", "HEAD").stdout.strip()
     (ROOT / "validation").mkdir(exist_ok=True)
     (ROOT / f"validation/{'after' if after else 'before'}-install.json").write_text(json.dumps({"commit": commit, "at": time.time(), "checks": results}, indent=1))

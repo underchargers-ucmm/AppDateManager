@@ -369,7 +369,7 @@ def version_guard(db, project, sha, records):
             continue
         maximum = project["android"]["version_floor"]
         for row in db.execute("""SELECT a.metadata,j.sha FROM artifacts a JOIN jobs j ON a.job=j.id
-                                WHERE a.kind IN ('apk','aab') AND j.sha IS NOT NULL"""):
+                                WHERE a.kind IN ('apk','aab','apk-deleted','aab-deleted') AND j.sha IS NOT NULL"""):
             old = json.loads(row["metadata"])
             if any(info[key] != old.get(key) for key in ("package", "sha256")):
                 continue
@@ -1274,7 +1274,8 @@ LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mo
                       "host_maintenance_status", "host_source_access", "host_maintenance_start", "host_maintenance_reconnect",
                       "full_terminal_status", "full_terminal_set", "full_terminal_tunnel", "full_terminal_run", "full_terminal_job",
                       "full_terminal_tab", "autopilot_status", "autopilot_start", "autopilot_stop", "autopilot_remove",
-                      "autopilot_setup", "autopilot_setup_act", "autopilot_setup_save", "autopilot_rehearse")
+                      "autopilot_setup", "autopilot_setup_act", "autopilot_setup_save", "autopilot_rehearse",
+                      "space_list", "space_remove", "autopilot_login_accept")
 
 
 def local_host_action(action, data):
@@ -1287,15 +1288,22 @@ def local_host_action(action, data):
     if action == "host_access_set":
         return adm_host.configure(data.get("enabled"), data.get("confirmed"), data.get("revision"),
                                   data.get("default_profile", "full_development"), data.get("terminal_mode"))
+    if action in ("space_list", "space_remove"):
+        import adm_storage
+        return adm_storage.surplus() if action == "space_list" else adm_storage.remove(data.get("digest"), data.get("confirmed"))
     if action.startswith("autopilot"):
         import adm_autopilot
         import adm_setup
         if action == "autopilot_setup":
             return adm_setup.status()
+        if action == "autopilot_login_accept":
+            import adm_logins
+            adm_logins.accept(data["project"], data["service"])
+            return adm_setup.status()
         if action == "autopilot_setup_act":
             return adm_setup.act(data["item"])
         if action == "autopilot_setup_save":
-            return adm_setup.save(data["project"], data.get("backend"), data.get("accounts"))
+            return adm_setup.save(data["project"], data.get("backend"), data.get("accounts"), data.get("sites"))
         if action == "autopilot_rehearse":
             return adm_setup.rehearse(data["project"], data.get("confirmed"))
         if action == "autopilot_start":
@@ -2190,7 +2198,7 @@ def call(action, data):
                 "projects": [project_row(db, row["id"]) for row in db.execute("SELECT id FROM projects ORDER BY rowid")],
                 "jobs": [dict(row) for row in db.execute(f"""SELECT id,project,kind,sha,state,detail,attempt,queued,started,finished
                          FROM jobs ORDER BY (state IN {ACTIVE}) DESC,id DESC LIMIT 250""")],
-                "artifacts": [dict(row) for row in db.execute("SELECT * FROM artifacts ORDER BY id DESC LIMIT 250")],
+                "artifacts": [dict(row) for row in db.execute("SELECT * FROM artifacts WHERE kind NOT LIKE '%-deleted' ORDER BY id DESC LIMIT 250")],
                 "releases": [dict(row) for row in db.execute("SELECT * FROM releases ORDER BY id DESC LIMIT 250")],
                 "baselines": {row["project"]: json.loads(row["metadata"]) for row in db.execute("SELECT * FROM baselines")},
                 "credentials": [dict(row) for row in db.execute("SELECT * FROM credentials ORDER BY project,name")],

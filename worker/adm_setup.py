@@ -137,6 +137,17 @@ def project_items(db, row):
     assigned = len(setting(db, devices.KEY + row["id"], {}).get("devices", []))
     if {"android", "ios"} & set(row.get("platforms") or []) or row["adapter"] in ("expo", "react-native", "android", "flutter"):
         yield "devices", name, "Test devices", "ok" if assigned else "todo", f"{assigned} assigned." if assigned else "Assign them in Device Lab, Live screens.", None
+    import adm_logins as logins
+    for service in ("github", "supabase"):
+        title = logins.SERVICES[service][0]
+        needed = service == "github" and row["repo"].startswith("https://github.com/")
+        ok, detail = logins.status(row["id"], service)
+        if needed or not detail.startswith("No login"):
+            yield service, name, f"{title} login", "ok" if ok else "todo", detail, "Use this account" if detail.startswith("Wrong") else None
+        elif service == "supabase":
+            yield service, name, "Supabase login", "extra", "Only for database commands that you or Claude run in the full terminal. Jobs do not use it.", None
+    sites = saved.get("sites")
+    yield "sites", name, "Websites for jobs", "ok" if sites else "extra", ", ".join(sites) if sites else "None. Jobs then do not use the browser for this project.", None
     accounts = saved.get("accounts")
     yield "accounts", name, "Test accounts and login codes", "ok" if accounts else "todo", accounts or "Which accounts may jobs use, and how do login codes arrive? No passwords here.", "write"
 
@@ -145,8 +156,9 @@ def status():
     items = [dict(zip(("id", "group", "title", "status", "detail", "button"), item)) for item in mac()]
     with database() as db:
         saved = setting(db, KEY, {})
-        for entry in db.execute("SELECT id FROM projects ORDER BY rowid").fetchall():
-            row = project_row(db, entry["id"])
+        rows = [project_row(db, entry["id"]) for entry in db.execute("SELECT id FROM projects ORDER BY rowid").fetchall()]
+    for row in rows:
+        with database() as db:
             items += [{**dict(zip(("id", "group", "title", "status", "detail", "button"), item)), "project": row["id"]} for item in project_items(db, row)]
     rehearsal = saved.get("rehearsal", {})
     job = autopilot.rows().get(rehearsal.get("job"))
@@ -178,27 +190,39 @@ def rehearse(project, confirmed):
     return status()
 
 
-def save(project, backend=None, accounts=None):
+def answers(project):
+    with database() as db:
+        return setting(db, KEY, {}).get("projects", {}).get(project, {})
+
+
+def save(project, backend=None, accounts=None, sites=None):
     """The owner's own answers. Secrets belong in Key Manager, so text that looks like one is refused."""
     if backend not in (None, "", "test", "live"):
         raise ValueError("Choose the test backend or the live one.")
     if accounts is not None and (not isinstance(accounts, str) or len(accounts) > 2000 or host.redact(accounts) != accounts):
         raise ValueError("Describe the accounts in up to 2,000 characters, without a password, key or code.")
+    if sites is not None:
+        import adm_web as web
+        if not isinstance(sites, list) or len(sites) > 20:
+            raise ValueError("Name up to 20 websites.")
+        sites = sorted({web.site(web.address(item)) for item in sites})
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         project_row(db, project)
         saved = setting(db, KEY, {})
-        mine = {**saved.get("projects", {}).get(project, {}), **({"backend": backend} if backend is not None else {}), **({"accounts": accounts.strip()} if accounts is not None else {})}
+        mine = {**saved.get("projects", {}).get(project, {}), **({"backend": backend} if backend is not None else {}), **({"accounts": accounts.strip()} if accounts is not None else {}),
+                **({"sites": sites} if sites is not None else {})}
         put_setting(db, KEY, {**saved, "projects": {**saved.get("projects", {}), project: mine}})
     return status()
 
 
 def facts(project):
     """What a job is told about its project."""
-    with database() as db:
-        saved = setting(db, KEY, {}).get("projects", {}).get(project, {})
+    saved = answers(project)
     backend = "This project's app uses a TEST backend. You may create test data, and remove it afterwards." if saved.get("backend") == "test" else (
         "This project's app uses, or may use, the LIVE backend. Only look: do not book, pay, send, post, edit or delete anything in the app.")
+    if saved.get("sites"):
+        backend += "\nWebsites that you may use with control_browser: " + ", ".join(saved["sites"])
     return backend + (f"\nTest accounts, from the owner: {saved['accounts']}" if saved.get("accounts") else "")
 
 

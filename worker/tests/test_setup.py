@@ -46,6 +46,25 @@ class SetupTests(Case):
         with self.assertRaises(ValueError):
             setup.save(self.a, backend="other")
 
+    def test_a_job_gets_the_named_websites_and_gives_them_back(self):
+        import adm_profiles as profiles
+        import adm_web as web
+        self.replace(profiles, "ROOT", self.base / "state") if hasattr(profiles, "ROOT") else None
+        job = autopilot.start(self.a, "Test it", True)["id"]
+        given = lambda: web.control(self.a)
+        autopilot.browse(autopilot.row(job), True)
+        self.assertEqual(given()["sites"], [])
+        for backend, sites, changes in (("test", ["gotrif.com"], "allow"), ("live", ["gotrif.com"], "ask"), ("test", ["gotrif.com", "supabase.com"], "ask"), ("test", ["app.supabase.com"], "ask")):
+            setup.save(self.a, backend=backend, sites=sites)
+            autopilot.browse(autopilot.row(job), True)
+            self.assertEqual((given()["changes"], given()["sites"]), (changes, sorted("https://" + name for name in sites)))
+            autopilot.browse(autopilot.row(job), False)
+            self.assertEqual(given()["sites"], [])
+        web.set_agents(self.a, ["example.com"])  # What the owner handed over himself stays as it is.
+        autopilot.browse(autopilot.row(job), True)
+        autopilot.browse(autopilot.row(job), False)
+        self.assertEqual(given()["sites"], ["https://example.com"])
+
     def test_only_a_claude_plan_counts_as_signed_in(self):
         for value, expected in (({"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "max"}, True), ({"loggedIn": True, "authMethod": "api_key"}, False),
                                 ({"loggedIn": True, "authMethod": "console"}, False), ({"loggedIn": False, "authMethod": "none"}, False)):

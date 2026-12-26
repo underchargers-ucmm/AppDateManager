@@ -538,9 +538,9 @@ def run(project, command, cwd=None, timeout=120, shell_name="zsh", env=None, std
     import adm_resources
     if adm_resources.heavy_command(command):
         with database() as db:
-            reason = adm_resources.occupied(db)
+            reason = adm_resources.blocked(db)
         if reason:
-            raise ValueError(f"This looks like a large build, and {reason} is running. Start it with host_job_start: it waits for its turn.")
+            raise ValueError(reason)
     started = time.time()
     audit(project, "command", command=redact(command), cwd=str(folder))
     process = subprocess.Popen(guarded([shell(shell_name), "-lc", command], simulators=True), cwd=folder, env=environment(env),

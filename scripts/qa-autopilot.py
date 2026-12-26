@@ -67,6 +67,23 @@ def main():
             page.get_by_label("Test accounts of Mobile app").fill("Two test users on the emulator. Codes arrive in the test inbox.")
             page.get_by_role("button", name="Save accounts").click()
             expect(page.get_by_text("A test backend: jobs may create test data.")).to_be_visible(timeout=15000)
+            expect(page.get_by_role("button", name="Save accounts")).to_have_count(0, timeout=15000)
+            page.get_by_label("Websites for jobs of Mobile app").fill("example.com")
+            page.get_by_role("button", name="Save websites").click()
+            expect(page.get_by_text("https://example.com", exact=True).first).to_be_visible(timeout=15000)
+            old = [fixture.dir / f"adm/database-backups/jobs-{number}.sqlite" for number in (1, 2, 3)]
+            old[0].parent.mkdir(exist_ok=True)
+            for path in old:
+                path.write_text("x" * 5000)
+                time.sleep(.02)
+            page.get_by_role("button", name="Find what can go").click()
+            expect(page.get_by_text("Older ADM database backup").first).to_be_visible(timeout=20000)
+            assert all(path.exists() for path in old), "looking deletes nothing"
+            page.screenshot(path=options.out / "1b-space.png", full_page=True)
+            page.get_by_role("button", name="Delete 2 items").click()
+            ui.confirm(page)
+            expect(page.get_by_text("Nothing to remove.")).to_be_visible(timeout=20000)
+            assert [path.exists() for path in old] == [False, False, True], "only the newest stays"
             page.screenshot(path=options.out / "1-setup.png", full_page=True)
             page.get_by_role("tab", name="Jobs").click()
             page.get_by_label("What should be done?").fill("Test all of the mobile app")

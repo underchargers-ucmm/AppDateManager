@@ -9,6 +9,11 @@ One version with everything below that is not installed yet.
 - Progress is saved after every step. After a crash, a restart of the Mac or a usage limit, ADM continues the same conversation.
 - Jobs use the owner's Claude plan. ADM passes no API key, and stops a job when Claude reports paid use.
 - Setup page: every permission, sign-in and tool that jobs need, with its status and a button. READY needs a rehearsal without a question from macOS.
+- After a job, ADM deletes what the job made: its temporary files, videos, builds, and the emulators with its number. The report and pictures of failures stay, and so does work that is saved nowhere else.
+- No new build starts with less than 15 GB of free space.
+- Free up space: lists older ADM backups and all but the newest two builds per app. Only the owner's yes to that exact list deletes them.
+- Each project has its own GitHub and Supabase login for terminal commands. The wrong account stops the command. Jobs never see a login: ADM pushes their adm/ branches.
+- The owner names the websites that jobs may use, per project.
 - The build signs ADM, so macOS keeps its privacy choices from this version on.
 
 ## 0.7.1 — Browser profiles (in development, not installed)

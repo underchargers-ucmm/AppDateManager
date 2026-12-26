@@ -25,7 +25,7 @@ from adm_store import ROOT, database, put_setting, setting
 
 KEY = "full_terminal"
 DEFAULT = {"enabled": False, "revision": 0, "folders": {}}
-EMULATOR_GIB = 15  # Less free disk than this, and emulators do not start by themselves.
+EMULATOR_GIB = resources.BUILD_GIB  # Less free disk than this, and emulators do not start by themselves.
 SETTLE = 20
 _identity, _tunnel = {}, {}
 
@@ -78,6 +78,8 @@ def set_tunnel(on, confirmed):
 
 def caller():
     """Who is behind this process. The answer holds while the same program is its parent."""
+    if autopilot.mine():
+        return "claude"  # attach() has checked that ADM itself started it.
     parent = os.getppid()
     if _identity.get("parent") != parent:
         _identity.update(parent=parent, name=adm_caller.identify())
@@ -305,6 +307,9 @@ def start(project, command, cwd=None, name="", shell_name="zsh", env=None, timeo
     with database() as db:
         require(db)
         places = folders(db, project)
+    if job:
+        env = {**(env or {}), "TMPDIR": job["folder"] + "/tmp"}
+        os.makedirs(env["TMPDIR"], mode=0o700, exist_ok=True)
     place = pathlib.Path(cwd).expanduser() if cwd else (places or [host.HOME])[0]
     if not place.is_absolute() or not place.is_dir() or host.within(place, ROOT) and not any(host.within(place, item) for item in own(project)):
         raise ValueError("Choose an existing folder outside ADM's private state.")
@@ -312,7 +317,10 @@ def start(project, command, cwd=None, name="", shell_name="zsh", env=None, timeo
     plain = program(command, variables)
     if plain and env and {name for name in env if name in ("PATH", "HOME") or name.startswith("DYLD_")}:
         raise ValueError("This tool runs without protection, so it keeps the Mac's own program settings.")
-    argv = checked(*plain) if plain else sandbox.full([host.shell(shell_name), "-lc", command], places, own(project), autopilot.SIGN_INS if job else ())
+    if not job:
+        import adm_logins
+        variables.update(adm_logins.environment(project, command))  # Not into env: that is saved with the command.
+    argv = checked(*plain) if plain else sandbox.full([host.shell(shell_name), "-lc", command], [*places, *([pathlib.Path(job["folder"])] if job else [])], own(project), autopilot.SIGN_INS if job else ())
     notes = keep_unsaved(project)
     marks = {"autopilot": job["id"]} if job else {}
     job = host.start_job(project, command, str(place), name, needs_gib=needs_gib, timeout=timeout, prepared=(argv, variables), stdin=stdin,
@@ -338,9 +346,9 @@ def run(project, command, cwd=None, timeout=120, shell_name="zsh", env=None, std
     timeout = host.integer(timeout, 1, 900, "Timeout seconds")
     if resources.heavy_command(command):
         with database() as db:
-            reason = resources.occupied(db)
+            reason = resources.blocked(db)
         if reason:
-            raise ValueError(f"This looks like a large build, and {reason} is running. Start it with host_job_start: it waits for its turn.")
+            raise ValueError(reason)
     began = time.time()
     job = start(project, command, cwd, "", shell_name, env, timeout, stdin=stdin)
     while (row := host.job(job["id"], limit=1))["state"] in host.LIVE:
