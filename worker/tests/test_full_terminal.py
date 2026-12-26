@@ -343,6 +343,15 @@ class OwnerDecisionTests(Case):
 
 class TabTests(Case):
     real = True  # Tabs run in ADM's separate terminal process, which always uses the real one.
+    tunnel = False
+
+    def setUp(self):
+        """That process looks for the tunnel itself, so it needs the same stand-in as this one. The owner's real tunnel may run beside the tests."""
+        super().setUp()
+        broker = self.base / "broker.py"
+        broker.write_text(f"import runpy, sys\nsys.path.insert(0, {str(shell.HERE.parent)!r})\nimport adm_caller\nadm_caller.tunnel_running = lambda: {self.tunnel}\n"
+                          f"sys.argv[0] = {str(shell.HERE)!r}\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
+        self.replace(shell, "HERE", broker)
 
     def ask(self, operation, actor=None, **fields):
         return shell.request(operation, {"project": self.a, "host": True, "full": True, **fields}, actor or {"source": "local"})
@@ -393,6 +402,16 @@ class TabTests(Case):
     def receipt(self, ident):
         with store.database() as db:
             return store.setting(db, f"shell_receipt:{self.a}:{ident}", {})
+
+
+class TunnelTabTests(TabTests):
+    """The same process with a tunnel running: no tab opens."""
+    tunnel = True
+    test_a_tab_returns_with_its_folder_and_log = test_chatgpt_neither_sees_nor_uses_a_tab = test_turning_it_off_ends_the_tabs = None
+
+    def test_no_tab_opens_while_the_tunnel_runs(self):
+        with self.assertRaisesRegex(ValueError, "tunnel to ChatGPT is running"):
+            self.ask("open", shell="bash")
 
 
 class RestartTests(Case):

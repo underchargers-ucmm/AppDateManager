@@ -21,7 +21,8 @@ class TunnelTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.base = pathlib.Path(folder.name).resolve()
-        for target, name, value in ((store, "ROOT", self.base / "state"), (full, "ROOT", self.base / "state"), (native, "results", []),
+        (self.base / "home").mkdir()  # The tool server makes a work folder for a chat there.
+        for target, name, value in ((native, "HOME", self.base / "home"), (store, "ROOT", self.base / "state"), (full, "ROOT", self.base / "state"), (native, "results", []),
                                     (full.sandbox, "require", lambda kind: None)):
             handle = patch.object(target, name, value)
             handle.start()

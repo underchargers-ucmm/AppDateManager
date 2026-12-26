@@ -117,7 +117,8 @@ class BrowserTests(unittest.TestCase):
         # Chrome's own sandbox does not start as root, or inside ADM's approved terminal, which already contains it.
         flags = "--no-sandbox --use-mock-keychain" if os.getuid() == 0 or os.environ.get("ADM_TEST_INSIDE_SANDBOX") else ""
         chrome = self.root / "chrome"
-        chrome.write_text(f"#!/bin/bash\nexec '{CHROME}' {flags} \"$@\"\n")
+        # Chrome keeps the real home folder, as in the app. In an empty one macOS has no keychain, asks for one in a window, and Chrome waits for the answer.
+        chrome.write_text(f"#!/bin/bash\nHOME='{pathlib.Path.home()}' exec '{CHROME}' {flags} \"$@\"\n")
         chrome.chmod(0o755)
         for module in (store, host, web, live, profiles):
             handle = patch.object(module, "ROOT", self.root, create=True)

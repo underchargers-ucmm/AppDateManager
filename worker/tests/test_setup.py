@@ -1,6 +1,7 @@
 """Autopilot's setup: what is checked, what READY means, and what a job is told."""
 import json
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -72,11 +73,15 @@ class SetupTests(Case):
                 self.assertEqual(setup.signed_in("claude")[0], expected, value)
 
     def test_macos_questions_are_seen_by_program_name(self):
-        done = (0, json.dumps(["Finder", "SecurityAgent", "UserNotificationCenter", "SecurityAgent"]))
-        with patch.object(setup.sys, "platform", "darwin"), patch.object(setup, "output", return_value=done):
+        with patch.object(setup.sys, "platform", "darwin"), patch.object(setup, "windows", return_value=["Finder", "SecurityAgent", "UserNotificationCenter", "SecurityAgent"]):
             self.assertEqual(setup.popups(), ["SecurityAgent", "UserNotificationCenter"])
-        with patch.object(setup.sys, "platform", "darwin"), patch.object(setup, "output", return_value=None):
-            self.assertEqual(setup.popups(), [])
+        for problem in (ValueError("No list"), OSError("No library")):  # It said "no question" here before, without having looked.
+            with patch.object(setup.sys, "platform", "darwin"), patch.object(setup, "windows", side_effect=problem):
+                self.assertEqual(setup.popups(), [setup.UNREADABLE])
+
+    @unittest.skipUnless(sys.platform == "darwin", "Reads the real windows of a Mac")
+    def test_the_names_of_real_windows(self):
+        self.assertTrue(any(setup.windows()))
 
 
 class RealItemsTests(Case):

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """What only the owner's Mac can prove about the full terminal and Autopilot. Does not install ADM and does not touch the running one.
 
-Usage: ~/.adm-mcp/bin/python scripts/native-full-terminal.py REPORT.json [claude-code]
+Usage: ~/.adm-mcp/bin/python scripts/native-full-terminal.py REPORT.json [claude-code | failed]
+failed repeats only what failed on the Mac in the last run, with the parts around it. It never replaces the full check.
 Run it again after a stop or a failure: what already passed on the same version is not repeated.
 claude-code adds the optional part that needs a sign-in to Claude Code.
 Everything runs in a throwaway ADM and throwaway folders. macOS may ask once to use your signing key: choose Always Allow.
@@ -38,6 +39,14 @@ def attempt(name, work):
         check(name, False, error=f"{type(error).__name__}: {error}"[:400])
     for row in results[start:]:
         row["part"] = name
+
+
+def switch_off(full):
+    """Every part leaves the throwaway ADM's full terminal off, also when it breaks. The parts after it count on that."""
+    full.stop_all()
+    now = full.status()
+    if now["enabled"]:
+        full.configure(False, now["folders"], now["revision"], True)
 
 
 def without_tunnel():
@@ -112,7 +121,7 @@ def through_tunnel(base, server=ROOT / "worker/mcp_server.py"):
         return names, answers, sorted(path.name for path in work.iterdir())
     finally:
         who.tunnel_running = seen
-        full.stop_all()
+        switch_off(full)
 
 
 def tunnel(base):
@@ -190,17 +199,45 @@ def commands(base):
             check("discarding unsaved work is refused", False)
         except ValueError:
             check("discarding unsaved work is refused", True)
+    finally:
+        switch_off(full)
+        shutil.rmtree(place, ignore_errors=True)
+
+
+def switch(base):
+    """The owner's switch, with the number that ADM shows him now: an old one is refused, and off means off."""
+    import adm_full as full
+    import adm_host as host
+    import adm_store as store
+    place = HOME / f"adm-check-{os.getpid()}"
+    work = place / "app"
+    work.mkdir(parents=True)
+    try:
+        with store.database() as db:
+            project = store.save_project(db, {"name": "Switch check", "repo": str(work)})["id"]
+            store.put_setting(db, host.KEY, {"enabled": True, "revision": 1})
+        without_tunnel()
+        before = full.status()["revision"]
+        full.configure(True, {project: [str(work)]}, before, True)
         job = full.start(project, "echo live; sleep 300")
         until = time.monotonic() + 20
         while "live" not in host.job(job["id"])["output"] and time.monotonic() < until:
             time.sleep(.1)
         seen = "live" in host.job(job["id"])["output"]
-        full.configure(False, {project: [str(work)]}, 1, True)
+        try:
+            full.configure(False, {}, before, True)
+            old = False
+        except ValueError as error:
+            old = "settings changed" in str(error) and full.status()["enabled"]
+        check("a change with an outdated number is refused and changes nothing", old)
+        full.configure(False, {project: [str(work)]}, full.status()["revision"], True)
         until = time.monotonic() + 20
         while host.job(job["id"])["state"] in host.LIVE and time.monotonic() < until:
             time.sleep(.1)
         check("output is live, and turning it off stops the command", seen and host.job(job["id"])["state"] == "cancelled", state=host.job(job["id"])["state"])
+        check("the full terminal is off afterwards", not full.status()["enabled"])
     finally:
+        switch_off(full)
         shutil.rmtree(place, ignore_errors=True)
 
 
@@ -353,9 +390,12 @@ def chat_task(base):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     if sys.platform == "darwin":
-        windows = setup.output("/usr/bin/osascript", "-l", "JavaScript", "-e", setup.WINDOWS)
-        check("ADM can see the names of open windows, so it notices questions from macOS", windows and not windows[0] and len(json.loads(windows[1])) > 0,
-              **({"answer": windows[1][-300:]} if windows and windows[0] else {}))
+        try:
+            names, problem = setup.windows(), None
+        except Exception as error:
+            names, problem = [], f"{type(error).__name__}: {error}"[:300]
+        check("ADM can see the names of open windows, so it notices questions from macOS", any(names), windows=len(names),
+              **({"problem": problem} if problem else {"names": sorted(set(names))[:40]}))
     place = HOME / f"adm-check-{os.getpid()}"
     repo = place / "app"
     repo.mkdir(parents=True)
@@ -370,6 +410,8 @@ def chat_task(base):
         for item in (project, other):
             store.put_setting(db, "development_access:" + item, {"profile": "full_development", "revision": 1})
         before = full.config(db)["enabled"]
+    if not check("this part starts with the full terminal off", not before):
+        return  # Everything below would be about the switch, not about tasks.
     seen = full.adm_caller.tunnel_running
     without_tunnel()
     full._tunnel.clear()
@@ -398,7 +440,8 @@ def chat_task(base):
     code = lambda text: (re.search(r"\d+-[0-9a-f]{6}", text) or [""])[0]
     try:
         first = code(connect("claude", [run("echo x")])[0])
-        check("a new chat gets its own code by itself, and without a task a command waits for you", first and waits in connect("claude", [run("echo x")], first)[0])
+        answer = connect("claude", [run("echo x")], first)[0]
+        check("a new chat gets its own code by itself, and without a task a command waits for you", first and waits in answer, code=bool(first), answer=answer[:160])
         task = tasks.start(project, "A check of ADM itself.", True, 10)
         folder, app = pathlib.Path(task["folder"]), pathlib.Path(task["folder"]) / "work/app"
         done = connect("claude", [("job_state", {}), run(f"git -C '{repo}' worktree add '{app}' -b adm/check && cd '{app}' && echo ok > check.txt && git add . && git commit -qm check"),
@@ -406,7 +449,7 @@ def chat_task(base):
                                   ("job_progress", {"note": "Half done", "tasks": [{"title": "One", "done": True}, {"title": "Two", "done": False}]})], first)
         check("your Claude chat works on the task without a question", "A check of ADM itself." in done[0] and '"exit_code": 0' in done[1] and "removed" in done[2], answers=[text[-160:] for text in done[1:3]])
         check("sudo and a push to main are refused at once", all("Refused in a job" in text for text in done[3:5]))
-        check("another project still waits for you", waits in done[5])
+        check("another project still waits for you", waits in done[5], answer=done[5][:160])
         check("ChatGPT and other programs get nothing from the task", all(waits in connect(who, [run("echo x")])[0] for who in ("tunnel", None)))
         again = connect("claude", [("job_state", {"project": "task check"})])[0]  # The first connection has ended, like a chat that stops.
         chat = json.loads(again)["chat"]
@@ -444,7 +487,8 @@ def chat_task(base):
         tasks.resume(task["id"], 10, True)
         end = connect("claude", [("job_state", {"task": task["id"]}), ("job_finish", {"report": "The check is done."}), run("echo x")], chat)
         row = tasks.row(task["id"])
-        check("after Continue it goes on, and the end of the task turns the full terminal off", "Half done" in end[0] and row["state"] == "done" and waits in end[2] and "The check is done." in (folder / "report.md").read_text())
+        check("after Continue it goes on, and the end of the task turns the full terminal off", "Half done" in end[0] and row["state"] == "done" and waits in end[2] and "The check is done." in (folder / "report.md").read_text(),
+              state=row["state"], answer=end[2][:160])
         check("the task's branch is saved, and your checkout did not change", "check.txt" in git("ls-tree", "--name-only", "adm/check") and git("status", "--porcelain") == "" and git("branch", "--show-current").strip() == "main")
         check("after the task only its report is left", [item.name for item in folder.iterdir()] == ["report.md"] and not row["kept"], left=[item.name for item in folder.iterdir()], kept=row["kept"])
         with store.database() as db:
@@ -453,7 +497,8 @@ def chat_task(base):
         in_use = {row["id"]: row for row in tasks.status()["in_use"]}
         check("ADM shows which task and chat use what", "task:" + second["id"] in in_use and in_use.get("chat:" + helper, {}).get("title", "").startswith("Chat "), rows=[row["title"] for row in in_use.values()])
         stopped = tasks.stop(second["id"])
-        check("the stop button ends a task", stopped["state"] == "stopped" and waits in connect("claude", [run("echo x", other)], third)[0])
+        answer = connect("claude", [run("echo x", other)], third)[0]
+        check("the stop button ends a task", stopped["state"] == "stopped" and waits in answer, state=stopped["state"], answer=answer[:160])
         adm_chats.stop("chat:" + helper, True)
         check("the stop button of a chat stops that chat", "owner stopped this chat" in connect("claude", [run("echo x")], helper)[0])
         storage.erase(pathlib.Path(stopped["folder"]))
@@ -468,14 +513,39 @@ def chat_task(base):
         storage.erase(place)
 
 
-def tests():
+FAILED = ("test_full_terminal.TabTests", "test_full_terminal.TunnelTabTests", "test_web_browser.BrowserTests.test_the_helper_serves_one_browser_to_separate_processes",
+          "test_setup.SetupTests.test_the_names_of_real_windows")
+
+
+def tests(names=()):
+    chosen = list(names) or ["discover", "-s", "worker/tests"]
     with tempfile.TemporaryDirectory(prefix="adm-t-") as folder:
-        done = subprocess.run([sys.executable, "-W", "ignore", "-m", "unittest", "discover", "-s", "worker/tests"], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              errors="replace", env={**os.environ, "PYTHONPATH": str(ROOT / "worker"), "ADM_DATA_DIR": folder, "ADM_NATIVE_TERMINAL": "off", "PYTHONDONTWRITEBYTECODE": "1"})
+        done = subprocess.run([sys.executable, "-W", "ignore", "-m", "unittest", *chosen], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              errors="replace", env={**os.environ, "PYTHONPATH": f"{ROOT / 'worker/tests'}:{ROOT / 'worker'}", "ADM_DATA_DIR": folder, "ADM_NATIVE_TERMINAL": "off", "PYTHONDONTWRITEBYTECODE": "1"})
     text = done.stdout + done.stderr
-    (REPORT.parent / "worker-tests.log").write_text(text)
-    check("all worker tests", not done.returncode, result=" ".join(line for line in text.splitlines() if line.startswith(("Ran ", "OK", "FAILED"))),
+    (REPORT.parent / ("worker-tests-failed.log" if names else "worker-tests.log")).write_text(text)
+    check("the worker tests that failed" if names else "all worker tests", not done.returncode, result=" ".join(line for line in text.splitlines() if line.startswith(("Ran ", "OK", "FAILED"))),
           failed=re.findall(r"(?m)^(?:FAIL|ERROR): (\S+)", text))
+
+
+def ours():
+    """Folders of this check that stay when something goes wrong: in the home folder, in the tasks' folder and in the temporary folder."""
+    return {str(path) for place, name in ((HOME, "adm-check-*"), (HOME / "ADM-Jobs", "*"), (pathlib.Path("/private/tmp"), "adm-*")) for path in place.glob(name)}
+
+
+def afterwards(before, base):
+    """The check leaves nothing behind, and the installed ADM is as it was. Its database is only read."""
+    import sqlite3
+    left = lambda: (sorted(ours() - before), [line.strip()[:160] for line in subprocess.run(["/bin/ps", "-axww", "-o", "command="], capture_output=True, text=True, errors="replace").stdout.splitlines() if str(base) in line])
+    until = time.monotonic() + 15  # What was just stopped needs a moment to end.
+    while any(left()) and time.monotonic() < until:
+        time.sleep(.5)
+    folders, programs = left()
+    check("this check left no folder and no running program behind", not folders and not programs, folders=folders, programs=programs)
+    place = HOME / "Library/Application Support/com.underchargers.appdatemanager/jobs.sqlite"
+    with contextlib.closing(sqlite3.connect(f"file:{place}?mode=ro".replace(" ", "%20"), uri=True, timeout=15)) as db:
+        row = db.execute("SELECT value FROM settings WHERE key='full_terminal'").fetchone()
+    check("the full terminal is off in your installed ADM", not row or json.loads(row[0]).get("enabled") is not True, setting="never set" if not row else "off")
 
 
 if __name__ == "__main__":
@@ -483,14 +553,16 @@ if __name__ == "__main__":
         sys.exit("Run this on the Mac.")
     if pathlib.Path(sys.prefix).resolve() != (HOME / ".adm-mcp").resolve():
         sys.exit("Use ADM's own Python: ~/.adm-mcp/bin/python " + sys.argv[0])
-    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["claude-code"]):
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["claude-code"], ["failed"]):
         sys.exit(__doc__)
     REPORT = pathlib.Path(sys.argv[1]).expanduser().resolve()
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     os.umask(0o077)
-    parts = {"tunnel": lambda: tunnel(base), "connections": connections, "protection": protection, "commands": lambda: commands(base), "signature": lambda: signature(base),
+    again = sys.argv[2:] == ["failed"]
+    parts = {"the switch": lambda: switch(base), "a task from your Claude chat": lambda: chat_task(base), "worker tests": lambda: tests(FAILED)} if again else {
+             "tunnel": lambda: tunnel(base), "connections": connections, "protection": protection, "commands": lambda: commands(base), "the switch": lambda: switch(base), "signature": lambda: signature(base),
              "Touch ID": touch_id, "a task from your Claude chat": lambda: chat_task(base), "worker tests": tests, **({"Claude Code": lambda: claude_code_job(base)} if sys.argv[2:] else {})}
-    skipped = [] if sys.argv[2:] else ["Claude Code: its sign-in and its real job. It is optional and off."]
+    skipped = [] if sys.argv[2:] == ["claude-code"] else ["Claude Code: its sign-in and its real job. It is optional and off."]
     commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     macos = subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip()
     before = {}
@@ -504,7 +576,7 @@ if __name__ == "__main__":
     kept = {name: found for name, found in kept.items() if found and name in before.get("finished", []) and all(row["passed"] for row in found) and name not in ("tunnel", "connections")}
     if kept:
         print("Already passed on this version:", ", ".join(kept), flush=True)
-    finished = list(kept)
+    finished, there = list(kept), ours()
 
     def save():
         order = [row for found in kept.values() for row in found] + results
@@ -518,11 +590,12 @@ if __name__ == "__main__":
         for name, work in parts.items():
             if name in kept:
                 continue
-            if name == "worker tests":
+            if name == "worker tests" and not again:
                 print("Running all worker tests. This takes about 7 minutes.", flush=True)
             attempt(name, work)
             finished.append(name)
             save()  # After every part, so stopping this loses nothing that passed.
+    attempt("afterwards", lambda: afterwards(there, base))
     order = save()
     print("RESULT", sum(row["passed"] for row in order), "of", len(order), "passed, commit", commit[:7])
     for text in skipped:

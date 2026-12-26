@@ -22,8 +22,7 @@ PRIVACY = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extensio
 INSTALL = "curl -fsSL https://claude.ai/install.sh | bash"
 OLDEST = (2, 1, 259)  # The first version with --permission-prompts none.
 PROMPTS = ("UserNotificationCenter", "SecurityAgent", "CoreServicesUIAgent", "universalAccessAuthWarn")
-WINDOWS = """ObjC.import("CoreGraphics"); ObjC.import("Foundation");
-JSON.stringify(ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1, 0)).map(w => w.kCGWindowOwnerName))"""
+UNREADABLE = "ADM could not read the names of the open windows"
 GOAL = """This is ADM's rehearsal. Do each step once, quickly, and change nothing in the project. Save these as tasks, and mark a task done only when its result shows that it worked:
 1. Run a shell command with host_run.
 2. In a new folder inside the job's folder: git init, add a file and commit it. Then delete that folder.
@@ -67,15 +66,40 @@ def full_disk():
         return False
 
 
+def library(name):
+    return ctypes.CDLL(f"/System/Library/Frameworks/{name}.framework/{name}")
+
+
+def windows():
+    """The programs that have a window on the screen now. Their names need no permission."""
+    base, graphics, pointer = library("CoreFoundation"), library("CoreGraphics"), ctypes.c_void_p
+    for call, result, arguments in ((graphics.CGWindowListCopyWindowInfo, pointer, [ctypes.c_uint32, ctypes.c_uint32]),
+                                    (base.CFArrayGetCount, ctypes.c_long, [pointer]), (base.CFArrayGetValueAtIndex, pointer, [pointer, ctypes.c_long]),
+                                    (base.CFDictionaryGetValue, pointer, [pointer, pointer]),
+                                    (base.CFStringGetCString, ctypes.c_bool, [pointer, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]), (base.CFRelease, None, [pointer])):
+        call.restype, call.argtypes = result, arguments
+    listed = graphics.CGWindowListCopyWindowInfo(1, 0)  # 1: only what is on the screen.
+    if not listed:
+        raise ValueError("macOS gave no list of windows")
+    try:
+        key, names, text = pointer.in_dll(graphics, "kCGWindowOwnerName"), [], ctypes.create_string_buffer(1024)
+        for index in range(base.CFArrayGetCount(listed)):
+            name = base.CFDictionaryGetValue(base.CFArrayGetValueAtIndex(listed, index), key)
+            if name and base.CFStringGetCString(name, text, len(text), 0x08000100):  # UTF-8.
+                names.append(text.value.decode())
+        return names
+    finally:
+        base.CFRelease(listed)
+
+
 def popups():
     """macOS questions that are on the screen now. Only the names of the programs are read."""
     if sys.platform != "darwin":
         return []
-    done = output("/usr/bin/osascript", "-l", "JavaScript", "-e", WINDOWS)
     try:
-        return sorted(set(json.loads(done[1])) & set(PROMPTS)) if done and not done[0] else []
-    except ValueError:
-        return []
+        return sorted(set(windows()) & set(PROMPTS))
+    except (OSError, ValueError, AttributeError):
+        return [UNREADABLE]  # Not knowing is not the same as no question.
 
 
 def signed_in(program):
