@@ -134,10 +134,7 @@ def tunnel(base):
     table = who.processes()
     running = [{"program": command.split()[0], "claude_app": who.signed(pid, who.CLAUDE), "anthropic": who.signed(pid, who.ANTHROPIC)}
                for pid, (_, command) in table.items() if who.program(command) == "tunnel-client"]
-    if running:
-        check("your running tunnel programs cannot count as Claude", all(row["claude_app"] and row["anthropic"] for row in running), programs=running)
-    else:  # The owner can turn the tunnel off in ADM.
-        print("NOTE The tunnel is off, so your own tunnel program was not looked at. The next checks use one of their own.", flush=True)
+    check("your running tunnel programs cannot count as Claude", running and all(row["claude_app"] and row["anthropic"] for row in running), programs=running)
     names, answers, left = through_tunnel(base)
     check("a connection through a tunnel is recognized as the tunnel, never as Claude", names == ["tunnel"], recognized=names)
     check("ChatGPT's commands run in the terminal the owner opened for it", left == ["job.txt", "keep.txt", "ran.txt"], answers=answers, files=left)
