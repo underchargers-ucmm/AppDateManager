@@ -4,7 +4,10 @@
 export async function type(url, prompt, find) {
   const one = selector => document.querySelector(selector);
   const flat = text => text.replace(/\s+/g, ' ').trim();
-  const box = one(find.box);
+  if (location.href !== url) return 'WRONG_TAB';
+  const pause = () => new Promise(resolve => setTimeout(resolve, 250));
+  let box, until = Date.now() + 6000;  // By the clock: Chrome slows the timers of a tab in the background, and ADM waits 18 seconds in all.
+  while (!(box = one(find.box)) && Date.now() < until) await pause();  // ChatGPT draws its page after it has loaded.
   const value = () => flat(box.value ?? box.innerText);
   if (location.href !== url) return 'WRONG_TAB';
   if (!box || !(box.isContentEditable || box.tagName === 'TEXTAREA')) return 'NO_COMPOSER';
@@ -14,13 +17,20 @@ export async function type(url, prompt, find) {
   const message = flat(prompt);
   box.focus();
   if (!document.execCommand('insertText', false, message)) return 'UNCERTAIN';
-  for (let tries = 0; tries < 20; tries++) {
-    await new Promise(resolve => setTimeout(resolve, 250));
+  until = Date.now() + 5000;
+  while (Date.now() < until) {
+    await pause();
     if (location.href !== url || !box.isConnected || value() !== message || one(find.stop)) return 'UNCERTAIN';
     const button = one(find.send);
     if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
       button.click();
-      return 'CLICKED';
+      until = Date.now() + 3000;
+      while (Date.now() < until) {  // Sent only when ChatGPT has taken it out of the box.
+        await pause();
+        if (location.href !== url) return 'UNCERTAIN';
+        if ((box = one(find.box)) && !value()) return 'CLICKED';
+      }
+      return 'UNCERTAIN';
     }
   }
   return 'UNCERTAIN';

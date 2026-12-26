@@ -32,7 +32,7 @@ async function send(url, prompt, find) {
   const tabs = (await chrome.tabs.query({url: 'https://chatgpt.com/*'})).filter(tab => tab.url === url);
   if (!tabs.length) return 'NO_TAB';
   if (tabs.length > 1) return 'DUPLICATE_TABS';
-  if (tabs[0].discarded || tabs[0].status !== 'complete') return 'NO_COMPOSER';
+  if (tabs[0].discarded) return 'NO_COMPOSER';
   try {
     const [done] = await chrome.scripting.executeScript({target: {tabId: tabs[0].id}, func: type, args: [url, prompt, find]});
     return done?.result ?? 'UNCERTAIN';

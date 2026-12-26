@@ -768,18 +768,18 @@ def chrome_send(url, prompt):
         return "NOT_AVAILABLE"
     # Both phases independently verify origin and exact conversation. No content leaves the tab.
     # Without a prompt, the first phase only reports whether the composer is ready; nothing is typed or sent.
-    prefix = "(function(){const url=" + json.dumps(url) + ";const prompt=" + json.dumps(prompt) + ";"
+    prefix = "(function(){const url=" + json.dumps(url) + ";const prompt=" + json.dumps(prompt) + ";const find=" + json.dumps(adm_chrome.FIND) + ";"
     guard = r"""
         if (location.href !== url) return 'WRONG_TAB';
-        const e = document.querySelector('#prompt-textarea');
-        const b = document.querySelector('button[data-testid="send-button"]');
+        const e = document.querySelector(find.box);
+        const b = document.querySelector(find.send);
         if (!e || !(e.isContentEditable || e.tagName === 'TEXTAREA')) return 'NO_COMPOSER';
-        if (document.querySelector('button[data-testid="stop-button"]')) return 'BUSY';
+        if (document.querySelector(find.stop)) return 'BUSY';
         const value = () => (e.value ?? e.innerText).replace(/\r\n/g,'\n').trim();
     """
     prepare = prefix + guard + """
         if (value() || Array.from(document.querySelectorAll('input[type="file"]')).some(input => input.files && input.files.length)
-            || document.querySelector('button[data-testid="remove-attachment"]')) return 'DRAFT_EXISTS';
+            || document.querySelector(find.attachment)) return 'DRAFT_EXISTS';
         if (!prompt) return 'OPEN';
         e.focus();
         if (!document.execCommand('insertText', false, prompt)) return 'UNCERTAIN';

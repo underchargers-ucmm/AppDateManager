@@ -26,6 +26,22 @@ import adm_chrome as chrome  # noqa: E402
 
 CHAT = "https://chatgpt.com/c/%s1111111-1111-4111-8111-111111111111"
 sent, failed = [], []
+NEW = """<!doctype html><title>Stand-in</title><form><textarea aria-label="Ask ChatGPT"></textarea></form><script>
+const form = document.querySelector('form');
+setTimeout(() => {
+  form.innerHTML = '<div role="textbox" contenteditable="true" aria-label="Ask ChatGPT" style="min-height:40px"></div>';
+  const box = form.firstChild;
+  box.addEventListener('input', () => {
+    if (form.querySelector('button')) return;
+    form.insertAdjacentHTML('beforeend', '<button type="button" data-composer-submit aria-label="Send">x</button>');
+    form.lastChild.addEventListener('click', event => {
+      if (location.pathname.startsWith('/c/h') && !event.isTrusted) return;
+      fetch('/sent', {method: 'POST', body: location.pathname + ' ' + box.innerText}); box.textContent = '';
+      form.lastChild.toggleAttribute('data-stop-generating', true);
+    });
+  });
+}, 2500);
+</script>"""
 PAGE = """<!doctype html><title>Stand-in</title><div id="prompt-textarea" contenteditable style="min-height:40px"></div>
 <button data-testid="send-button" disabled>Send</button><script>
 const box = document.querySelector('#prompt-textarea'), send = document.querySelector('button');
@@ -49,7 +65,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
-        self.wfile.write((PAGE if self.headers["Host"].startswith("chatgpt") else LOGIN if self.path == "/x/secret" else HUB).encode())
+        self.wfile.write((NEW if self.path.startswith(("/c/g", "/c/h")) else PAGE if self.headers["Host"].startswith("chatgpt") else LOGIN if self.path == "/x/secret" else HUB).encode())
 
     def do_POST(self):
         sent.append(self.rfile.read(int(self.headers["Content-Length"])).decode())
@@ -100,6 +116,14 @@ try:
         check("nothing is typed " + name, chrome.send(CHAT % kind, "x"), wanted)
     time.sleep(1)
     check("still one message", len(sent), 1)
+    for kind in "gh":
+        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port.read_text().split()[0]}/json/new?{CHAT % kind}", method="PUT")).close()
+        time.sleep(.5)
+        check("ChatGPT's new page: " + {"g": "sent once its box is there", "h": "a click it does not take is never called sent"}[kind], chrome.send(CHAT % kind, "Hello  there"), {"g": "CLICKED", "h": "UNCERTAIN"}[kind])
+    time.sleep(1)
+    check("the new page got it once", [text.split(" ", 1)[1] for text in sent[1:]], ["Hello there"])
+    check("the new page while ChatGPT answers", chrome.send(CHAT % "g", "x"), "BUSY")
+    del sent[1:]
 
     def do(**message):
         try:
@@ -109,7 +133,7 @@ try:
     check("a profile that is not linked is not used", do(do="tabs"), "This Chrome profile is not connected to ADM. The owner connects it in ADM, Browser.")
     page = f"chrome-extension://{chrome.EXTENSION}/link.html#profile=Profile%207"
     urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port.read_text().split()[0]}/json/new?{urllib.parse.quote(page, safe="")}", method="PUT")).close()
-    while "Profile 7" not in chrome.connected() and time.monotonic() < deadline + 10:
+    while "Profile 7" not in chrome.connected() and time.monotonic() < deadline + 40:
         time.sleep(.3)
     check("ADM's page links the profile", list(chrome.connected()), ["Profile 7"])
     check("the signed-in account", do(do="state")["sites"], {"github.com": {"allowed": True, "account": "rodolfo"}})

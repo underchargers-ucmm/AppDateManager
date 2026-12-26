@@ -589,7 +589,7 @@ let draft='', clicked=0, busy=false;
 const editor={isContentEditable:true,focus(){},get innerText(){return draft}};
 const button={disabled:false,getAttribute(){return null},click(){clicked++}};
 const location={href:URL};
-const document={querySelectorAll(){return []},querySelector(s){if(s==='#prompt-textarea')return editor;if(s.includes('stop-button'))return busy?{}:null;if(s.includes('remove-attachment'))return null;return button;},
+const document={querySelectorAll(){return []},querySelector(s){if(s.includes('#prompt-textarea'))return editor;if(s.includes('stop-button'))return busy?{}:null;if(s.includes('remove-attachment'))return null;return button;},
 execCommand(a,b,text){draft=text;return true}};
 """.replace("URL",json.dumps(url))
         script=fixture+f"\nconst a=({prepare});const b=({send});console.log(JSON.stringify([a,b,clicked,draft]))"
