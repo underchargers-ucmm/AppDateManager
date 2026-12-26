@@ -1,6 +1,6 @@
 # Changelog
 
-## Next version (not installed)
+## 0.8.4 — Approve all means all (not installed yet)
 
 - Approve all now covers every request, by the owner's decision of 2026-12-27: also sudo, payments, releases, changes of ADM's settings and updates of ADM itself. A rule that says Deny still wins, and everything stays in the activity record.
 - AI Workspace: Clear all chats cancels every waiting request, ends open questions and empties the chats.
