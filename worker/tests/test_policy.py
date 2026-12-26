@@ -31,8 +31,8 @@ class PolicyCase(unittest.TestCase):
     def rule(self, mode, **fields):
         return policy.save_rule({"mode": mode, "project": self.a, "operation": "run_tests", **fields}, True)
 
-    def gate(self, operation="run_tests", project=None, arguments=None, session="s1", tool="run_tests"):
-        return policy.gate(self.actor, project or self.a, operation, tool, arguments or {"sha": "a" * 40}, session, "ChatGPT")
+    def gate(self, operation="run_tests", project=None, arguments=None, session="s1", tool="run_tests", **more):
+        return policy.gate(self.actor, project or self.a, operation, tool, arguments or {"sha": "a" * 40}, session, "ChatGPT", **more)
 
     def asked(self, **fields):
         with self.assertRaises(policy.ApprovalRequired) as caught:
