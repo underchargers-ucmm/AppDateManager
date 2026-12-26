@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "ADM",
+  "description": "Lets AppDateManager on this Mac send Claude's questions to the ChatGPT conversation you chose.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtMRJtBJZOlYTivcrqAUe1xcq5Bhj+y4YBvaoffhDlre8fwmqti+jQ3obaqzt2uJX5qRhpXgP7tLnFF1acU3RTGzgRayozzQEbMMZOK2l+tqLJfLL4EuArvn2T8en0QdsjrKlVymbxBDuxjezKhToVZpJECw4ZG54lay7S/O8xYh2MqDi9/n0jhyaTJebyw1D6dW3GZUVRXQqGsp0vuZwmP2DLQXtZTY50di86cj7oRwiVd429bYEBDKHXbxzMgZPWJz4nuCZPKcIvMijW4zH5QLHNuAtAwxoEpzCjqkxFozOH3NsuyW4Ppstr7IeK8Cq8HzlQy1W82HNnb/7+nhBdwIDAQAB",
+  "permissions": ["nativeMessaging", "scripting", "alarms"],
+  "host_permissions": ["https://chatgpt.com/*"],
+  "background": {"service_worker": "background.js"}
+}

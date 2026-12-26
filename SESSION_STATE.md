@@ -1,5 +1,13 @@
 # Repository Session State
 
+## ADM's Chrome extension, first small version · 2026-12-26
+
+- The owner stopped the installation of 0.8.1 (a1e17d3) during its tests: more changes come first. Installed is 0.8.0 (79872e2).
+- The owner's direction: "Approve all" becomes a plain on/off switch without a timer or a list (the background activity log stays); Claude's questions go to ChatGPT through ADM, answered ones are reused, and only what ChatGPT cannot decide reaches the owner; browser profiles in real Chrome; an extension written here, nothing from third parties.
+- Built: chrome-extension/ and worker/adm_chrome.py (native messaging host, one socket per Chrome profile). adm_ai_bridge.chrome_send uses it when it is there.
+- Tested: test_chrome.py, and scripts/qa-chrome-extension.py in Chrome for Testing with a stand-in page. Not tested: the real ChatGPT page, and whether ChatGPT asks for a confirmation before submit_ai_decision.
+- Not built: a button that runs adm_chrome.install(), the side panel, the answered list, the switch.
+
 ## 0.8.0 installed (79872e2), and the timed Allow all · 2026-12-26
 
 - 79872e2 is installed on the owner's Mac: before-install.py compare 8 of 8, signature valid, both tunnels run on the new bridge. Always allow is still off.

@@ -621,6 +621,9 @@ end run'''
 
 
 def chrome_send(url, prompt):
+    import adm_chrome
+    if code := adm_chrome.send(url, prompt):  # ADM's own extension. Without it, AppleScript as before.
+        return code
     if sys.platform != "darwin" or not pathlib.Path("/Applications/Google Chrome.app").is_dir():
         return "NOT_AVAILABLE"
     # Both phases independently verify origin and exact conversation. No content leaves the tab.

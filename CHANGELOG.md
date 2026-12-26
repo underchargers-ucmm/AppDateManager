@@ -3,6 +3,7 @@
 ## 0.8.1 — Allow all requests for a time (in development, not installed)
 
 - Allow all requests, under Settings, Approvals: for 30 minutes to 24 hours no agent asks, also not ChatGPT, and also not for pushing to main, deploying or live databases. It ends by itself or with Stop now. ADM still asks for sudo, store releases, payments and its own updates, and a Deny rule still holds.
+- ADM's own Chrome extension types a prepared question into the one ChatGPT conversation the owner chose. It works in the owner's normal Chrome, only on chatgpt.com, and reads nothing from the page. Without it ADM uses AppleScript as before.
 
 ## 0.8.0 — Always allow, and long tasks from every Claude chat (installed on the owner's Mac)
 
