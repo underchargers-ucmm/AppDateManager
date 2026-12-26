@@ -149,7 +149,7 @@ def push(project, place, branch):
         raise ValueError("This project has no GitHub repository. The branch stays on this Mac, and the owner finds it there.")
     path = pathlib.Path(place).expanduser().resolve()
     import adm_autopilot as autopilot
-    job = autopilot.mine()
+    job = autopilot.working()
     if not any(host.within(path, item) for item in [*places, *([pathlib.Path(job["folder"]).resolve()] if job else [])]):
         raise ValueError("Push from this project's checkout or from the job's folder.")
     value = token(project, "github")

@@ -1,4 +1,4 @@
-"""One-time setup for Autopilot: everything a job needs, checked by ADM, with a button for what only the owner can do.
+"""One-time setup for long tasks: everything a task needs, checked by ADM, with a button for what only the owner can do.
 
 "ok" is checked, "todo" needs the owner, "unknown" cannot be checked from here and is proven by the rehearsal. extra items never hold a job back.
 READY means: nothing is left to do, and a rehearsal job did every action without a macOS popup. A new ADM or macOS version needs a new rehearsal.
@@ -33,6 +33,10 @@ GOAL = """This is ADM's rehearsal. Do each step once, quickly, and change nothin
 6. If get_devices shows an iPhone simulator: start one with xcrun simctl, take a screenshot, and shut it down.
 7. Save the screenshots in the job's folder.
 Call job_blocked for a step that does not work. Then call job_finish."""
+
+
+PLACES = {"full_disk": PRIVACY + "AllFiles", "accessibility": PRIVACY + "Accessibility", "screen": PRIVACY + "ScreenCapture", "automation": PRIVACY + "Automation",
+          "local_network": PRIVACY + "LocalNetwork", "developer": PRIVACY + "DevTools", "credits": "https://claude.ai/settings/usage", "xcode": "macappstore://apps.apple.com/app/id497799835"}
 
 
 def output(*argv, timeout=15, env=None):
@@ -88,6 +92,28 @@ def signed_in(program):
     return True, "Signed in with your Claude plan" + (f" ({value['subscriptionType']})." if isinstance(value.get("subscriptionType"), str) else ".")
 
 
+def claude_code():
+    """Only while the owner has turned Autopilot on."""
+    program = autopilot.claude()
+    version = re.search(r"\d+\.\d+\.\d+", (output(program, "--version") or (1, ""))[1]) if program else None
+    new = version and tuple(map(int, version[0].split("."))) >= OLDEST
+    yield "claude", "Claude", "Claude Code", "ok" if new else "todo", f"Version {version[0]}" + ("" if new else ", too old") if version else "Not installed.", "Install"
+    ok, detail = signed_in(program) if program else (False, "Install Claude Code first.")
+    yield "claude_login", "Claude", "Signed in with your Claude plan", "ok" if ok else "todo", detail, "Sign in"
+    yield ("credits", "Claude", "Paid usage credits are off", "unknown", "ADM cannot see this switch. If it is on, ADM still stops a job as soon as Claude reports paid use.", "Open")
+
+
+def connected():
+    """Is a connection open that macOS confirms as the Claude app?"""
+    import adm_caller
+    try:
+        table = adm_caller.processes()
+        return any(adm_caller.identify(pid) == "claude" for pid, (_, command) in table.items()
+                   if adm_caller.SERVER in command and adm_caller.program(command).lower().startswith("python"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def mac():
     """(id, group, title, status, detail, button)"""
     import adm_full
@@ -96,24 +122,22 @@ def mac():
     access = host.status().get("enabled") is True
     yield "host", "ADM", "ADM may work on this Mac", "ok" if access else "todo", "" if access else "Owner host access is off.", "Turn on"
     tunnel = adm_full.tunnel()
-    yield "tunnel", "ADM", "Tunnel to ChatGPT is off", "todo" if tunnel else "ok", "Jobs wait while it is on." if tunnel else "", "Turn off"
+    yield "tunnel", "ADM", "Tunnel to ChatGPT is off", "todo" if tunnel else "ok", "Tasks wait while it is on." if tunnel else "", "Turn off"
     login = worker.launch_agent_path().is_file()
-    yield "login", "ADM", "ADM starts by itself after you log in", "ok" if login else "todo", "" if login else "Without it, a job does not continue after a restart.", "Turn on"
-    program = autopilot.claude()
-    version = re.search(r"\d+\.\d+\.\d+", (output(program, "--version") or (1, ""))[1]) if program else None
-    new = version and tuple(map(int, version[0].split("."))) >= OLDEST
-    yield "claude", "Claude", "Claude Code", "ok" if new else "todo", f"Version {version[0]}" + ("" if new else ", too old") if version else "Not installed.", "Install"
-    ok, detail = signed_in(program) if program else (False, "Install Claude Code first.")
-    yield "claude_login", "Claude", "Signed in with your Claude plan", "ok" if ok else "todo", detail, "Sign in"
-    yield ("credits", "Claude", "Paid usage credits are off", "unknown", "ADM cannot see this switch. If it is on, ADM still stops a job as soon as Claude reports paid use.", "Open")
+    yield "login", "ADM", "ADM starts by itself after you log in", "ok" if login else "todo", "" if login else "Without it, open ADM yourself after a restart.", "Turn on"
+    if darwin:
+        linked = connected()
+        yield ("chat", "Claude", "Your Claude app is connected to ADM", "ok" if linked else "todo", "" if linked else "Open Claude on this Mac, open a chat and ask it something about ADM.", None)
+    if autopilot.enabled():
+        yield from claude_code()
     if darwin:
         disk = full_disk()
         yield "full_disk", "macOS", "Full Disk Access", {True: "ok", False: "todo", None: "unknown"}[disk], "Stops macOS from asking for each folder.", "Open"
         services = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
         for name, title, call, where in (("accessibility", "Accessibility", "AXIsProcessTrusted", "Accessibility"),
                                          ("screen", "Screen Recording", "CGPreflightScreenCaptureAccess", "ScreenCapture")):
-            yield name, "macOS", title, "ok" if trusted(services, call) else "extra", "Jobs do not need it: screenshots come from the emulator, the simulator and the browser.", "Open"
-        yield "automation", "macOS", "Automation", "extra", "Only for Terminal windows that you watch. Jobs do not use it.", "Open"
+            yield name, "macOS", title, "ok" if trusted(services, call) else "extra", "Tasks do not need it: screenshots come from the emulator, the simulator and the browser.", "Open"
+        yield "automation", "macOS", "Automation", "extra", "Only for Terminal windows that you watch. Tasks do not use it.", "Open"
         yield "local_network", "macOS", "Local Network", "unknown", "macOS asks when an app first uses it. The rehearsal shows whether it does.", "Open"
         developer = output("/usr/sbin/DevToolsSecurity", "-status")
         on = bool(developer and "enabled" in developer[1])
@@ -124,7 +148,7 @@ def mac():
         path = found(name)
         yield "tool_" + name, "Tools", title, "ok" if path else "extra" if extra else "todo", path or "Not found.", None
     free = shutil.disk_usage(ROOT).free / 1024 ** 3
-    yield "space", "Mac", "Free disk space", "ok" if free >= 15 else "todo", f"{free:.0f} GB free. A job needs {autopilot.FREE_GIB} GB, and more for builds.", None
+    yield "space", "Mac", "Free disk space", "ok" if free >= 15 else "todo", f"{free:.0f} GB free. Builds need {autopilot.FREE_GIB} GB.", None
 
 
 def project_items(db, row):
@@ -132,8 +156,8 @@ def project_items(db, row):
     import adm_devices as devices
     name, saved = row["name"], setting(db, KEY, {}).get("projects", {}).get(row["id"], {})
     backend = saved.get("backend")
-    yield "backend", name, "Which backend is it connected to?", "ok" if backend else "todo", {"test": "A test backend: jobs may create test data.", "live": "The live one: jobs only read."}.get(
-        backend, "Until you choose, jobs only read."), "choose"
+    yield "backend", name, "Which backend is it connected to?", "ok" if backend else "todo", {"test": "A test backend: tasks may create test data.", "live": "The live one: tasks only read."}.get(
+        backend, "Until you choose, tasks only read."), "choose"
     assigned = len(setting(db, devices.KEY + row["id"], {}).get("devices", []))
     if {"android", "ios"} & set(row.get("platforms") or []) or row["adapter"] in ("expo", "react-native", "android", "flutter"):
         yield "devices", name, "Test devices", "ok" if assigned else "todo", f"{assigned} assigned." if assigned else "Assign them in Device Lab, Live screens.", None
@@ -145,11 +169,11 @@ def project_items(db, row):
         if needed or not detail.startswith("No login"):
             yield service, name, f"{title} login", "ok" if ok else "todo", detail, "Use this account" if detail.startswith("Wrong") else None
         elif service == "supabase":
-            yield service, name, "Supabase login", "extra", "Only for database commands that you or Claude run in the full terminal. Jobs do not use it.", None
+            yield service, name, "Supabase login", "extra", "Only for database commands that you or Claude run in the full terminal. Tasks do not use it.", None
     sites = saved.get("sites")
-    yield "sites", name, "Websites for jobs", "ok" if sites else "extra", ", ".join(sites) if sites else "None. Jobs then do not use the browser for this project.", None
+    yield "sites", name, "Websites for tasks", "ok" if sites else "extra", ", ".join(sites) if sites else "None. Tasks then do not use the browser for this project.", None
     accounts = saved.get("accounts")
-    yield "accounts", name, "Test accounts and login codes", "ok" if accounts else "todo", accounts or "Which accounts may jobs use, and how do login codes arrive? No passwords here.", "write"
+    yield "accounts", name, "Test accounts and login codes", "ok" if accounts else "todo", accounts or "Which accounts may tasks use, and how do login codes arrive? No passwords here.", "write"
 
 
 def status():
@@ -183,7 +207,7 @@ def rehearsed(job):
 
 
 def rehearse(project, confirmed):
-    job = autopilot.start(project, GOAL, confirmed)
+    job = autopilot.start(project, GOAL, confirmed, 60)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         put_setting(db, KEY, {**setting(db, KEY, {}), "rehearsal": {"job": job["id"], "version": version()}})
@@ -231,8 +255,6 @@ def act(item):
     import adm_full
     import adm_worker as worker
     show = lambda address: subprocess.run(["/usr/bin/open", address], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
-    places = {"full_disk": PRIVACY + "AllFiles", "accessibility": PRIVACY + "Accessibility", "screen": PRIVACY + "ScreenCapture", "automation": PRIVACY + "Automation",
-              "local_network": PRIVACY + "LocalNetwork", "developer": PRIVACY + "DevTools", "credits": "https://claude.ai/settings/usage", "xcode": "macappstore://apps.apple.com/app/id497799835"}
     if item == "host":
         host.configure(True, True, host.status()["revision"], "full_development", None)
     elif item == "tunnel":
@@ -249,8 +271,8 @@ def act(item):
         # Opens the sign-in page in the browser, and ends when the owner has signed in.
         subprocess.Popen([autopilot.claude(), "auth", "login", "--claudeai"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
                          env=autopilot.environment())
-    elif item in places:
-        show(places[item])
+    elif item in PLACES:
+        show(PLACES[item])
     else:
         raise ValueError("Unknown setup item")
     return status()

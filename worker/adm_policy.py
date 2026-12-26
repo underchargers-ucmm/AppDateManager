@@ -31,7 +31,7 @@ RESOURCES = (*PATHS, "command", "device", "serial", "role", "recipe", "resource"
 SECRET_NAME = re.compile(r"(?i)(token|secret|password|passphrase|api_?key|private_?key|credential|authorization)")
 # Unrestricted access to the Mac. A saved grant only lets an agent ask; the owner opens a time window.
 TIMED = frozenset({"host_terminal", "host_files", "register_project"})
-ALWAYS_ASK = frozenset({"start_adm_self_update"})  # Replaces ADM itself, so no rule or window covers it.
+ALWAYS_ASK = frozenset({"start_adm_self_update", "set_project_answers"})  # Replaces ADM itself, so no rule or window covers it.
 # Reading or stopping something already allowed needs no new decision.
 SAFE = frozenset({"status", "list", "read", "interrupt", "close", "resize", "rename", "focus", "screenshot", "clear"})
 WINDOW, MAX_WINDOW = 3600, 24 * 3600
@@ -296,7 +296,9 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
     effect describes what an exact approval would do, in place of the general text."""
     if actor.get("job"):
         import adm_autopilot
-        return adm_autopilot.gate(project, operation, tool, arguments, effect)
+        if adm_autopilot.gate(project, operation, tool, arguments, effect):
+            return None
+        actor = {key: value for key, value in actor.items() if key != "job"}
     exact = unisolated or tool in ALWAYS_ASK
     agent, resources = agent_of(actor), touched(arguments)
     with database() as db:

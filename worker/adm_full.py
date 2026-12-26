@@ -21,7 +21,7 @@ import adm_host as host
 import adm_resources as resources
 import adm_sandbox as sandbox
 import adm_scoped as scoped
-from adm_store import ROOT, database, put_setting, setting
+from adm_store import ROOT, database, project_row, put_setting, setting
 
 KEY = "full_terminal"
 DEFAULT = {"enabled": False, "revision": 0, "folders": {}}
@@ -96,7 +96,15 @@ def available():
 def folders(db, project):
     """Where this project's files may be deleted: its verified agent terminal folders, and those the owner added."""
     chosen = [*scoped.config(db, project)["folders"], *config(db)["folders"].get(project, [])]
-    return [path for path in dict.fromkeys(map(pathlib.Path, chosen)) if path.is_dir() and path.resolve() == path]
+    if autopilot.mine():  # Git replaces its own files, so without the project's checkout a task could not even commit.
+        chosen.append(checkout(db, project))
+    return [path for path in dict.fromkeys(map(pathlib.Path, filter(None, chosen))) if path.is_dir() and path.resolve() == path]
+
+
+def checkout(db, project):
+    """The project's own local Git folder, or "" when ADM fetches it from a server."""
+    place = pathlib.Path(project_row(db, project)["repo"])
+    return str(place.resolve()) if place.is_absolute() and (place / ".git").exists() and place.resolve() != host.HOME and host.within(place, host.HOME) else ""
 
 
 def own(project):
@@ -310,6 +318,8 @@ def start(project, command, cwd=None, name="", shell_name="zsh", env=None, timeo
     if job:
         env = {**(env or {}), "TMPDIR": job["folder"] + "/tmp"}
         os.makedirs(env["TMPDIR"], mode=0o700, exist_ok=True)
+        if job.get("until"):
+            timeout = max(1, min(timeout, int(job["until"] - time.time())))  # Ends with the owner's time, also when ADM's worker does not run.
     place = pathlib.Path(cwd).expanduser() if cwd else (places or [host.HOME])[0]
     if not place.is_absolute() or not place.is_dir() or host.within(place, ROOT) and not any(host.within(place, item) for item in own(project)):
         raise ValueError("Choose an existing folder outside ADM's private state.")

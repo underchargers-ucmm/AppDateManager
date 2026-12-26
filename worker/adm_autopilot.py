@@ -1,11 +1,14 @@
-"""Autopilot: ADM runs Claude Code itself, one job at a time, until the goal is reached.
+"""Long tasks. The owner starts one in the ADM app, for one project and for a time he chooses. ADM keeps its limits, its progress and its report.
 
-Claude Code gets no tools of its own here, only the ADM tools in TOOLS, so ADM's rules cover everything a job does.
-Nothing waits for the owner during a job: what ADM does not allow is refused at once and collected for the report.
-A job's state is saved after every step. When Claude ends for any reason, ADM looks at why and continues the same conversation.
-Jobs use the owner's Claude plan. ADM passes no API key, and stops a job rather than use paid credits.
+A task is worked on in one of two ways. The rules, the log, the stop button and the cleanup are the same:
+- By the owner's Claude chat (rows with "until"). While the task runs, that chat has the full terminal for this project. When the time is over
+  the task pauses: its commands stop, its files stay. A new chat continues from the progress saved here.
+- Optional, and off until the owner turns it on: Autopilot. ADM runs Claude Code itself, one task at a time, and continues it after any interruption.
+  Claude Code gets no tools of its own, only the ADM tools in TOOLS. It uses the owner's Claude plan. ADM passes no API key, and stops rather than use paid credits.
+Nothing waits for the owner during a task: what ADM does not allow is refused at once and collected for the report.
 """
 import contextlib
+import contextvars
 import json
 import os
 import pathlib
@@ -22,7 +25,10 @@ import adm_resources as resources
 from adm_store import ROOT, database, project_row, put_setting, setting
 
 KEY = "autopilot"
-OPEN = ("queued", "running", "waiting")  # Jobs that are not over. Everything else has a report.
+OPEN = ("queued", "running", "waiting", "paused")  # Tasks that are not over. Everything else has a report.
+MINUTES = (5, 24 * 60)
+CHAT_TOOLS = ("job_state", "job_progress", "job_blocked", "job_finish", "job_push")
+TYPED = ("host_shell", "native_terminal")  # ADM cannot check what is typed into a running program.
 TOOLS = frozenset("""job_state job_progress job_blocked job_finish job_push
     host_run host_job_start host_job_read host_job_list host_job_cancel host_list host_stat host_read host_write host_file_operation
     get_project prepare_project_workspace get_project_workspace get_project_environment get_project_toolchain get_adm_resources
@@ -42,6 +48,9 @@ NEVER = (
 PUSH = re.compile(r"\bgit(?:\s+(?:-[Cc]\s+\S+|-\S+))*\s+push\b[^;&|\n]*")
 # Places that manage live things, whatever backend the app uses.
 CONSOLE = re.compile(r"//([^/]*\.)?(github|supabase|expo|vercel|netlify|stripe|google|apple|firebase|cloudflare|godaddy|namecheap|facebook|paypal|paymongo|xendit)\.(com|dev|app|co)(:\d+)?$")
+# Releases, ADM itself and other AIs. The owner decides each of these, also during a task.
+OWNERS = frozenset({"publish_ota", "rollback_release", "rollout_release", "distribute_artifact", "reconcile_release", "update_project_release_config", "maintain_adm",
+                    "register_project", "apply_reviewed_routine_settings", "ask_ai_supervisor", "open_ai_browser", "send_ai_chat_prompt", "submit_ai_decision", "control_adm_ui"})
 SIGN_INS = (".supabase", ".vercel", ".fly", ".railway", ".fastlane", ".appstoreconnect", ".config/configstore", ".config/netlify", ".config/stripe",
             "Library/Application Support/com.vercel.cli", "Library/Preferences/netlify", ".claude", ".claude.json")
 FREE_GIB = resources.BUILD_GIB  # Less free disk than this, and a job waits, like every build.
@@ -49,13 +58,14 @@ QUIET = 45 * 60  # The longest single ADM call is 15 minutes, so this long witho
 IDLE_ENDS = 6  # Claude ended this often in a row without doing anything.
 RETRY = (10, 30, 120, 600, 900, 900)
 MINE = {}
+CHAT = contextvars.ContextVar("adm_task", default=None)  # The chat's task, for the length of one tool call.
 
 
 class Ended(ValueError):
     """The job was stopped in the meantime."""
 
 
-RULES = """You are working inside AppDateManager (ADM) on the owner's Mac, alone. The owner is away and cannot answer. Never ask a question: decide, and write the decision in job_progress.
+RULES = """You are working on a task in AppDateManager (ADM) on the owner's Mac, alone. The owner is away and cannot answer. Never ask a question: decide, and write the decision in job_progress.
 
 Work in this order, and repeat until the goal is reached:
 1. Call job_state. It has the goal, your tasks and everything saved so far. After an interruption, continue from there and do not start over.
@@ -126,10 +136,43 @@ def attach(identifier):
     MINE.update(id=identifier, parent=os.getppid(), project=saved["project"])
 
 
-def mine():
-    """The running job behind this process, or None."""
-    if not MINE:
+def current():
+    """The task that the owner's Claude chat works on: the running one, or the paused one."""
+    found = [saved for saved in rows().values() if saved.get("until") and saved["state"] in ("running", "paused")]
+    return found[0] if found else None
+
+
+def enter(name, arguments):
+    """Decides once per tool call whether it belongs to the chat's task. Other projects keep their ordinary rules meanwhile."""
+    if MINE:
         return None
+    saved = current()
+    if not saved or saved["state"] != "running" or name not in CHAT_TOOLS and arguments.get("project") != saved["project"]:
+        return None
+    import adm_full
+    if adm_full.caller() != "claude":
+        return None
+    remember(saved["id"], name, arguments)
+    return saved["id"]
+
+
+def remember(identifier, name, arguments):
+    """A trail of what was done, also when Claude forgets to save a note."""
+    if name == "job_state":
+        return
+    what = next((str(arguments[key]) for key in ("command", "path", "note", "what", "branch", "url", "operation") if arguments.get(key)), "")
+    with contextlib.suppress(Ended):
+        change(identifier, _only=("running",), steps=lambda saved: saved["steps"] + 1, heard=time.time(), now=host.redact(what)[:200] or name,
+               trail=lambda saved: [*saved.get("trail", []), {"at": time.time(), "tool": name, "what": host.redact(what)[:200]}][-40:])
+
+
+def mine():
+    """The task behind this call, or None."""
+    if not MINE:
+        saved = rows().get(CHAT.get()) if CHAT.get() else None
+        if CHAT.get() and (not saved or saved["state"] != "running" or time.time() >= saved["until"]):
+            raise Ended("This task is over, or its time is up. The owner can continue it in ADM, under Tasks.")
+        return saved
     saved = rows().get(MINE["id"])
     if not saved or saved["state"] != "running" or os.getppid() != MINE["parent"]:
         raise ValueError("This job is over.")
@@ -142,24 +185,29 @@ def operations():
 
 
 def gate(project, operation, tool, arguments, effect):
-    """In place of the owner's approval. A job never waits: it runs, or it is refused now."""
+    """In place of the owner's approval. A task never waits: it runs, or it is refused now. False leaves the decision to the ordinary rules, which ask him."""
     import adm_policy as policy
     saved = mine()
-    if not saved or project != saved["project"] or tool not in TOOLS:
-        raise ValueError("This job works on one project, with the tools it was given.")
+    if not saved or project != saved["project"] or not saved.get("until") and tool not in TOOLS:
+        raise ValueError("This task works on one project, with the tools it was given.")
+    if tool in TYPED:
+        refuse("Terminal tabs are not part of a task. Use host_run or host_job_start.")
+    if saved.get("until") and (tool in policy.ALWAYS_ASK or operation in OWNERS):
+        return False
     with database() as db:
         rule = policy.match(policy.active_rules(db, project), "autopilot", project, operation, policy.SESSION, policy.touched(arguments))
     if rule and rule["mode"] != "allow":
         refuse(f"The owner's rule stops {policy.named(operation)}.")
     if effect:
         refuse(effect)
+    return True
 
 
 def refuse(what):
     if len(what) > 300:
         what = what[:300] + "…"
-    if MINE:
-        change(MINE["id"], refused=lambda saved: [*saved["refused"], {"at": time.time(), "what": what}][-100:])
+    if identifier := MINE.get("id") or CHAT.get():
+        change(identifier, refused=lambda saved: [*saved["refused"], {"at": time.time(), "what": what}][-100:])
     raise ValueError(f"Refused in a job: {what} Do not look for a way around it. Call job_blocked if the goal needs this, and continue with other work.")
 
 
@@ -192,29 +240,85 @@ def environment():
     return {**env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1", "MCP_TIMEOUT": "60000", "MCP_TOOL_TIMEOUT": "1000000"}
 
 
-def start(project, goal, confirmed):
-    """Local only. The owner's click on Start is the approval for everything a job may do."""
+def enabled():
+    """Autopilot with Claude Code. Off unless the owner turned it on."""
+    with database() as db:
+        return setting(db, KEY + "_enabled", False) is True
+
+
+def enable(on, confirmed):
+    """Local only."""
+    if confirmed is not True or type(on) is not bool:
+        raise ValueError("Confirm the change in ADM.")
+    with database() as db:
+        put_setting(db, KEY + "_enabled", on)
+    if not on:
+        for saved in rows().values():
+            if saved["state"] in OPEN and not saved.get("until"):
+                stop(saved["id"])
+    host.audit("owner", "autopilot_enabled", on=on)
+    return status()
+
+
+def limit(minutes):
+    if type(minutes) is not int or not MINUTES[0] <= minutes <= MINUTES[1]:
+        raise ValueError("Choose a time between 5 minutes and 24 hours.")
+    import adm_full
+    if adm_full.tunnel():
+        raise ValueError("Turn the tunnel to ChatGPT off first.")
+    return time.time() + minutes * 60
+
+
+def start(project, goal, confirmed, minutes=None):
+    """Local only. The owner's click on Start is the approval for everything a task may do. With minutes his Claude chat works on it, otherwise Autopilot."""
     if confirmed is not True:
         raise ValueError("Confirm the job in ADM.")
     if not isinstance(goal, str) or not 3 <= len(goal.strip()) <= 20000:
         raise ValueError("Write the goal in 3 to 20,000 characters.")
     host.require()
-    if not claude():
+    until = limit(minutes) if minutes is not None else None
+    if until is None and not enabled():
+        raise ValueError("Autopilot is off. Turn it on in Setup, or choose a time and let your Claude chat do the task.")
+    if until is None and not claude():
         raise ValueError("Claude Code is not installed on this Mac.")
     identifier = uuid.uuid4().hex[:8]
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         name = project_row(db, project)["name"]
         every = setting(db, KEY, {})
+        if until and any(saved.get("until") and saved["state"] in OPEN for saved in every.values()):
+            raise ValueError("Your Claude chat already has a task. Stop it first, or let it finish.")
         # No spaces: some build tools cannot handle them.
         place = pathlib.Path.home() / "ADM-Jobs" / f"{time.strftime('%Y-%m-%d')}-{re.sub(r'[^A-Za-z0-9_-]+', '-', name).strip('-')[:40] or 'Project'}-{identifier}"
         every[identifier] = {"id": identifier, "project": project, "project_name": name, "goal": goal.strip(), "state": "queued", "created": time.time(),
                              "folder": str(place), "session": str(uuid.uuid4()), "talked": False, "launches": 0, "idle": 0, "steps": 0, "tasks": [], "notes": [],
-                             "blocked": [], "refused": [], "resumed": [], "now": ""}
+                             "blocked": [], "refused": [], "resumed": [], "now": "",
+                             **({"state": "running", "started": time.time(), "until": until} if until else {})}
         put_setting(db, KEY, {key: every[key] for key in sorted(every, key=lambda key: (every[key]["state"] in OPEN, every[key]["created"]))[-100:]})
     place.mkdir(parents=True, mode=0o700)
-    host.audit(project, "autopilot_start", job=identifier, goal=goal.strip()[:500])
+    host.audit(project, "autopilot_start", job=identifier, goal=goal.strip()[:500], minutes=minutes or 0)
+    if until:
+        hand_over(row(identifier), True)
     return row(identifier)
+
+
+def pause(identifier, why):
+    """The full terminal goes off and what runs stops. Files, branches and progress stay, so the task can go on."""
+    saved = change(identifier, _only=("running",), state="paused", now=why, resumed=lambda row: [*row["resumed"], {"at": time.time(), "why": why}][-200:])
+    clean(saved)
+    host.audit(saved["project"], "task_paused", job=identifier, reason=why)
+    return saved
+
+
+def resume(identifier, minutes, confirmed):
+    """Local only."""
+    if confirmed is not True:
+        raise ValueError("Confirm this in ADM.")
+    host.require()
+    saved = change(identifier, _only=("paused", "running"), state="running", until=limit(minutes), now="Type continue in your Claude chat.")
+    hand_over(saved, True)
+    host.audit(saved["project"], "task_resumed", job=identifier, minutes=minutes)
+    return saved
 
 
 def stop(identifier):
@@ -223,7 +327,7 @@ def stop(identifier):
     if saved.get("finished"):
         return saved
     clean(saved)
-    return finish(identifier, "stopped", "You stopped this job.", ("stopped",))
+    return finish(identifier, "stopped", "You stopped this task.", ("stopped",))
 
 
 def remove(identifier):
@@ -232,7 +336,7 @@ def remove(identifier):
         db.execute("BEGIN IMMEDIATE")
         every = setting(db, KEY, {})
         if every.get(identifier, {}).get("state") in OPEN:
-            raise ValueError("Stop the job first.")
+            raise ValueError("Stop the task first.")
         every.pop(identifier, None)
         put_setting(db, KEY, every)
 
@@ -453,9 +557,32 @@ def advance(saved):
     return wait(saved, RETRY[min(idle, len(RETRY) - 1)] if idle else 5, why)
 
 
+def attend(saved):
+    """One look at the chat's task: its time, the Mac awake, the devices still handed over, and questions from macOS."""
+    if time.time() >= saved["until"]:
+        return pause(saved["id"], "The time you chose is over.")
+    if time.time() - saved.get("looked", 0) <= 10:
+        return None
+    import adm_setup
+    browse(saved, True)
+    if sys.platform == "darwin" and time.time() - saved.get("awake", 0) > 240:
+        subprocess.Popen(["/usr/bin/caffeinate", "-i", "-s", "-t", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        change(saved["id"], awake=time.time())
+    asked = adm_setup.popups()
+    return change(saved["id"], _only=("running",), looked=time.time(), popups=lambda row: sorted({*row.get("popups", []), *asked}))
+
+
 def tick():
+    for saved in rows().values():
+        if saved.get("until") and saved["state"] == "running":
+            attend(saved)
+    if enabled():
+        autopilot()
+
+
+def autopilot():
     """One job at a time. A waiting job keeps its place, except while it waits for something slow: then the next one starts."""
-    every = sorted((saved for saved in rows().values() if saved["state"] in OPEN), key=lambda saved: saved["created"])
+    every = sorted((saved for saved in rows().values() if saved["state"] in OPEN and not saved.get("until")), key=lambda saved: saved["created"])
     for saved in every:
         if saved["state"] == "running":
             return advance(saved)
@@ -493,17 +620,27 @@ def loop(stopped):
 
 
 def status():
-    program = claude()
-    return {"claude": program, "jobs": sorted(rows().values(), key=lambda saved: -saved["created"])}
+    return {"autopilot": enabled(), "jobs": sorted(rows().values(), key=lambda saved: -saved["created"])}
 
 
 # ---- what Claude tells ADM ----
 
 
+def working():
+    saved = mine()
+    if saved:
+        return saved
+    open_ = current()
+    if open_ and open_["state"] == "paused":
+        raise ValueError(f"The task \"{open_['goal'].splitlines()[0][:120]}\" is paused: {open_['now']} Ask the owner to press Continue in ADM, under Tasks.")
+    raise ValueError("No task is open for you. The owner starts one in ADM, under Tasks. Without a task the ordinary rules apply.")
+
+
 def state():
     import adm_setup
-    saved = mine()
-    return {key: saved[key] for key in ("goal", "project", "project_name", "folder", "tasks", "notes", "blocked", "refused", "resumed")} | {"about": adm_setup.facts(saved["project"]), "device_prefix": f"ADM-job-{saved['id']}"}
+    saved = working()
+    more = {"minutes_left": int((saved["until"] - time.time()) / 60), "last_steps": saved.get("trail", [])[-15:], "rules": RULES} if saved.get("until") else {}
+    return more | {key: saved[key] for key in ("goal", "project", "project_name", "folder", "tasks", "notes", "blocked", "refused", "resumed")} | {"about": adm_setup.facts(saved["project"]), "device_prefix": f"ADM-job-{saved['id']}"}
 
 
 def text(value, limit, name):
@@ -518,16 +655,19 @@ def progress(note, tasks=None):
         if not isinstance(tasks, list) or len(tasks) > 200:
             raise ValueError("Give up to 200 tasks.")
         tasks = [{"title": text(item.get("title"), 300, "title"), "done": item.get("done") is True} for item in tasks]
-    saved = change(mine()["id"], notes=lambda row: [*row["notes"], {"at": time.time(), "text": note}][-60:], **({"tasks": tasks} if tasks is not None else {}))
+    saved = change(working()["id"], notes=lambda row: [*row["notes"], {"at": time.time(), "text": note}][-60:], **({"tasks": tasks} if tasks is not None else {}))
     return {"saved": True, "open_tasks": [item["title"] for item in saved["tasks"] if not item["done"]]}
 
 
 def blocked(what, needed):
     item = {"at": time.time(), "what": text(what, 1000, "what"), "needed": text(needed, 500, "needed")}
-    change(mine()["id"], blocked=lambda row: [*(old for old in row["blocked"] if old["what"] != item["what"]), item][-100:])
+    change(working()["id"], blocked=lambda row: [*(old for old in row["blocked"] if old["what"] != item["what"]), item][-100:])
     return {"saved": True, "next": "Continue with other work."}
 
 
 def done(summary):
-    change(mine()["id"], report=text(summary, 30000, "report"))
-    return {"saved": True, "next": "The job is over. Stop here."}
+    saved = change(working()["id"], report=text(summary, 30000, "report"))
+    if saved.get("until"):  # The chat has no process that ends. The owner's full terminal goes off now.
+        clean(saved)
+        saved = finish(saved["id"], "done")
+    return {"saved": True, "report": saved["folder"] + "/report.md", "kept": saved.get("kept", []), "next": "The task is over. Tell the owner the result in short."}

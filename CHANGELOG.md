@@ -1,26 +1,21 @@
 # Changelog
 
-## 0.8.0 — Autopilot (in development, not installed)
+## 0.8.0 — Long tasks from the Claude chat (in development, not installed)
 
 One version with everything below that is not installed yet.
 
-- Autopilot: write a goal and start it. ADM runs Claude Code itself, one job at a time, and shows one report at the end.
-- Claude Code gets only ADM's tools in a job. What ADM does not allow is refused at once and goes into the report. A job never waits for an answer.
-- Progress is saved after every step. After a crash, a restart of the Mac or a usage limit, ADM continues the same conversation.
-- Jobs use the owner's Claude plan. ADM passes no API key, and stops a job when Claude reports paid use.
-- Setup page: every permission, sign-in and tool that jobs need, with its status and a button. READY needs a rehearsal without a question from macOS.
-- After a job, ADM deletes what the job made: its temporary files, videos, builds, and the emulators with its number. The report and pictures of failures stay, and so does work that is saved nowhere else.
+- Tasks: the owner starts one long task in ADM, for one project and for a time he chooses. His Claude chat then works on it without approvals. The full terminal goes off when the task ends, is stopped, or the time is over.
+- Only the Claude app gets the task, by its macOS signature. ChatGPT, other programs and other projects keep their ordinary rules.
+- What ADM does not allow is refused at once and goes into the report: sudo, releases, pushes to main, online databases, deleting outside the project.
+- Every step is saved in ADM. When a chat stops, "continue" in any Claude chat goes on from there. When the time is over the task pauses and its files stay.
+- Setup page: every permission, login and tool that tasks need, with its status and a button. READY needs a rehearsal without a question from macOS. Claude can read the page and propose answers, which the owner approves.
+- After a task, ADM deletes what the task made: its temporary files, videos, builds, and the emulators with its number. The report and pictures of failures stay, and so does work that is saved nowhere else.
 - No new build starts with less than 15 GB of free space.
 - Free up space: lists older ADM backups and all but the newest two builds per app. Only the owner's yes to that exact list deletes them.
-- Each project has its own GitHub and Supabase login for terminal commands. The wrong account stops the command. Jobs never see a login: ADM pushes their adm/ branches.
-- The owner names the websites that jobs may use, per project.
+- Each project has its own GitHub and Supabase login for terminal commands. The wrong account stops the command. Tasks never see a login: ADM pushes their adm/ branches.
+- The owner names the websites that tasks may use, per project.
+- Optional and off: Autopilot, where ADM runs Claude Code itself with the owner's Claude plan. ADM installs and works fully without it.
 - The build signs ADM, so macOS keeps its privacy choices from this version on.
-
-## 0.7.1 — Browser profiles (in development, not installed)
-
-- Named browser profiles, as many as needed, with separate sign-ins, cookies, extensions and downloads. Each project keeps the browser it had as its first profile.
-- Link profiles to a project, choose who may use them, and set the GitHub and Supabase account that belongs there. The active account always shows, and AIs stop when it is the wrong one.
-- Downloads and uploads work.
 
 ## 0.7.0 — Full terminal (in development, not installed)
 

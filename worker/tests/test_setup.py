@@ -80,6 +80,15 @@ class SetupTests(Case):
 
 
 class RealItemsTests(Case):
+    def test_claude_code_is_only_asked_for_when_autopilot_is_on(self):
+        import adm_store as store
+        for on in (False, True):
+            with store.database() as db:
+                store.put_setting(db, autopilot.KEY + "_enabled", on)
+            with patch.object(setup, "output", side_effect=lambda *argv, **more: (0, "{}")), patch.object(autopilot, "claude", lambda: "/bin/false" if on else self.fail("Not needed")):
+                found = {item["id"] for item in setup.status()["items"]}
+            self.assertEqual({"claude", "claude_login", "credits"} & found, {"claude", "claude_login", "credits"} if on else set())
+
     def test_every_item_can_be_checked_here(self):
         with patch.object(setup, "output", side_effect=lambda *argv, **more: (0, "2.1.358 (Claude Code)")):
             items = setup.status()["items"]

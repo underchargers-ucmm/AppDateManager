@@ -6,6 +6,7 @@ import pathlib
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -17,7 +18,9 @@ import adm_caller
 import adm_full as full
 import adm_host as host
 import adm_policy as policy
+import adm_sandbox as sandbox
 import adm_store as store
+from test_scoped_terminal import FAKE
 from claude_api import Limit, Server, results, say, use
 
 CLAUDE = shutil.which("claude") or autopilot.claude()
@@ -34,6 +37,12 @@ class Case(unittest.TestCase):
         for module in (store, host, full, autopilot):
             self.replace(module, "ROOT", self.base / "state")
         self.replace(host, "HOME", self.home)
+        # On the Mac these tests are about ADM's rules, so a stand-in takes the place of macOS's sandbox, as in test_scoped_terminal. The Mac check uses the real one.
+        self.fake = self.base / "sandbox-exec"
+        self.fake.write_text(FAKE)
+        self.fake.chmod(0o755)
+        self.replace(sandbox, "SANDBOX", str(self.fake))
+        self.replace(sandbox, "require", lambda kind: None)
         self.replace(full, "tunnel", lambda: False)
         self.replace(autopilot, "RETRY", (0, 0, 0, 0, 0, 0))
         self.replace(autopilot, "FREE_GIB", 0)
@@ -43,6 +52,7 @@ class Case(unittest.TestCase):
         with store.database() as db:
             self.a, self.b = [store.save_project(db, {"name": name, "repo": str(self.work)})["id"] for name in ("TRIF", "TSKR")]
             store.put_setting(db, host.KEY, {"enabled": True, "revision": 1})
+            store.put_setting(db, autopilot.KEY + "_enabled", True)
 
     def replace(self, target, name, value):
         handle = patch.object(target, name, value)
@@ -61,7 +71,7 @@ class Case(unittest.TestCase):
         self.fail("Timed out: " + json.dumps(autopilot.rows(), indent=1)[:3000])
 
 
-@unittest.skipUnless(CLAUDE, "Claude Code is not installed")
+@unittest.skipUnless(CLAUDE and (sys.platform != "darwin" or os.environ.get("ADM_TEST_CLAUDE_CODE")), "Claude Code is optional")
 class RealClaudeTests(Case):
     def model(self, script):
         api = Server(script)

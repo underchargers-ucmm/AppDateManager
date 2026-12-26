@@ -43,17 +43,20 @@ class AdmServer(FastMCP):
         client = self.get_context().session.client_params
         current_call = {"tool": name, "arguments": arguments, "client": client.clientInfo.name[:80] if client else None, "passed": {}}
         token, succeeded = CALL.set(current_call), False
+        task = autopilot.CHAT.set(autopilot.enter(name, arguments))
         try:
             result = await super().call_tool(name, arguments)
             succeeded = True
             return result
         finally:
             CALL.reset(token)
+            autopilot.CHAT.reset(task)
             for ticket in filter(None, current_call["passed"].values()):
                 policy.finish(ticket, succeeded)
 
 
-mcp = AdmServer("AppDateManager")
+mcp = AdmServer("AppDateManager", instructions="When the owner says continue, or starts a long task: call job_state first. It has the goal, the progress and the rules of the open task. "
+                "Save progress with job_progress after every step, and end with job_finish. The owner starts, continues and stops tasks in the ADM app, under Tasks.")
 # Clients such as ChatGPT treat a tool without this hint as a write and ask before every call.
 # Use it only for tools that change nothing in a project, on the host or in ADM settings.
 read_tool = mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
@@ -77,7 +80,8 @@ def access():
 def caller():
     if autopilot.MINE:
         return {"source": "mcp", "profile": "autopilot", "legacy": [], "allowed": [], "job": autopilot.MINE["id"]}
-    return {"source": "mcp", "profile": PROFILE, "legacy": sorted(PROJECTS), "allowed": sorted(ALLOWED)}
+    actor = {"source": "mcp", "profile": PROFILE, "legacy": sorted(PROJECTS), "allowed": sorted(ALLOWED)}
+    return {**actor, "job": autopilot.CHAT.get()} if autopilot.CHAT.get() else actor
 
 
 def call(action, data):
@@ -1473,7 +1477,7 @@ def host_grant(tool, project, command=None, delete=None):
         raise ValueError("Grant this project scope locally before using the MCP tool")
     import adm_full
     full, effect = adm_full.available(), None
-    if autopilot.MINE and not full:
+    if autopilot.mine() and not full:
         raise ValueError("The owner turned the tunnel to ChatGPT on, so commands are blocked. Wait a few minutes and try again. If it stays on, call job_blocked.")
     if full and command is not None:
         effect = adm_full.review(project, command)
@@ -1852,11 +1856,12 @@ def register_project(project: str, definition: dict) -> dict:
     return host.register_project(project, caller(), definition)
 
 
-# ---- Autopilot: only the Claude Code that ADM itself started sees these ----
+# ---- the open task: for the owner's Claude chat, or for the Claude Code that ADM itself started ----
 
 @read_tool
 def job_state() -> dict:
-    """Start here, also after an interruption: the goal, the tasks and everything saved so far."""
+    """Start here when the owner starts a task or says "continue", also in a new chat: the goal, the rules, the tasks and everything saved so far.
+    While a task is open, commands and devices of its project work without approvals. What ADM refuses stays refused."""
     return autopilot.state()
 
 
@@ -1876,7 +1881,7 @@ def job_blocked(what: str, needed: str) -> dict:
 def job_push(folder: str, branch: str) -> dict:
     """Push a branch named adm/<name> to this project's own GitHub repository. folder is the checkout or worktree that has it. Commit first."""
     import adm_logins
-    job = autopilot.mine()
+    job = autopilot.working()
     return adm_logins.push(job["project"], folder, branch)
 
 
@@ -1884,6 +1889,45 @@ def job_push(folder: str, branch: str) -> dict:
 def job_finish(report: str) -> dict:
     """End the job. report is Markdown for the owner: what works, what fails, what was not tested, where the evidence is."""
     return autopilot.done(report)
+
+
+# ---- Setup: what the owner sees under Tasks, Setup ----
+
+def for_claude():
+    import adm_full
+    if adm_full.caller() != "claude":
+        raise ValueError("Only the owner's Claude app can use this.")
+
+
+@read_tool
+def get_setup() -> dict:
+    """The Setup page: every permission, login and tool that tasks need, with its status, and whether the rehearsal passed (READY).
+    The owner starts the rehearsal in ADM, under Tasks, Setup. Then call job_state and do it."""
+    for_claude()
+    import adm_setup
+    return adm_setup.status()
+
+
+@mcp.tool()
+def open_setup_item(item: str) -> dict:
+    """Open the exact place of one Setup item on the owner's screen, such as full_disk or local_network. The owner makes the change himself."""
+    for_claude()
+    import adm_setup
+    if item not in adm_setup.PLACES:
+        raise ValueError("Choose one of: " + ", ".join(sorted(adm_setup.PLACES)))
+    adm_setup.act(item)
+    return {"opened": item}
+
+
+@mcp.tool()
+def set_project_answers(project: str, backend: Literal["test", "live"] | None = None, accounts: str | None = None, websites: list[str] | None = None) -> dict:
+    """Fill in the owner's Setup answers for a project: its backend, its test accounts (never a password) and the websites for tasks.
+    Use only what the owner told you in the chat. The owner approves the exact values in ADM."""
+    for_claude()
+    grant("maintain_adm", project)
+    import adm_setup
+    adm_setup.save(project, backend, accounts, websites)
+    return adm_setup.answers(project)
 
 
 def main():
@@ -1900,8 +1944,6 @@ def main():
         for name in [tool.name for tool in mcp._tool_manager.list_tools() if tool.name not in autopilot.TOOLS]:
             mcp._tool_manager.remove_tool(name)
         return mcp.run(transport="stdio")
-    for name in ("job_state", "job_progress", "job_blocked", "job_finish", "job_push"):
-        mcp._tool_manager.remove_tool(name)
     if args.permission_profile:
         permissions.key(args.permission_profile)
     PROFILE = args.permission_profile

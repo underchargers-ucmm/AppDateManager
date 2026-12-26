@@ -3,17 +3,18 @@ import {adm, sentence, stamp, type Project} from './adm';
 import {actionFeedback, confirmAction} from './action-feedback';
 import {ModuleTitle} from './module-guide';
 
-type Run = {id: string; project: string; project_name: string; goal: string; state: 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped'; created: number;
-  started?: number; finished?: number; next?: number; folder: string; steps: number; now: string; why?: string; report?: string; tasks: {title: string; done: boolean}[];
+type Run = {id: string; project: string; project_name: string; goal: string; state: 'queued' | 'running' | 'waiting' | 'paused' | 'done' | 'failed' | 'stopped'; created: number;
+  started?: number; finished?: number; next?: number; until?: number; folder: string; steps: number; now: string; why?: string; report?: string; tasks: {title: string; done: boolean}[];
   notes: {at: number; text: string}[]; blocked: {what: string; needed: string}[]; refused: {what: string}[]; resumed: {at: number; why: string}[]; popups?: string[]};
-type Status = {claude: string | null; jobs: Run[]};
+type Status = {autopilot: boolean; jobs: Run[]};
 type Item = {id: string; group: string; title: string; status: 'ok' | 'todo' | 'unknown' | 'extra'; detail: string; button: string | null; project?: string};
 type Answers = {backend?: string; accounts?: string; sites?: string[]};
 type Space = {items: {why: string; path: string; bytes: number}[]; bytes: number; digest: string; freed?: number; problems?: string[]};
 type SetupStatus = {items: Item[]; ready: boolean; left: number; projects: Record<string, Answers>;
   rehearsal: {job: string; state: string; passed: boolean; problems: string[]} | null};
-const open = (job: Run) => ['queued', 'running', 'waiting'].includes(job.state);
-const color: Record<string, string> = {done: 'success', running: 'running', failed: 'failed', stopped: 'cancelled', ok: 'success', todo: 'failed', unknown: 'uncertain', extra: 'cancelled'};
+const open = (job: Run) => ['queued', 'running', 'waiting', 'paused'].includes(job.state);
+const times: [number, string][] = [[30, '30 minutes'], [60, '1 hour'], [120, '2 hours'], [240, '4 hours'], [480, '8 hours'], [720, '12 hours'], [1440, '24 hours']];
+const color: Record<string, string> = {paused: 'uncertain', done: 'success', running: 'running', failed: 'failed', stopped: 'cancelled', ok: 'success', todo: 'failed', unknown: 'uncertain', extra: 'cancelled'};
 const label: Record<string, string> = {done: 'Finished', ok: 'Ready', todo: 'Needs you', unknown: 'Cannot be checked', extra: 'Optional'};
 const Mark = ({state}: {state: string}) => <span className={'status ' + (color[state] ?? state)}><i/>{label[state] ?? sentence(state)}</span>;
 
@@ -31,21 +32,30 @@ function usePolling(load: () => Promise<void>, every: number) {
   return error;
 }
 
+function TimeChoice({value, change, name}: {value: number; change: (minutes: number) => void; name: string}) {
+  return <label className="ai-field">Full terminal on for<select aria-label={name} value={value} onChange={event => change(Number(event.target.value))}>
+    {times.map(([minutes, text]) => <option key={minutes} value={minutes}>{text}</option>)}</select></label>;
+}
+
 function JobCard({job, reload}: {job: Run; reload: () => Promise<void>}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const act = async (action: string, done: string) => {
+  const [minutes, setMinutes] = useState(120);
+  const act = async (action: string, done: string, fields = {}) => {
     setBusy(true); setError('');
-    try {await adm(action, {job: job.id}); await reload(); actionFeedback(done);} catch (reason) {setError(String(reason));} finally {setBusy(false);}
+    try {await adm(action, {job: job.id, ...fields}); await reload(); actionFeedback(done);} catch (reason) {setError(String(reason));} finally {setBusy(false);}
   };
   const finished = job.tasks.filter(task => task.done).length;
-  return <article className="panel" aria-label={'Job ' + job.id}>
+  return <article className="panel" aria-label={'Task ' + job.id}>
     <div className="section-heading"><div><h3>{job.goal.startsWith("This is ADM's rehearsal") ? 'Rehearsal' : job.goal.split('\n')[0].slice(0, 140)}</h3>
       <small>{job.project_name} · {stamp(job.started ?? job.created)} · {job.steps} steps{job.tasks.length > 0 && ` · ${finished} of ${job.tasks.length} tasks`}</small></div>
       <div className="actions"><Mark state={job.state}/>
-        {open(job) ? <button className="danger" disabled={busy} onClick={() => void act('autopilot_stop', 'The job stopped. Its report is ready.')}>Stop</button>
-          : <button disabled={busy} onClick={async () => {if (await confirmAction('Remove this job from the list? Its folder and report stay.')) await act('autopilot_remove', 'Removed.');}}>Remove</button>}</div></div>
+        {open(job) ? <button className="danger" disabled={busy} onClick={() => void act('autopilot_stop', 'The task stopped. Its report is ready.')}>Stop</button>
+          : <button disabled={busy} onClick={async () => {if (await confirmAction('Remove this task from the list? Its folder and report stay.')) await act('autopilot_remove', 'Removed.');}}>Remove</button>}</div></div>
     {error && <p className="error" role="alert">{error}</p>}
+    {job.until && job.state === 'running' && <p role="status"><b>The full terminal is on for this task until {stamp(job.until)}.</b>{job.steps === 0 ? ' Now type "continue" in your Claude chat.' : ''}</p>}
+    {job.state === 'paused' && <div className="actions"><TimeChoice name={'More time for task ' + job.id} value={minutes} change={setMinutes}/>
+      <button className="primary" disabled={busy} onClick={() => void act('autopilot_resume', 'The task goes on. Type "continue" in your Claude chat.', {minutes, confirmed: true})}>Continue</button></div>}
     {job.now && open(job) && <p role="status">{job.now}{job.state === 'waiting' && job.next ? ` Next try: ${stamp(job.next)}.` : ''}</p>}
     {job.why && !open(job) && <p>{job.why}</p>}
     {job.report && <pre className="device-receipt" aria-label="Report">{job.report}</pre>}
@@ -59,38 +69,62 @@ function JobCard({job, reload}: {job: Run; reload: () => Promise<void>}) {
   </article>;
 }
 
-export function Autopilot({projects, project, setup}: {projects: Project[]; project?: Project; setup: () => void}) {
+export function Tasks({projects, project, setup}: {projects: Project[]; project?: Project; setup: () => void}) {
   const [status, setStatus] = useState<Status>();
   const [ready, setReady] = useState<boolean>();
+  const [tunnel, setTunnel] = useState(false);
   const [goal, setGoal] = useState('');
   const [target, setTarget] = useState(project?.id ?? projects[0]?.id ?? '');
+  const [minutes, setMinutes] = useState(240);
+  const [alone, setAlone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const load = useCallback(async () => setStatus(await adm<Status>('autopilot_status')), []);
   const error = usePolling(load, 2000);
-  useEffect(() => {void adm<SetupStatus>('autopilot_setup').then(value => setReady(value.ready)).catch(() => undefined);}, []);
+  useEffect(() => {void adm<SetupStatus>('autopilot_setup').then(value => {setReady(value.ready); setTunnel(value.items.some(item => item.id === 'tunnel' && item.status !== 'ok'));}).catch(() => undefined);}, []);
   const name = projects.find(row => row.id === target)?.name ?? '';
+  const auto = !!status?.autopilot && alone;
   const start = async () => {
-    if (!await confirmAction(`Start this job on ${name}? Claude works alone until it is done. It can run any command, use the devices assigned to ${name}, and commit on its own adm/ branches. `
-      + 'It cannot delete outside the project, use sudo, push to main or release. You can stop it at any moment.')) return;
+    if (!await confirmAction(`${auto ? `Let Claude Code do this on ${name}, without you, until it is done?` : `Turn on the full terminal for this task on ${name}, for ${times.find(([value]) => value === minutes)?.[1]}?`} `
+      + `Claude can then run any command, use the devices assigned to ${name}, and commit on its own adm/ branches, without asking. `
+      + 'It cannot delete outside the project, use sudo, push to main or release. You can stop it at any moment.'
+      + (tunnel ? ' This also turns the tunnel to ChatGPT off.' : ''))) return;
     setBusy(true); setProblem('');
-    try {await adm('autopilot_start', {project: target, goal, confirmed: true}); setGoal(''); await load(); actionFeedback('The job is in the queue.');}
-    catch (reason) {setProblem(String(reason));} finally {setBusy(false);}
+    try {
+      if (tunnel) {await adm('full_terminal_tunnel', {on: false, confirmed: true}); setTunnel(false);}
+      await adm('autopilot_start', {project: target, goal, confirmed: true, ...(auto ? {} : {minutes})});
+      setGoal(''); await load(); actionFeedback(auto ? 'The task is in the queue.' : 'The task is open. Type "continue" in your Claude chat.');
+    } catch (reason) {setProblem(String(reason));} finally {setBusy(false);}
   };
   return <>
-    <section className="panel" aria-label="Autopilot">
-      <div className="section-heading"><ModuleTitle topic="Autopilot" icon="Autopilot"/>{ready !== undefined && <button onClick={setup}>{ready ? 'READY' : 'Finish the setup'}</button>}</div>
+    <section className="panel" aria-label="Start a task">
+      <div className="section-heading"><ModuleTitle topic="Tasks" icon="Tasks"/>{ready !== undefined && <button onClick={setup}>{ready ? 'READY' : 'Finish the setup'}</button>}</div>
       {(problem || error) && <p className="error" role="alert">{problem || error}</p>}
-      {ready === false && <p className="muted">The setup is not finished, so a job can stop at a macOS question. It still works on everything else.</p>}
+      <p className="muted">Start a task here, then type "continue" in your Claude chat. Claude works without approvals until the task is done or your time is over.</p>
       <label className="ai-field">What should be done?<textarea rows={4} value={goal} disabled={busy} placeholder="Test all of TRIF and give me a report" onChange={event => setGoal(event.target.value)}/></label>
       <div className="actions">
-        <label className="ai-field">Project<select aria-label="Project of the job" value={target} disabled={busy} onChange={event => setTarget(event.target.value)}>{projects.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label>
-        <button className="primary" disabled={busy || goal.trim().length < 3 || !target} onClick={() => void start()}>Start job</button></div>
-      <small>One job runs at a time. The others wait in the queue.</small>
+        <label className="ai-field">Project<select aria-label="Project of the task" value={target} disabled={busy} onChange={event => setTarget(event.target.value)}>{projects.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label>
+        {!auto && <TimeChoice name="Time for the task" value={minutes} change={setMinutes}/>}
+        {status?.autopilot && <label className="toggle"><input type="checkbox" checked={alone} onChange={event => setAlone(event.target.checked)}/> Use Claude Code instead of my chat</label>}</div>
+      <div className="actions"><button className="primary" disabled={busy || goal.trim().length < 3 || !target} onClick={() => void start()}>Start task</button></div>
     </section>
     {status?.jobs.map(job => <JobCard key={job.id} job={job} reload={load}/>)}
-    {status && !status.jobs.length && <div className="empty">No jobs yet.</div>}
+    {status && !status.jobs.length && <div className="empty">No tasks yet.</div>}
   </>;
+}
+
+function Optional() {
+  const [on, setOn] = useState<boolean>();
+  const [error, setError] = useState('');
+  useEffect(() => {void adm<Status>('autopilot_status').then(value => setOn(value.autopilot)).catch(reason => setError(String(reason)));}, []);
+  return <section className="panel" aria-label="Optional: Claude Code">
+    <div className="setting-row"><div><b>Optional: Autopilot with Claude Code</b><small>{on ? 'On. Tasks can also run without a chat. It needs a sign-in to Claude Code.' : 'Off. ADM works fully without it, from your Claude chat.'}</small></div>
+      <button disabled={on === undefined} onClick={async () => {
+        if (!await confirmAction(on ? 'Turn Autopilot off? Its own running task stops. Your chat task goes on.' : 'Turn Autopilot on? ADM can then run Claude Code by itself, with your Claude plan.')) return;
+        try {setOn((await adm<Status>('autopilot_enable', {on: !on, confirmed: true})).autopilot); setError('');} catch (reason) {setError(String(reason));}
+      }}>{on ? 'Turn off' : 'Turn on'}</button></div>
+    {error && <p className="error" role="alert">{error}</p>}
+  </section>;
 }
 
 function ProjectAnswers({project, saved, save}: {project: Project; saved: Answers; save: (fields: Record<string, unknown>) => Promise<void>}) {
@@ -98,12 +132,12 @@ function ProjectAnswers({project, saved, save}: {project: Project; saved: Answer
   const [sites, setSites] = useState<string>();
   return <>
     <label className="ai-field">Backend of {project.name}<select aria-label={'Backend of ' + project.name} value={saved.backend ?? ''} onChange={event => void save({backend: event.target.value})}>
-      <option value="">Not chosen: jobs only read</option><option value="test">Test backend: jobs may create test data</option><option value="live">Live: jobs only read</option></select></label>
+      <option value="">Not chosen: tasks only read</option><option value="test">Test backend: tasks may create test data</option><option value="live">Live: tasks only read</option></select></label>
     <label className="ai-field">Test accounts of {project.name}<textarea rows={2} value={text ?? saved.accounts ?? ''} placeholder="Which accounts, on which device, and how login codes arrive. No passwords."
       onChange={event => setText(event.target.value)}/></label>
     {text !== undefined && text !== (saved.accounts ?? '') && <div className="actions"><button className="primary" onClick={() => void save({accounts: text}).then(() => setText(undefined))}>Save accounts</button></div>}
-    <label className="ai-field">Websites for jobs of {project.name}<textarea rows={2} value={sites ?? saved.sites?.join('\n') ?? ''} placeholder="gotrif.com" onChange={event => setSites(event.target.value)}/>
-      <small>One per line. With a test backend jobs may change things there. On sites that manage live things, such as Supabase and GitHub, jobs only read.</small></label>
+    <label className="ai-field">Websites for tasks of {project.name}<textarea rows={2} value={sites ?? saved.sites?.join('\n') ?? ''} placeholder="gotrif.com" onChange={event => setSites(event.target.value)}/>
+      <small>One per line. With a test backend tasks may change things there. On sites that manage live things, such as Supabase and GitHub, tasks only read.</small></label>
     {sites !== undefined && sites !== (saved.sites?.join('\n') ?? '') && <div className="actions"><button className="primary"
       onClick={() => void save({sites: sites.split('\n').map(line => line.trim()).filter(Boolean)}).then(() => setSites(undefined))}>Save websites</button></div>}
   </>;
@@ -135,7 +169,7 @@ function FreeSpace() {
   </section>;
 }
 
-export function AutopilotSetup({projects, project}: {projects: Project[]; project?: Project}) {
+export function TaskSetup({projects, project}: {projects: Project[]; project?: Project}) {
   const [status, setStatus] = useState<SetupStatus>();
   const [busy, setBusy] = useState('');
   const [problem, setProblem] = useState('');
@@ -150,15 +184,15 @@ export function AutopilotSetup({projects, project}: {projects: Project[]; projec
   const items = status.items.filter(item => !item.project || shown.some(row => row.id === item.project));
   const test = project ?? projects[0];
   return <>
-    <section className="panel" aria-label="Autopilot setup">
-      <div className="section-heading"><ModuleTitle topic="Autopilot setup" icon="Shield"/><Mark state={status.ready ? 'ok' : 'todo'}/></div>
+    <section className="panel" aria-label="Task setup">
+      <div className="section-heading"><ModuleTitle topic="Task setup" icon="Shield"/><Mark state={status.ready ? 'ok' : 'todo'}/></div>
       {(problem || error) && <p className="error" role="alert">{problem || error}</p>}
       <p role="status">{status.ready ? 'READY. Every item is set, and a rehearsal did every action without a question from macOS.'
         : status.left ? `${status.left} ${status.left === 1 ? 'item needs' : 'items need'} you.` : 'Nothing is left to set. Now run the rehearsal.'}</p>
       {status.rehearsal && <p>Last rehearsal: {status.rehearsal.passed ? 'passed.' : status.rehearsal.state === 'done' ? 'did not pass.' : sentence(status.rehearsal.state) + '.'}</p>}
       {status.rehearsal && status.rehearsal.problems.length > 0 && <ul>{status.rehearsal.problems.map(text => <li key={text}>{text}</li>)}</ul>}
       {test && <div className="actions"><button className="primary" disabled={!!busy} onClick={async () => {
-        if (await confirmAction(`Run the rehearsal with ${test.name}? Stay at the Mac and allow what macOS asks. Repeat it until nothing is asked.`)) await run('rehearsal', 'autopilot_rehearse', {project: test.id, confirmed: true});
+        if (await confirmAction(`Run the rehearsal with ${test.name}? This turns on the full terminal for it, for up to 1 hour. Then type "continue" in your Claude chat. Stay at the Mac, allow what macOS asks, and repeat it until nothing is asked.`)) await run('rehearsal', 'autopilot_rehearse', {project: test.id, confirmed: true});
       }}>Run the rehearsal</button></div>}
     </section>
     {[...new Set(items.map(item => item.group))].map(group => <section className="panel" key={group} aria-label={group}>
@@ -173,5 +207,6 @@ export function AutopilotSetup({projects, project}: {projects: Project[]; projec
         save={fields => run('save', 'autopilot_setup_save', {project: row.id, ...fields})}/>)}
     </section>)}
     <FreeSpace/>
+    <Optional/>
   </>;
 }

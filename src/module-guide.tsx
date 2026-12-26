@@ -3,8 +3,8 @@ import {NavIcon, type IconName} from './nav-icon';
 
 export const guides = {
   Dashboard: ['See what’s running and what finished.', 'Open Build Queue to manage jobs, or open Logs on a recent run to see its output.'],
-  Autopilot: ['Give Claude a goal and leave.', 'Write what should be done and start the job. ADM keeps Claude working, resumes it after an interruption, and shows one report at the end.'],
-  'Autopilot setup': ['Everything a job needs, checked once.', 'Use the buttons for what needs you, then run the rehearsal until macOS asks nothing. READY is saved for all later jobs.'],
+  Tasks: ['Give your Claude chat one long task without approvals.', 'Write what should be done, choose the time and press Start. Then type continue in your Claude chat. ADM saves the progress, stops at your time and shows one report at the end.'],
+  'Task setup': ['Everything a task needs, checked once.', 'Use the buttons for what needs you, then run the rehearsal until macOS asks nothing. READY is saved for all later tasks.'],
   Projects: ['Enroll sources and run local project pipelines.', 'Choose a project to check its environment or access. Use its card to fetch, validate, build, or edit the configuration.'],
   'Development Files': ['Edit approved files in a separate checkout.', 'Prepare the checkout, open an approved path, then use Regression Guard to check protected features before accepting a change.'],
   Browser: ['Browse any site in the profile you chose.', 'Type an address to start. Use Sign in or open in Chrome for passwords, CAPTCHAs, extensions and developer tools: ADM and agents disconnect while you do it. Agents can browse only the sites you name, for four hours, and you can take control back at any time.'],
