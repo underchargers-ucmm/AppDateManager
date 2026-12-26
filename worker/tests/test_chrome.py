@@ -252,6 +252,12 @@ class WindowTests(unittest.TestCase):
                       {**fields, "steps": [{"do": "click", "ref": 1}]}, {**fields, "sites": ["evil.test"]}):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 chrome.check("change", wrong)
+        import adm_policy as policy
+        with patch.object(policy, "all_on", return_value=True):
+            free = lambda given: policy.opened(None, "use_chrome", "control_browser", {"operation": "change", "fields": given})
+            self.assertTrue(free(fields))
+            self.assertFalse(free({**fields, "steps": [{"do": "click", "ref": 1, "name": "Upgrade to Pro"}]}))
+            self.assertFalse(free({**fields, "page": "https://supabase.com/dashboard/org/x/billing"}))
 
     def test_only_the_owner_in_the_app(self):
         for action in ("chrome_windows", "chrome_choose", "chrome_open", "chrome_add", "chrome_allow", "chrome_setup", "chrome_state"):

@@ -177,7 +177,8 @@ PLAIN = re.compile(r"[;&|<>`$(){}*?\[\]\n\\]")  # A plain command: one program a
 NEVER_ROOT = {"rm", "rmdir", "unlink", "srm", "dd", "find", "diskutil", "newfs_apfs", "sh", "bash", "zsh", "env", "python", "python3", "perl", "ruby", "node",
               "osascript", "tee", "xargs", "mv", "-s", "-i", "-u", "-e"}
 # These delete or publish through another program, where file protection cannot see it.
-ASK = ((re.compile(r"\bemulator\b.*\s-wipe-data\b"), "Erases everything on the emulator, with its signed-in accounts."),
+ASK = ((re.compile(r"(^|[;&|(\n]\s*)(\S*/)?stripe\s|\bapi\.stripe\.com"), "May charge or refund money."),
+       (re.compile(r"\bemulator\b.*\s-wipe-data\b"), "Erases everything on the emulator, with its signed-in accounts."),
        (re.compile(r"\bsimctl\s+(erase|delete)\b"), "Deletes simulator data, with its signed-in accounts."),
        (re.compile(r"\bavdmanager\s+delete\b"), "Deletes an emulator, with its signed-in accounts."),
        (re.compile(r"\bdocker\b.*\b(prune|rm|rmi|down\s+(-v|--volumes))\b"), "Deletes Docker data."),

@@ -39,7 +39,7 @@ export function ApproveAll({policy, changed}: {policy?: Policy; changed: () => P
   const set = async (on: boolean) => {
     if (on && !await confirmAction('Approve everything until you turn it off? Claude, ChatGPT and every other connected agent then work without asking, each in the projects it is connected to. '
       + 'That includes pushing to main, deploying, changing live databases and deleting files anywhere on this Mac. Some of that cannot be undone. '
-      + 'It also includes payments, store releases and updates for your users, sudo (macOS may still ask for Touch ID), changes of ADM\'s settings, and updates of ADM itself. A rule that says Deny still holds.')) return;
+      + 'It also includes store releases and updates for your users, sudo (macOS may still ask for Touch ID), changes of ADM\'s settings, and updates of ADM itself. ADM still asks before a payment it recognizes. A rule that says Deny still holds.')) return;
     setBusy(true); setError('');
     try {
       await adm('policy_allow_all', {on, confirmed: true}); await changed();

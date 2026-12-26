@@ -148,6 +148,19 @@ def all_on(db):
     return setting(db, ALL, {}).get("on") is True
 
 
+def opened(db, tool, operation, arguments):
+    """True while the owner's "Approve all" covers this call: everything but payments."""
+    if not all_on(db):
+        return False
+    given = json.dumps({name: value for name, value in arguments.items() if name not in ("reason", "name", "cwd", "chat")}, ensure_ascii=False)
+    if tool == "use_chrome":
+        import adm_chrome
+        return not adm_chrome.PAYS.search(given)
+    import adm_autopilot
+    return operation not in ("host_terminal", "interactive_terminal") or not any(
+        name == "payments" and pattern.search(given.replace("\\n", " ")) for pattern, name in adm_autopilot.NEVER)
+
+
 def allow_all(on, confirmed):
     """Local owner only. It stays as it is until the owner changes it."""
     import adm_always
@@ -168,7 +181,7 @@ def allow_all(on, confirmed):
             elif on and row["state"] == "pending" and not row["hidden"]:
                 if row["kind"] == "grant" and row["operation"] in adm_always.operations():
                     row.update(state="allowed", choice="all", channel="local_owner", decided=now)
-                elif row["kind"] == "call":
+                elif row["kind"] == "call" and opened(db, row["tool"], row["operation"], row["arguments"]):
                     row.update(state="approved", choice="all", channel="local_owner", decided=now, use_by=now + USE_WITHIN)
         put_setting(db, REQUESTS, rows)
         seal(db)
@@ -393,13 +406,15 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
     agent, resources = agent_of(actor), touched(arguments)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        everything = all_on(db)
+        everything = opened(db, tool, operation, arguments)
         granted = operation in permissions.mcp_grants(db, project, actor, adjusted=False)
-        lent = everything and operation in adm_always.operations()
+        lent = not granted and all_on(db) and operation in adm_always.operations()
         granted = granted or lent or full  # The owner opened the terminal itself, so a separate grant is not needed.
         rule = match(active_rules(db, project), agent, project, operation, session, resources)
         mode = rule["mode"] if rule else "allow" if granted else None
         harmless = reads or tool == "host_job_cancel" or arguments.get("operation") in SAFE
+        if lent and rule is None:
+            mode = "ask"  # Only for a payment: the owner gets the question.
         if granted and mode == "allow" and (exact or rule is None and operation in TIMED and not harmless and not full):
             mode = "ask"
         if mode == "deny":

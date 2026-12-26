@@ -36,6 +36,8 @@ CODES = {"CLICKED", "OPEN", "NO_TAB", "DUPLICATE_TABS", "WRONG_TAB", "NO_COMPOSE
 KEY = "chrome_profiles"  # Setting: {project: Chrome profile}.
 SITES = "chrome_sites"  # Setting: {Chrome profile: websites AIs may use there}.
 SOURCE = pathlib.Path(__file__).resolve().parents[1] / "chrome-extension"
+# The one thing "Approve all" leaves to the owner. Words decide, so a button that only says "Continue" is not seen.
+PAYS = re.compile(r"\b(pay|payment|purchase|buy|checkout|billing|subscribe|subscription|upgrade|add card|place order|top up|add funds)\b", re.I)
 PROBLEMS = {
     "OTHER_SITE": "This page is on a website the owner did not allow here. Close the tab.",
     "SIGN_IN": "The owner must sign in or finish a check on this page in Chrome. Ask them, and never ask for a password. Work on something else.",

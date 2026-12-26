@@ -5,6 +5,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+import adm_full
 import adm_host as host
 import adm_permissions as permissions
 import adm_policy as policy
@@ -65,16 +66,24 @@ class AllowAllTests(PolicyCase):
         with store.database() as db:
             self.assertNotIn("start_build", permissions.mcp_grants(db, self.b, self.actor))
 
-    def test_nothing_asks_and_a_deny_still_wins(self):
+    def test_only_payments_ask_and_a_deny_still_wins(self):
         permissions.save(PROFILE, {self.a: ["run_tests", "host_terminal", "maintain_adm"], self.b: ["run_tests"]}, 1)
         self.asked(operation="maintain_adm", tool="start_adm_self_update", arguments={"project": self.a})
         policy.allow_all(True, True)
         self.assertIsNone(self.gate(operation="maintain_adm", tool="start_adm_self_update", arguments={"project": self.a}))
-        for command in ("sudo whoami", "eas submit -p ios", "npm publish", "stripe charges create"):
+        for command in ("sudo whoami", "eas submit -p ios", "npm publish"):
             with self.subTest(command):
                 self.assertIsNone(self.terminal(command))
         self.assertIsNone(self.terminal("", tool="ask_owner", commands=["git push origin main", "sudo ls"], reason="Both are needed."))
         self.assertIsNone(self.gate(project=self.b, operation="host_terminal", tool="host_run", arguments={"command": "sudo ls"}))  # Also without a grant of its own.
+        for project in (self.a, self.b):  # Also without a grant of its own.
+            self.asked(project=project, operation="host_terminal", tool="host_run", arguments={"command": "stripe charges create"})
+            effect = adm_full.review(project, "stripe charges create")  # Also while the owner's full terminal is on.
+            self.asked(project=project, operation="host_terminal", tool="host_run", arguments={"command": "stripe charges create"},
+                       full=True, unisolated=True, effect=effect)
+            self.assertIsNone(adm_full.review(project, "npm install stripe"))
+        policy.allow_all(True, True)
+        self.assertEqual({row["state"] for row in policy.requests() if row["operation"] == "host_terminal"}, {"pending"})
         with self.assertRaisesRegex(ValueError, "Grant this operation"):
             self.gate(operation="publish_ota", tool="publish_ota")
         self.rule("deny")

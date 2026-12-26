@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.8.4 — Approve all means all (not installed yet)
+## Next version (not installed)
+
+- Approve all asks before a payment again, by the owner's decision of 2026-12-27: websites in Chrome with words such as buy, upgrade, billing or checkout, and Stripe commands. Everything else still runs without asking.
+
+## 0.8.4 — Approve all means all
 
 - Approve all now covers every request, by the owner's decision of 2026-12-27: also sudo, payments, releases, changes of ADM's settings and updates of ADM itself. A rule that says Deny still wins, and everything stays in the activity record.
 - AI Workspace: Clear all chats cancels every waiting request, ends open questions and empties the chats.
