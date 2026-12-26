@@ -65,17 +65,16 @@ class AllowAllTests(PolicyCase):
         with store.database() as db:
             self.assertNotIn("start_build", permissions.mcp_grants(db, self.b, self.actor))
 
-    def test_some_things_still_ask_and_a_deny_still_wins(self):
+    def test_nothing_asks_and_a_deny_still_wins(self):
         permissions.save(PROFILE, {self.a: ["run_tests", "host_terminal", "maintain_adm"], self.b: ["run_tests"]}, 1)
-        policy.allow_all(True, True)
         self.asked(operation="maintain_adm", tool="start_adm_self_update", arguments={"project": self.a})
+        policy.allow_all(True, True)
+        self.assertIsNone(self.gate(operation="maintain_adm", tool="start_adm_self_update", arguments={"project": self.a}))
         for command in ("sudo whoami", "eas submit -p ios", "npm publish", "stripe charges create"):
-            with self.subTest(command), self.assertRaises(policy.ApprovalRequired):
-                self.terminal(command)
-        with self.assertRaises(policy.ApprovalRequired):
-            self.terminal("", tool="ask_owner", commands=["git push origin main", "sudo ls"], reason="Both are needed.")
-        self.assertIsNone(self.terminal("", tool="ask_owner", commands=["git push origin main"], reason="No sudo here."))
-        self.asked(project=self.b, operation="host_terminal", tool="host_run", arguments={"command": "sudo ls"})  # Also without a grant of its own.
+            with self.subTest(command):
+                self.assertIsNone(self.terminal(command))
+        self.assertIsNone(self.terminal("", tool="ask_owner", commands=["git push origin main", "sudo ls"], reason="Both are needed."))
+        self.assertIsNone(self.gate(project=self.b, operation="host_terminal", tool="host_run", arguments={"command": "sudo ls"}))  # Also without a grant of its own.
         with self.assertRaisesRegex(ValueError, "Grant this operation"):
             self.gate(operation="publish_ota", tool="publish_ota")
         self.rule("deny")
@@ -88,13 +87,34 @@ class AllowAllTests(PolicyCase):
         update = self.asked(operation="host_terminal", tool="host_run", arguments={"command": "sudo ls"})
         states = lambda: {row["id"]: row["state"] for row in policy.requests()}
         policy.allow_all(True, True)
-        self.assertEqual((states()[waiting["id"]], states()[update["id"]]), ("approved", "pending"))
+        self.assertEqual((states()[waiting["id"]], states()[update["id"]]), ("approved", "approved"))
         with patch.object(host, "jobs", return_value=[{"id": "j1", "project": self.a, "state": "running", "allow_all": True}, {"id": "j2", "project": self.a, "state": "running"}]), \
                 patch.object(host, "cancel_job") as cancel:
             policy.allow_all(False, True)
         cancel.assert_called_once_with(self.a, "j1")
         self.assertEqual(states()[waiting["id"]], "void")
         self.asked()
+
+    def test_cleared_chats_leave_nothing_to_approve(self):
+        import adm_ai_bridge as bridge
+        self.rule("ask")
+        used, waiting = self.asked(), self.asked(arguments={"sha": "b" * 40})
+        self.choose(used, "once")
+        said_no = self.asked(arguments={"sha": "c" * 40})
+        self.choose(said_no, "reject")
+        with bridge.ledger() as db:
+            for ident, state in (("q1", "chat_sent"), ("q2", "answered")):
+                db.execute("INSERT INTO requests VALUES(?,?,?,?,0,?,?,?,NULL,0,NULL,0)", (self.a, ident, "d", "{}", state, time.time(), time.time()))
+        with self.assertRaisesRegex(ValueError, "local to ADM"):
+            worker.call("policy_clear", {"confirmed": True, "_actor": self.actor})
+        self.assertEqual(worker.call("policy_clear", {"confirmed": True})["requests"], [])
+        self.assertEqual({row["id"]: row["state"] for row in policy.requests()}, {used["id"]: "void", waiting["id"]: "void", said_no["id"]: "rejected"})
+        policy.allow_all(True, True)  # Turning it on later must not approve what was cleared.
+        self.assertEqual({row["state"] for row in policy.requests()}, {"void", "rejected"})
+        policy.allow_all(False, True)
+        with bridge.ledger() as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT id,state FROM requests ORDER BY id")], [("q1", "deferred"), ("q2", "answered")])
+        self.assertEqual(len([self.asked()] and policy.status()["requests"]), 1)  # New ones appear as before.
 
     def test_a_rollback_does_not_keep_it(self):
         policy.allow_all(True, True)

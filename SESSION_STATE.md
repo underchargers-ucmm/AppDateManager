@@ -2,6 +2,8 @@
 
 ## New layout, all ten pages · 2026-12-26
 
+- Installed on the owner's Mac on 2026-12-27 as 0.8.3 (abbb3ab), pushed to feat/control-center-phase1. Native check 61 of 61. Signature, database and 6 projects checked after the install. Backup: ~/ADM-backup-0.8.2-20261227-000913.
+- Not installed yet: the owner decided on 2026-12-27 that Approve all covers every request, also sudo, payments, releases, ADM settings and ADM's own updates. policy.all_on() is the only test. Only a Deny rule stops a call. Clear all chats: policy.clear(), setting "chats_cleared"; rows are voided and hidden, not deleted.
 - Installed on the owner's Mac on 2026-12-26 as 0.8.2 (a644abd), pushed to feat/control-center-phase1. Native check 61 of 61, including Touch ID and a running tunnel; the updater's own tests passed; signature, database and 6 projects checked after the install. Backup: ~/ADM-backup-0.8.1-20261226-225456.
 - Terminal (src/full-terminal and the worker's native terminal) and Files (worker/adm_finder.py, src/finder.tsx, Protected features) have their new insides. The part below that calls them old is out of date.
 - AI Workspace: src/chats.tsx replaces ai-workspace, all-ai-workspace and ai-session-setup. One owner-only action, ai_bridge_chats, feeds it. ai_bridge_connect is the one switch per project: it saves the conversation and adds the four review grants to the connections that already have the project.
@@ -52,7 +54,7 @@
 
 - Source only, local commit, not pushed and not installed. Version stays 0.8.1, which was never installed.
 - Settings → Approvals is now AI Workspace → Approvals. PermissionRules is unchanged apart from Approve all.
-- Approve all replaces the timed Allow all below: setting "allow_all" {since, on}, no end time, survives restarts. Off voids unused approvals and cancels the background jobs it let through. Still asked: sudo, store releases, payments, ADM's own updates. The audit log stays; the owner wants no list of it in the UI.
+- Approve all replaces the timed Allow all below: setting "allow_all" {since, on}, no end time, survives restarts. Off voids unused approvals and cancels the background jobs it let through. Until 0.8.3 it still asked for sudo, store releases, payments and ADM's own updates. The audit log stays; the owner wants no list of it in the UI.
 - ask_ai_supervisor takes options (2 to 6). They are part of the request digest, only when given. submit_ai_decision must return one of them as choice, unless it defers. The owner answers with one click, also before ChatGPT has.
 - An Xcode build elsewhere on the Mac made tests in five files fail, which would have stopped an installation. Tests now run the worker through worker/tests/alone.py, blind to other builds. ADM's own waiting is unchanged and has its own test.
 - Checked: 677 worker tests with a stand-in xcodebuild running, 42 pytest tests, both qa-ai-workspace runs, a click-through in a throwaway ADM. Not run: scripts/qa-workspace-ui.py (Playwright is not installed), a native build, the real ChatGPT.

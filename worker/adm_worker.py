@@ -1623,9 +1623,10 @@ def ui_screenshot_path(project, ticket):
 def attention():
     """Everything waiting on the owner, from the existing queues. Deciding stays in each module's own review."""
     import adm_ai_bridge as bridge
+    import adm_policy as policy
     import adm_release_approval as releases
     import adm_settings_review as reviews
-    items = []
+    items, since = [], policy.cleared()
     with database() as db:
         projects = [project_row(db, row["id"]) for row in db.execute("SELECT id FROM projects ORDER BY rowid")]
         staged = {p["id"] for p in projects if setting(db, sources.key(p, "pending"), None)}
@@ -1641,10 +1642,9 @@ def attention():
                 add("release", "Release request: " + row["kind"].replace("_", " "))
         if project["id"] in asked:
             for row in bridge.status(project["id"])["requests"]:
-                if row["policy_current"] and (row["owner_approval_required"] and row["state"] in ("deferred", "owner_notified", "awaiting_chat")
+                if row["created"] > since and row["policy_current"] and (row["owner_approval_required"] and row["state"] in ("deferred", "owner_notified", "awaiting_chat")
                                               or row["state"] in ("deferred", "failed") and row["created"] > time.time() - 86400):
                     add("question", row["request"]["question"])
-    import adm_policy as policy
     for row in policy.requests():
         if row["state"] == "pending":
             items.append({"project": row["project"], "kind": "permission",
@@ -1808,7 +1808,9 @@ def call(action, data):
             import adm_policy
             with database() as db:
                 ids = [row["id"] for row in db.execute("SELECT id FROM projects")]
-            return {"projects": {ident: {key: value for key, value in bridge.status(ident).items() if key != "codex_available"} for ident in ids}, "policy": adm_policy.status()}
+            since, found = adm_policy.cleared(), {ident: bridge.status(ident) for ident in ids}
+            return {"projects": {ident: {"config": chat["config"], "requests": [row for row in chat["requests"] if row["created"] > since]} for ident, chat in found.items()},
+                    "policy": adm_policy.status()}
         project = data["project"]
         if action == "ai_bridge_connect":
             if data.get("_actor"):
@@ -2087,7 +2089,7 @@ def call(action, data):
         if action == "admin_settings_reviews":
             return review.listing()
         return review.decide(data["id"], data["review_digest"], data.get("approved"))
-    if action in ("policy_status", "policy_save", "policy_remove", "policy_decide", "policy_restore", "policy_allow_all"):
+    if action in ("policy_status", "policy_save", "policy_remove", "policy_decide", "policy_restore", "policy_allow_all", "policy_clear"):
         if data.get("_actor"):
             raise ValueError("Permission rules and decisions are local to ADM.")
         import adm_policy as policy
@@ -2099,6 +2101,8 @@ def call(action, data):
             return policy.remove_rule(data["id"], data.get("confirmed"))
         if action == "policy_allow_all":
             return policy.allow_all(data.get("on"), data.get("confirmed"))
+        if action == "policy_clear":
+            return policy.clear(data.get("confirmed"))
         if action == "policy_restore":
             return policy.restore_access(data.get("confirmed"))
         return policy.public(policy.decide(data["id"], data["review_digest"], data.get("choice"), "local_owner"))

@@ -5,6 +5,7 @@ import time
 import uuid
 
 import adm_permissions as permissions
+import adm_policy as policy
 from adm_store import SHA, database, encode, integer, project_row, queue, setting
 
 OPERATIONS = {"publish": "publish_ota", "rollback": "rollback_release", "rollout": "rollout_release",
@@ -70,7 +71,9 @@ def submit(project, kind, fields, actor):
         ident = uuid.uuid4().hex
         db.execute("INSERT INTO development_approvals(id,project,kind,request,revision,created) VALUES(?,?,?,?,?,?)",
                    (ident, project, kind, encoded, current["revision"], now))
-        return {"id": ident, "state": "pending", "job": None}
+        approved = policy.all_on(db)
+    # The owner's "Approve all" is on: every check of an approval by hand still runs.
+    return {"id": ident, "state": "approved", "job": decide(project, ident, True)} if approved else {"id": ident, "state": "pending", "job": None}
 
 
 def status(project, ident=None):

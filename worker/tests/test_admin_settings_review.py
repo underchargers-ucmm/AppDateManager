@@ -50,6 +50,13 @@ class AdminReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.approve(row)
 
+    def test_approve_all_applies_a_change_at_once(self):
+        import adm_policy
+        adm_policy.allow_all(True, True)
+        row = review.propose(self.a, "*", "permissions", {"read_ai_supervisor": True}, self.inspect("permissions")["revision"], self.actor)
+        self.assertEqual(row["state"], "applied")
+        self.assertEqual(self.inspect("permissions")["current"], row["after"])
+
     def test_project_override_and_stale_request(self):
         row=self.propose("permissions",{"read_ai_supervisor":True},self.b)
         permissions.save_scoped("homebrew-arm",1,self.b,{self.b:["maintain_adm"]},{},[self.a,self.b],True)

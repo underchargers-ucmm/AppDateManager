@@ -2,7 +2,7 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {adm, sentence, stamp, type Project} from './adm';
 import {actionFeedback, confirmAction} from './action-feedback';
 import {NavIcon} from './nav-icon';
-import {ApproveAll, choiceNames, decide, outcomes, results, type Choice, type Policy, type Request} from './permission-rules';
+import {ApproveAll, ClearChats, choiceNames, decide, outcomes, results, type Choice, type Policy, type Request} from './permission-rules';
 
 type Config = {enabled: boolean; chat_send_enabled: boolean; review_mode: string; chat_url: string; browser_profile: string; daily_limit: number; rules: string; revision: number};
 type Question = {project: string; request_id: string; request_sha256: string; state: string; created: number; updated: number; policy_current: boolean; owner_approval_required: boolean;
@@ -122,7 +122,7 @@ export function ProjectChats({projects, selected, choose, setup}: {projects: Pro
   const last = (item?: Item) => item?.question ? item.question.response?.choice ?? item.question.request.question : item?.approval ? sentence(item.approval.operation) : 'No messages yet';
   if (!data) return <section className="panel"><p role="status">{error || 'Loading chats…'}</p></section>;
   return <section className="chats" aria-label="Chats" data-adm-private>
-    <div className="chats-list"><ApproveAll policy={data.policy} changed={load}/>
+    <div className="chats-list"><ApproveAll policy={data.policy} changed={load}/><ClearChats changed={load}/>
       <nav aria-label="Projects">{rows.map(row => <button key={row.id} className={row.id === chat?.id ? 'picked' : ''} aria-current={row.id === chat?.id} onClick={() => {setLocal(row.id); setWords(''); if (row.id) choose(row.id);}}>
         <span className="avatar" aria-hidden="true">{row.name.slice(0, 1).toUpperCase()}</span><span className="chat-line"><b>{row.name}</b><small>{last(row.last)}</small></span>
         {row.waiting > 0 ? <span className="count" aria-label={`${row.waiting} waiting for you`}>{row.waiting}</span> : row.last && <small>{stamp(row.last.at).split(',')[0]}</small>}</button>)}</nav></div>

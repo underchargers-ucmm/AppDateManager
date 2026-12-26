@@ -16,8 +16,8 @@ import adm_permissions as permissions
 from adm_store import database, project_row, put_setting, seal, setting
 
 RULES, REQUESTS = "permission_rules", "permission_requests"
+CLEARED = "chats_cleared"  # When the owner last cleared the chats. Older rows are only hidden: a rejection still counts, and an answer is still reused.
 ALL = "allow_all"  # The owner's switch that lets every request through, also those of ChatGPT.
-STILL_ASKED = {"sudo", "a release or a cloud build", "publishing a package", "payments"}  # Names in adm_autopilot.NEVER.
 REMOTE = ("telegram", "adm_cloud")  # Channels that verify the owner themselves.
 MODES = ("deny", "local", "ask", "allow")  # Most restrictive first: earlier wins a tie.
 SCOPE = ("session", "resource", "project", "agent", "operation", "environment")  # Most specific first.
@@ -33,7 +33,7 @@ RESOURCES = (*PATHS, "command", "device", "serial", "role", "recipe", "resource"
 SECRET_NAME = re.compile(r"(?i)(token|secret|password|passphrase|api_?key|private_?key|credential|authorization)")
 # Unrestricted access to the Mac. A saved grant only lets an agent ask; the owner opens a time window.
 TIMED = frozenset({"host_terminal", "host_files", "register_project"})
-ALWAYS_ASK = frozenset({"start_adm_self_update", "set_project_answers"})  # Replaces ADM itself, so no rule or window covers it.
+ALWAYS_ASK = frozenset({"start_adm_self_update", "set_project_answers"})  # Replaces ADM itself, so no rule or window covers it. Only the owner's "Approve all" does.
 # Reading or stopping something already allowed needs no new decision.
 SAFE = frozenset({"status", "list", "read", "interrupt", "close", "resize", "rename", "focus", "screenshot", "clear"})
 WINDOW, MAX_WINDOW = 3600, 24 * 3600
@@ -148,20 +148,6 @@ def all_on(db):
     return setting(db, ALL, {}).get("on") is True
 
 
-def opened(db, tool, operation, arguments):
-    """True while the owner's "Approve all" covers this call. Text decides about commands here, so a script can hide one."""
-    if tool in ALWAYS_ASK or not all_on(db):
-        return False
-    if tool == "use_chrome":
-        import adm_chrome
-        return not adm_chrome.PAYS.search(json.dumps(arguments, ensure_ascii=False))
-    if operation not in ("host_terminal", "interactive_terminal"):
-        return True
-    import adm_autopilot
-    given = json.dumps({name: value for name, value in arguments.items() if name not in ("reason", "name", "cwd", "chat")}, ensure_ascii=False)
-    return not any(name in STILL_ASKED and pattern.search(given.replace("\\n", " ")) for pattern, name in adm_autopilot.NEVER)
-
-
 def allow_all(on, confirmed):
     """Local owner only. It stays as it is until the owner changes it."""
     import adm_always
@@ -182,7 +168,7 @@ def allow_all(on, confirmed):
             elif on and row["state"] == "pending" and not row["hidden"]:
                 if row["kind"] == "grant" and row["operation"] in adm_always.operations():
                     row.update(state="allowed", choice="all", channel="local_owner", decided=now)
-                elif row["kind"] == "call" and opened(db, row["tool"], row["operation"], row["arguments"]):
+                elif row["kind"] == "call":
                     row.update(state="approved", choice="all", channel="local_owner", decided=now, use_by=now + USE_WITHIN)
         put_setting(db, REQUESTS, rows)
         seal(db)
@@ -195,6 +181,41 @@ def allow_all(on, confirmed):
                 except (ValueError, OSError):
                     pass
     return status()
+
+
+def clear(confirmed):
+    """Local owner only. Nothing that waited can be approved or used any more, and the chats start empty."""
+    import adm_ai_bridge as bridge
+    import adm_host as host
+    import adm_release_approval as releases
+    import adm_settings_review as reviews
+    if confirmed is not True:
+        raise ValueError("Confirm it in ADM.")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        now = time.time()
+        rows = setting(db, REQUESTS, {})
+        for row in rows.values():
+            if row["state"] in ("pending", "approved"):
+                row["state"] = "void"
+        put_setting(db, REQUESTS, rows)
+        put_setting(db, CLEARED, now)
+        projects = [row["id"] for row in db.execute("SELECT id FROM projects")]
+    bridge.close_open(now)
+    for project in projects:
+        for row in releases.status(project):
+            if row["state"] == "pending":
+                releases.decide(project, row["id"], False)
+    for row in reviews.listing():
+        if row["state"] == "pending":
+            reviews.decide(row["id"], row["review_digest"], False)
+    host.audit("owner", "chats_cleared")
+    return status()
+
+
+def cleared():
+    with database() as db:
+        return setting(db, CLEARED, 0)
 
 
 def adjust(db, project, actor, granted):
@@ -372,15 +393,13 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
     agent, resources = agent_of(actor), touched(arguments)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        everything = opened(db, tool, operation, arguments)
+        everything = all_on(db)
         granted = operation in permissions.mcp_grants(db, project, actor, adjusted=False)
-        lent = not granted and all_on(db) and operation in adm_always.operations()
+        lent = everything and operation in adm_always.operations()
         granted = granted or lent or full  # The owner opened the terminal itself, so a separate grant is not needed.
         rule = match(active_rules(db, project), agent, project, operation, session, resources)
         mode = rule["mode"] if rule else "allow" if granted else None
         harmless = reads or tool == "host_job_cancel" or arguments.get("operation") in SAFE
-        if lent and rule is None:
-            mode = "ask"  # Only for what "everything" leaves out, such as sudo: the owner gets the question.
         if granted and mode == "allow" and (exact or rule is None and operation in TIMED and not harmless and not full):
             mode = "ask"
         if mode == "deny":
@@ -639,5 +658,6 @@ def status():
         rollback = bool(setting(db, DOWNGRADE, None))
         profiles = [row["key"].split(":", 1)[1] for row in db.execute("SELECT key FROM settings WHERE key LIKE 'mcp_permissions:%' ORDER BY key")]
         everything = all_on(db)
-    return {"rolled_back": rollback, "allow_all": everything, "rules": rules(), "requests": [{**public(row), "choices": choices(row, "local_owner")} for row in requests()[:60]],
+        since = setting(db, CLEARED, 0)
+    return {"rolled_back": rollback, "allow_all": everything, "rules": rules(), "requests": [{**public(row), "choices": choices(row, "local_owner")} for row in requests() if row["created"] > since][:60],
             "agents": profiles, "operations": sorted(permissions.OPERATIONS), "environments": list(ENVIRONMENTS)}

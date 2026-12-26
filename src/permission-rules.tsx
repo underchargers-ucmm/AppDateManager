@@ -39,7 +39,7 @@ export function ApproveAll({policy, changed}: {policy?: Policy; changed: () => P
   const set = async (on: boolean) => {
     if (on && !await confirmAction('Approve everything until you turn it off? Claude, ChatGPT and every other connected agent then work without asking, each in the projects it is connected to. '
       + 'That includes pushing to main, deploying, changing live databases and deleting files anywhere on this Mac. Some of that cannot be undone. '
-      + 'ADM still asks for sudo, store releases, payments and updates of ADM itself. A rule that says Deny still holds.')) return;
+      + 'It also includes payments, store releases and updates for your users, sudo (macOS may still ask for Touch ID), changes of ADM\'s settings, and updates of ADM itself. A rule that says Deny still holds.')) return;
     setBusy(true); setError('');
     try {
       await adm('policy_allow_all', {on, confirmed: true}); await changed();
@@ -48,6 +48,20 @@ export function ApproveAll({policy, changed}: {policy?: Policy; changed: () => P
   };
   return <div className="approve-all"><div><b>Approve all</b><small>{policy?.allow_all ? 'On, until you turn it off' : 'Off: agents ask you'}</small></div>
     <button role="switch" aria-checked={policy?.allow_all ?? false} aria-label="Approve all" disabled={busy || !policy} onClick={() => void set(!policy?.allow_all)}>{policy?.allow_all ? 'On' : 'Off'}</button>
+    {error && <p className="error" role="alert">{error}</p>}</div>;
+}
+
+export function ClearChats({changed}: {changed: () => Promise<void>}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const clear = async () => {
+    if (!await confirmAction('Clear all chats? Every request that waits is cancelled and cannot be approved any more. Open questions end without an answer. '
+      + 'Your permissions and Approve all stay as they are. The activity record on this Mac keeps what was done.')) return;
+    setBusy(true); setError('');
+    try {await adm('policy_clear', {confirmed: true}); await changed(); actionFeedback('All chats are cleared.');}
+    catch (reason) {setError(String(reason));} finally {setBusy(false);}
+  };
+  return <div className="approve-all"><small>Cancels all that waits</small><button disabled={busy} onClick={() => void clear()}>Clear all chats</button>
     {error && <p className="error" role="alert">{error}</p>}</div>;
 }
 

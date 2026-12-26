@@ -179,7 +179,9 @@ def propose(project, scope, kind, patch, revision, actor):
         row["review_digest"] = digest(row)
         requests[ident] = row
         put_setting(db, KEY, requests)
-        return public(row)
+        import adm_policy
+        approved = adm_policy.all_on(db)
+    return decide(ident, row["review_digest"], True, channel="local_owner") if approved else public(row)
 
 
 def public(row):

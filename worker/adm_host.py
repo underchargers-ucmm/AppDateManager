@@ -617,11 +617,14 @@ def start_job(project, command, cwd=None, name="", shell_name="zsh", env=None, t
 
 
 def update_job(identifier, **fields):
+    import fcntl
     path = job_dir() / (identifier + ".json")
-    meta = {**json.loads(path.read_text()), **fields}
-    staged = path.with_suffix(".tmp")
-    staged.write_text(json.dumps(meta))
-    os.replace(staged, path)
+    with (ROOT / "host-jobs.lock").open("a") as lock:  # ADM and the job's own process both write here, for example at a cancel.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        meta = {**json.loads(path.read_text()), **fields}
+        staged = path.with_suffix(".tmp")
+        staged.write_text(json.dumps(meta))
+        os.replace(staged, path)
     return meta
 
 

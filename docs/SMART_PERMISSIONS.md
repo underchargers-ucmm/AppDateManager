@@ -30,7 +30,7 @@ A rule can be limited by project, agent connection, operation, environment, reso
 | Enforced by | macOS Seatbelt, denied by default. | macOS Seatbelt, protected places denied. |
 | Record | Host audit log and the durable job. | Host audit log, the request and its receipt. |
 
-A window belongs to one agent connection. Shells and jobs started inside it end with it. Host file changes and registering a project follow the same rule. Installing, repairing or rolling back ADM always asks for that exact action.
+A window belongs to one agent connection. Shells and jobs started inside it end with it. Host file changes and registering a project follow the same rule. Installing, repairing or rolling back ADM asks for that exact action, unless the owner's Approve all is on.
 
 **Protected places.** Agent-started commands cannot reach ADM's database, approvals, audit log and backups, the ADM app, the login Keychain, login items, shell startup files, Git and npm settings in your home folder, Homebrew and SDK programs, or Git hooks and config in ADM's checkouts. They cannot use `launchctl`, `open`, `osascript`, `security`, `sudo` or `crontab`, and the scoped terminal cannot either. They cannot connect to other programs' Unix sockets (Docker, tmux, Watchman, an editor), and Gradle uses its own background process instead of one started outside. Project scripts cannot use simulators; a command you approve for the host terminal can. Project scripts run by ADM's own tests and builds have the same limits, because an agent can write those scripts.
 

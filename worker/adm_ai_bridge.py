@@ -902,6 +902,13 @@ def finish(project, ident, state, response):
                    (state, json.dumps(response, ensure_ascii=False), time.time(), project, ident))
 
 
+def close_open(now):
+    """The owner cleared the chats: open questions end without an answer, and a late one of ChatGPT is refused."""
+    with ledger() as db:
+        db.execute(f"UPDATE requests SET state='deferred',response=?,updated=? WHERE state IN ({','.join('?' * len(PENDING))},'owner_notified')",
+                   (json.dumps(defer("The owner cleared this question without an answer. Nothing was approved.")), now, *PENDING))
+
+
 def owner_note(project, ident, digest, instruction, confirmed, choice=None):
     # Local only. Record the owner's decision, never execute it or satisfy another service's approval.
     if confirmed is not True:

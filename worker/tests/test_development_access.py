@@ -155,6 +155,10 @@ class DevelopmentTests(unittest.TestCase):
         self.assertEqual(approvals.status(self.a, request["id"])[0]["job"], number)
         with self.assertRaises(ValueError):
             approvals.decide(self.a, request["id"], True)
+        approvals.policy.allow_all(True, True)
+        data["sha"] = "b" * 40
+        released = approvals.submit(self.a, "publish", data, actor)  # Approve all covers releases too.
+        self.assertEqual((released["state"], approvals.status(self.a, released["id"])[0]["job"]), ("approved", released["job"]))
 
     def test_physical_device_run_without_emulator_assignment(self):
         output = "List of devices attached\nUSB123 device usb:1-1\n192.168.1.12:38111 unauthorized\n"
