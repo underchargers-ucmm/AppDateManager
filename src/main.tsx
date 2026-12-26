@@ -24,6 +24,7 @@ import {StandaloneQA} from './standalone-qa';
 import {TerminalAccess} from './full-terminal';
 import {KeyManager} from './key-manager';
 import {Accounts} from './accounts';
+import {ChromeWindows} from './chrome-windows';
 import {BrowserProfiles} from './browser-profiles';
 import {Dashboard} from './dashboard';
 import {AlwaysAllow, FreeSpace, InUse, MacSetup, ProjectSetup} from './project-work';
@@ -481,7 +482,10 @@ function App() {
         {label: 'Setup', icon: 'Settings', content: <><ChatGptAnswers key={selected?.id} projects={projects} selected={selected?.id}/><PermissionRules projects={projects}/>
           {selected && <TeamTasks key={selected.id} project={selected}/>}</>},
       ]}/>}
-      {snapshot && page === 'Browser' && <BrowserProfiles key={selected?.id ?? 'all'} projects={projects} project={selected}/>}
+      {snapshot && page === 'Browser' && <ModuleSections label="Browser sections" sections={[
+        {label: 'Your Chrome', icon: 'Browser', content: <ChromeWindows project={selected}/>},
+        {label: 'Test browser', icon: 'Testing', content: <BrowserProfiles key={selected?.id ?? 'all'} projects={projects} project={selected}/>},
+      ]}/>}
       {snapshot && page === 'Testing' && (selected
         ? <DeviceLab key={selected.id} project={selected} edit={() => {go('Projects'); setEditing(selected);}}
             results={showJobs(finished.filter(job => job.kind === 'device_lab').slice(0, 5))}/>

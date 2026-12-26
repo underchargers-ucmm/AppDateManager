@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The extension in a real Chrome for Testing with a throwaway profile. chatgpt.com is a stand-in page on this Mac; nothing leaves it.
+"""The extension in a real Chrome for Testing with a throwaway profile. chatgpt.com and github.com are stand-in pages on this Mac; nothing leaves it.
 
 Usage: ~/.adm-mcp/bin/python scripts/qa-chrome-extension.py
 """
@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -36,12 +37,19 @@ send.addEventListener('click', () => {fetch('/sent', {method: 'POST', body: loca
 </script>"""
 
 
+HUB = """<!doctype html><title>Repo</title><meta name="user-login" content="rodolfo"><h1>Issues</h1><a href="/x/y/issues">All issues</a>
+<a href="https://evil.test/">Out</a><button aria-expanded="false" onclick="document.querySelector('p').textContent='Menu is open'">Menu</button><p></p>
+<label>Title<input id="t"></label><label>Kind<select><option>Bug<option>Idea</select></label><div contenteditable aria-label="Text" style="min-height:20px">old</div>
+<button onclick="fetch('/sent', {method: 'POST', body: t.value + '|' + document.querySelector('select').value + '|' + document.querySelector('div').innerText})">Create</button>"""
+LOGIN = '<!doctype html><title>Sign in</title><p>private</p><input type="password">'
+
+
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
-        self.wfile.write(PAGE.encode())
+        self.wfile.write((PAGE if self.headers["Host"].startswith("chatgpt") else LOGIN if self.path == "/x/secret" else HUB).encode())
 
     def do_POST(self):
         sent.append(self.rfile.read(int(self.headers["Content-Length"])).decode())
@@ -70,7 +78,7 @@ binary = max((pathlib.Path.home() / "Library/Caches/ms-playwright").glob("chromi
 profile = folder / "p"
 chrome.install(profile)
 browser = subprocess.Popen([str(binary), "--headless=new", f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", "--ignore-certificate-errors",
-                            f"--host-resolver-rules=MAP chatgpt.com 127.0.0.1:{server.server_port}, MAP * ~NOTFOUND",
+                            f"--host-resolver-rules=MAP chatgpt.com 127.0.0.1:{server.server_port}, MAP github.com 127.0.0.1:{server.server_port}, MAP * ~NOTFOUND",
                             f"--load-extension={ROOT / 'chrome-extension'}", f"--disable-extensions-except={ROOT / 'chrome-extension'}",
                             "--remote-debugging-port=0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 try:
@@ -92,6 +100,38 @@ try:
         check("nothing is typed " + name, chrome.send(CHAT % kind, "x"), wanted)
     time.sleep(1)
     check("still one message", len(sent), 1)
+
+    def do(**message):
+        try:
+            return chrome.exchange("Profile 7", {"sites": ["github.com"], **message})
+        except ValueError as problem:
+            return str(problem)
+    check("a profile that is not linked is not used", do(do="tabs"), "This Chrome profile is not connected to ADM. The owner connects it in ADM, Browser.")
+    page = f"chrome-extension://{chrome.EXTENSION}/link.html#profile=Profile%207"
+    urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port.read_text().split()[0]}/json/new?{urllib.parse.quote(page, safe="")}", method="PUT")).close()
+    while "Profile 7" not in chrome.connected() and time.monotonic() < deadline + 10:
+        time.sleep(.3)
+    check("ADM's page links the profile", list(chrome.connected()), ["Profile 7"])
+    check("the signed-in account", do(do="state")["sites"], {"github.com": {"allowed": True, "account": "rodolfo"}})
+    found = do(do="open", url="https://github.com/x/y")
+    names = {item["name"]: item["ref"] for item in found["elements"]}
+    check("a page is read", (found["account"], "Issues" in found["text"], sorted(names)), ("rodolfo", True, ["All issues", "Create", "Kind", "Menu", "Out", "Text", "Title"]))
+    step = lambda name, **more: {"do": "click", "ref": names[name], "name": name, **more}
+    act = lambda *steps, harmless=False, tab=found["tab"], page=found["page"]: do(do="act", tab=tab, page=page, steps=list(steps), harmless=harmless)
+    check("a link gives its address", act(step("All issues"), harmless=True), {"link": "https://github.com/x/y/issues"})
+    check("a menu opens", "Menu is open" in act(step("Menu"), harmless=True)["text"], True)
+    names = {item["name"]: item["ref"] for item in do(do="read", tab=found["tab"])["elements"]}
+    check("a button needs change", act(step("Create"), harmless=True), chrome.PROBLEMS["NEEDS_CHANGE"])
+    for name, given in (("another name", {"steps": [{**step("Create"), "name": "Close"}]}), ("another page", {"page": "https://github.com/z"})):
+        check(name + " does nothing", do(**{"do": "act", "tab": found["tab"], "page": found["page"], "steps": [step("Create")], "harmless": False, **given}), chrome.PROBLEMS["PAGE_CHANGED"])
+    check("a tab of the owner is closed to it", act(step("Create"), tab=found["tab"] - 1), chrome.PROBLEMS["NO_TAB"])
+    check("an unchecked website stops at once", do(do="read", tab=found["tab"], sites=["claude.ai"]), chrome.PROBLEMS["OTHER_SITE"])
+    check("nothing was sent by all that", len(sent), 1)
+    act(step("Title", do="fill", text="It's ñ"), step("Kind", do="fill", text="Idea"), step("Text", do="fill", text="new"), step("Create"))
+    check("the steps of a change run once", sent[1:], ["It's ñ|Idea|new"])
+    check("a sign-in page gives nothing", do(do="go", tab=found["tab"], url="https://github.com/x/secret"), chrome.PROBLEMS["SIGN_IN"])
+    check("a website Chrome did not allow", do(do="open", url="https://vercel.com/", sites=["vercel.com"]), chrome.PROBLEMS["NOT_ALLOWED_IN_CHROME"])
+    check("a tab closes", (do(do="close", tab=found["tab"]), do(do="tabs")), ({"closed": True}, {"tabs": []}))
 finally:
     browser.terminate()
     browser.wait(10)

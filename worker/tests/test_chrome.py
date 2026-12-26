@@ -30,20 +30,26 @@ class ChromeTests(unittest.TestCase):
         handle = patch.object(chrome, "ROOT", self.root)
         handle.start()
         self.addCleanup(handle.stop)
+        chrome.renew()
 
-    def browser(self, reply):
-        """One Chrome profile. reply(message) gives the extension's code, or None for silence."""
+    def browser(self, reply, profile=None):
+        """One Chrome profile. reply(message) gives the extension's answer, or None for silence."""
         process = subprocess.Popen([sys.executable, str(HERE), "host"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    env={**os.environ, "ADM_DATA_DIR": str(self.root)})
         self.seen = []
 
+        def tell(message):
+            data = json.dumps(message).encode()
+            process.stdin.write(struct.pack("=I", len(data)) + data)
+            process.stdin.flush()
+
+        tell({"profile": profile})
+
         def extension():
             while message := chrome.read(process.stdout):
                 self.seen.append(message)
-                if code := reply(message):
-                    data = json.dumps({"id": message["id"], "result": code}).encode()
-                    process.stdin.write(struct.pack("=I", len(data)) + data)
-                    process.stdin.flush()
+                if "id" in message and (code := reply(message)):
+                    tell({"id": message["id"], "result": code})
 
         threading.Thread(target=extension, daemon=True).start()
 
@@ -93,8 +99,21 @@ class ChromeTests(unittest.TestCase):
         manifest = json.loads((HERE.parents[1] / "chrome-extension/manifest.json").read_text())
         ident = hashlib.sha256(base64.b64decode(manifest["key"])).hexdigest()[:32]
         self.assertEqual("".join(chr(ord("a") + int(digit, 16)) for digit in ident), chrome.EXTENSION)
-        self.assertEqual(manifest["host_permissions"], ["https://chatgpt.com/*"])
+        self.assertEqual(manifest["host_permissions"], ["https://chatgpt.com/*", "https://claude.ai/*", "https://github.com/*", "https://supabase.com/*"])
+        self.assertNotIn("externally_connectable", manifest)  # No website may talk to it.
+        self.assertNotIn("web_accessible_resources", manifest)
+        bundle = json.loads((HERE.parents[1] / "src-tauri/tauri.conf.json").read_text())["bundle"]["resources"]
+        self.assertEqual({item.name for item in chrome.SOURCE.iterdir()}, {pathlib.Path(name).name for name in bundle if "/chrome-extension/" in name})
 
+    def test_an_update_of_adm_renews_the_copy_once(self):
+        self.assertFalse(chrome.renew())
+        (self.root / "chrome-extension/background.js").write_text("old")
+        self.browser(lambda message: "OPEN")
+        deadline = time.monotonic() + 5
+        while not self.seen and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertEqual(self.seen, [{"reload": True}])
+        self.assertFalse(chrome.renew())
 
 
 class WindowTests(unittest.TestCase):
@@ -109,7 +128,7 @@ class WindowTests(unittest.TestCase):
             (self.chrome / name).mkdir(parents=True)
         self.state = {"info_cache": {"Default": {"name": "Personal"}, "Profile 2": {"name": "Client", "user_name": "private@example.test"}}}
         self.write()
-        for handle in (patch.object(store, "ROOT", base / "adm"), patch.object(bridge, "chrome_root", return_value=self.chrome)):
+        for handle in (patch.object(store, "ROOT", base / "adm"), patch.object(chrome, "ROOT", base), patch.object(bridge, "chrome_root", return_value=self.chrome)):
             handle.start()
             self.addCleanup(handle.stop)
         self.launch = patch.object(bridge, "launch_chrome").start()
@@ -159,8 +178,89 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.launch.call_args.args[0], "Profile 1002")
         self.assertIsNone(chrome.windows()["projects"][0]["profile"])
 
+    def test_the_owner_checks_the_websites_of_a_profile(self):
+        with self.assertRaisesRegex(ValueError, "Confirm"):
+            chrome.allow("Profile 2", ["github.com"])
+        chrome.allow("Profile 2", ["www.github.com", "https://vercel.com/x"], True)
+        self.assertEqual(next(item for item in chrome.windows()["profiles"] if item["id"] == "Profile 2")["sites"], ["github.com", "vercel.com"])
+        chrome.allow("Profile 2", ["github.com"])  # Taking one away needs no question.
+        for wrong in (["*"], ["localhost"], ["http://github.com"], ["github.com:444"], ["file:///etc"], ["127.0.0.1"], "github.com"):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                chrome.allow("Default", wrong, True)
+
+    def test_a_profile_is_linked_only_when_the_extension_runs(self):
+        real = chrome.until
+        with patch.object(chrome, "until", side_effect=lambda ready, seconds: real(ready, 0)):
+            with patch.object(chrome, "connected", return_value={}), self.assertRaisesRegex(ValueError, "not in this Chrome profile yet"):
+                chrome.setup("Profile 2", "link")
+            self.launch.assert_called_once_with("Profile 2")
+            with patch.object(chrome, "connected", side_effect=[{None: 1}, {"Profile 2": 1}]):
+                chrome.setup("Profile 2", "link", "vercel.com")
+        self.assertEqual(self.launch.call_args.args[1], f"chrome-extension://{chrome.EXTENSION}/link.html#profile=Profile%202&site=vercel.com")
+        with self.assertRaises(ValueError):
+            chrome.setup("Profile 9", "link")
+
+    def step(self, operation, reply=None, **fields):
+        with patch.object(chrome, "exchange", side_effect=lambda ident, message, start=False: self.sent.append((ident, message)) or dict((reply or {}).get(message["do"], {"closed": True}))):
+            return chrome.use("p", fields.pop("profile", None), operation, fields)
+
+    def test_an_ai_stays_on_the_checked_websites(self):
+        self.sent = []
+        with self.assertRaisesRegex(ValueError, "not checked"):
+            self.step("open", url="github.com")
+        chrome.allow("Profile 2", ["github.com"], True)
+        found = self.step("status")["profiles"]
+        self.assertEqual([(item["name"], item["websites"]) for item in found], [("Client", ["github.com"])])  # The other profile is not named.
+        for url in ("supabase.com", "https://github.com.evil.test", "http://github.com", "https://github.com/login", "https://github.com/settings/tokens", "javascript:alert(1)"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                self.step("open", url=url)
+        with self.assertRaisesRegex(ValueError, "Say which"):
+            self.step("open", url="github.com", profile="Personal")
+        self.assertEqual(self.sent, [])
+        secret = "ghp_" + "a" * 36
+        page = {"tab": 4, "page": "https://github.com/x/y", "address": "https://github.com/x/y", "text": "key " + secret, "elements": [{"ref": 0, "name": secret}]}
+        seen = self.step("open", {"open": page}, url="github.com/x/y", profile="client")
+        self.assertNotIn(secret, json.dumps(seen))
+        self.assertEqual(self.sent[-1], ("Profile 2", {"do": "open", "sites": ["github.com"], "url": "https://github.com/x/y"}))
+        with self.assertRaisesRegex(ValueError, "sign in"):
+            self.step("read", {"read": {**page, "page": "https://github.com/login"}}, tab=4)
+        # A link is opened by its address, after the same checks.
+        click = {"tab": 4, "page": page["page"], "ref": 0, "name": "Issues"}
+        self.step("click", {"act": {"link": "https://github.com/x/y/issues"}, "go": page}, **click)
+        self.assertEqual([message["do"] for _, message in self.sent[-2:]], ["act", "go"])
+        for link in ("https://evil.test/", "https://github.com/logout", "https://github.com/x/y/settings/delete"):
+            with self.subTest(link=link), self.assertRaises(ValueError):
+                self.step("click", {"act": {"link": link}}, **click)
+            self.assertEqual(self.sent[-1][1]["do"], "act")
+        chrome.allow("Profile 2", [])
+        with self.assertRaisesRegex(ValueError, "not checked"):
+            self.step("read", tab=4)
+
+    def test_what_the_owner_must_approve(self):
+        steps = [{"do": "fill", "ref": 1, "name": "Title", "text": "Bug"}, {"do": "click", "ref": 2, "name": "Create"}]
+        fields = {"tab": 4, "page": "https://github.com/x/y/issues/new", "steps": steps, "reason": "Create the issue Bug"}
+        self.assertEqual(len(chrome.check("change", fields)), 2)
+        with self.assertRaisesRegex(ValueError, "not checked"):
+            chrome.changes("p", None, "change", fields)
+        chrome.allow("Default", ["github.com"], True)
+        self.assertIn("Create the issue Bug", chrome.changes("p", None, "change", fields))
+        self.assertTrue(chrome.changes("p", None, "open", {"url": "github.com/x/y/delete"}))
+        self.assertIsNone(chrome.changes("p", None, "open", {"url": "github.com/x/y"}))
+        with self.assertRaisesRegex(ValueError, "allowed only"):
+            chrome.changes("p", None, "change", {**fields, "page": "https://supabase.com/x"})
+        for wrong in ({**fields, "steps": []}, {**fields, "reason": ""}, {**fields, "steps": [{"do": "run", "ref": 1, "name": "x"}]}, {**fields, "tab": "4"},
+                      {**fields, "steps": [{"do": "click", "ref": 1}]}, {**fields, "sites": ["evil.test"]}):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                chrome.check("change", wrong)
+        import adm_policy as policy
+        with patch.object(policy, "all_on", return_value=True):
+            ask = lambda given: policy.opened(None, "use_chrome", "control_browser", {"operation": "change", "fields": given})
+            self.assertTrue(ask(fields))
+            self.assertFalse(ask({**fields, "steps": [{"do": "click", "ref": 1, "name": "Upgrade to Pro"}]}))
+            self.assertFalse(ask({**fields, "page": "https://supabase.com/dashboard/org/x/billing"}))
+
     def test_only_the_owner_in_the_app(self):
-        for action in ("chrome_windows", "chrome_choose", "chrome_open", "chrome_add"):
+        for action in ("chrome_windows", "chrome_choose", "chrome_open", "chrome_add", "chrome_allow", "chrome_setup", "chrome_state"):
             with self.subTest(action=action), self.assertRaisesRegex(ValueError, "local desktop settings"):
                 worker.call(action, {"_actor": {"source": "mcp"}, "project": "p", "profile": "Default"})
         self.launch.assert_not_called()

@@ -51,15 +51,23 @@ function QuestionBubble({row, answer, busy}: {row: Question; answer: (row: Quest
   </>;
 }
 
+/** What an AI wants to do on a website in the owner's Chrome, word for word but not as code. */
+function WebSteps({row}: {row: Request}) {
+  const {profile, fields} = row.arguments as {profile?: string; fields: {page?: string; url?: string; reason?: string; steps?: {do: string; name: string; text?: string}[]}};
+  return <><p>{fields.reason ?? 'Open this address. It may do more than show a page.'}</p>
+    <p><small>In Chrome{profile && `, profile ${profile}`}: {fields.page ?? fields.url}</small></p>
+    {fields.steps && <ol>{fields.steps.map((step, index) => <li key={index}>{step.do === 'fill' ? <>Write in {step.name || 'a field without a name'}: <b className="step-text">{step.text || '(empty)'}</b></> : <>Press <b>{step.name || 'an element without a name'}</b></>}</li>)}</ol>}</>;
+}
+
 function ApprovalBubble({row, choose, busy}: {row: Request; choose: (row: Request, choice: Choice) => void; busy: boolean}) {
-  const live = row.state === 'pending';
+  const live = row.state === 'pending', web = row.tool === 'use_chrome' && !row.hidden && typeof row.arguments.fields === 'object';
   return <>
     <article className="bubble" aria-label={`Approval for ${agent(row)}: ${sentence(row.operation)}`}><small>{agent(row)} · {stamp(row.created)}</small>
-      <p><b>{sentence(row.operation)}</b></p>
-      <p>{row.reason || row.proposed}</p>
+      <p><b>{web ? 'Change a website' : sentence(row.operation)}</b></p>
+      {web ? <WebSteps row={row}/> : <p>{row.reason || row.proposed}</p>}
       {row.hidden && <p className="error">Part of a value is hidden because it looks like a secret or is very long. It would run exactly as the agent sent it. Reject it if you did not expect this.</p>}
-      {live && !!Object.keys(row.arguments).length && <dl className="permission-values">{Object.entries(row.arguments).map(([name, value]) => <div key={name}><dt>{name}</dt><dd><code>{text(value)}</code></dd></div>)}</dl>}
-      {live && <small>{row.consequence} {row.recovery}</small>}
+      {live && !web && !!Object.keys(row.arguments).length && <dl className="permission-values">{Object.entries(row.arguments).map(([name, value]) => <div key={name}><dt>{name}</dt><dd><code>{text(value)}</code></dd></div>)}</dl>}
+      {live && !web && <small>{row.consequence} {row.recovery}</small>}
       {live && <div className="bubble-choices">{row.choices.map(choice => <button key={choice} disabled={busy} className={choice === row.recommendation ? 'primary' : ''}
         onClick={event => {if (event.isTrusted) choose(row, choice);}}>{choiceNames[choice]}</button>)}</div>}
       <details><summary>More about this</summary><dl className="permission-facts">

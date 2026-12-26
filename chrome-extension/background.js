@@ -1,13 +1,31 @@
-// ADM decides everything. This only types one prepared message into one exact ChatGPT conversation and reports a code.
-// No page content is read out: the answer returns through ChatGPT's own connection to ADM.
+// ADM decides everything. This types one prepared message into one exact ChatGPT conversation, and works on the websites the owner allowed,
+// only in tabs that ADM opened itself. ADM sends the allowed websites with every command, so an unchecked one is closed at once.
+
+import {act, look, type} from './page.js';
 
 let port;
+const mine = new Set();  // Tabs ADM opened. Gone when Chrome restarts, so a new tab of the owner never counts as one.
+
+const tell = async () => {const {profile = null} = await chrome.storage.local.get('profile'); port?.postMessage({profile});};
 
 function connect() {
   if (port) return;
   port = chrome.runtime.connectNative('com.underchargers.adm');  // An open port also keeps this worker alive.
-  port.onMessage.addListener(async ({id, url, prompt, find}) => port?.postMessage({id, result: await send(url, prompt, find)}));
+  port.onMessage.addListener(async message => {
+    if (message.reload) return chrome.runtime.reload();  // ADM was updated.
+    port?.postMessage({id: message.id, result: await answer(message)});
+  });
   port.onDisconnect.addListener(() => {void chrome.runtime.lastError; port = undefined;});  // ADM is not set up or was updated. The alarm tries again.
+  void tell();
+}
+
+async function answer(message) {
+  if ('prompt' in message) return send(message.url, message.prompt, message.find);
+  try {
+    return Object.hasOwn(work, message.do) ? await work[message.do](message) : {problem: 'UPDATE'};
+  } catch (error) {
+    return {problem: 'FAILED', detail: String(error?.message ?? error).slice(0, 200)};
+  }
 }
 
 async function send(url, prompt, find) {
@@ -23,32 +41,62 @@ async function send(url, prompt, find) {
   }
 }
 
-// Runs in the page. Until something is typed every problem has its own code. After that any doubt is UNCERTAIN, so ADM never sends twice.
-async function type(url, prompt, find) {
-  const one = selector => document.querySelector(selector);
-  const flat = text => text.replace(/\s+/g, ' ').trim();
-  const box = one(find.box);
-  const value = () => flat(box.value ?? box.innerText);
-  if (location.href !== url) return 'WRONG_TAB';
-  if (!box || !(box.isContentEditable || box.tagName === 'TEXTAREA')) return 'NO_COMPOSER';
-  if (one(find.stop)) return 'BUSY';
-  if (value() || one(find.attachment) || [...document.querySelectorAll('input[type="file"]')].some(input => input.files?.length)) return 'DRAFT_EXISTS';
-  if (!prompt) return 'OPEN';
-  const message = flat(prompt);
-  box.focus();
-  if (!document.execCommand('insertText', false, message)) return 'UNCERTAIN';
-  for (let tries = 0; tries < 20; tries++) {
-    await new Promise(resolve => setTimeout(resolve, 250));
-    if (location.href !== url || !box.isConnected || value() !== message || one(find.stop)) return 'UNCERTAIN';
-    const button = one(find.send);
-    if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
-      button.click();
-      return 'CLICKED';
-    }
-  }
-  return 'UNCERTAIN';
+const pause = time => new Promise(resolve => setTimeout(resolve, time));
+const allowed = site => chrome.permissions.contains({origins: [`https://${site}/*`]});
+const run = async (tab, func, ...args) => (await chrome.scripting.executeScript({target: {tabId: tab}, func, args}))[0]?.result ?? {problem: 'FAILED'};
+
+async function view(tab, sites) {
+  for (let tries = 0; tries < 48 && (await chrome.tabs.get(tab)).status !== 'complete'; tries++) await pause(250);
+  await pause(700);  // These sites draw their page after it has loaded.
+  const {url} = await chrome.tabs.get(tab);  // Empty for a site this extension may not see.
+  if (!url || !sites.includes(new URL(url).hostname)) return {tab, problem: 'OTHER_SITE'};
+  return {tab, ...await run(tab, look, sites)};
 }
 
+const work = {
+  async state({sites}) {
+    const found = {};
+    for (const site of sites) found[site] = {allowed: await allowed(site), account: null};
+    if (found['github.com']?.allowed) {
+      const page = await fetch('https://github.com/', {signal: AbortSignal.timeout(8000)}).then(reply => reply.text()).catch(() => null);
+      found['github.com'].account = page === null ? null : page.match(/<meta name="user-login" content="([\w-]*)"/)?.[1] ?? '';
+    }
+    return {sites: found};
+  },
+  async open({url, sites}) {
+    if (!await allowed(new URL(url).hostname)) return {problem: 'NOT_ALLOWED_IN_CHROME'};
+    if (mine.size >= 10) return {problem: 'TOO_MANY_TABS'};
+    const window = (await chrome.windows.getAll({windowTypes: ['normal']}))[0];
+    const tab = window ? await chrome.tabs.create({url, active: false, windowId: window.id}) : (await chrome.windows.create({url, focused: false})).tabs[0];
+    mine.add(tab.id);
+    return view(tab.id, sites);
+  },
+  tabs: () => ({tabs: [...mine]}),
+  async read({tab, sites}) {return mine.has(tab) ? view(tab, sites) : {problem: 'NO_TAB'};},
+  async go({tab, url, sites}) {
+    if (!mine.has(tab)) return {problem: 'NO_TAB'};
+    await chrome.tabs.update(tab, {url});
+    await pause(300);
+    return view(tab, sites);
+  },
+  async act({tab, sites, page, steps, harmless}) {
+    if (!mine.has(tab)) return {problem: 'NO_TAB'};
+    const {url} = await chrome.tabs.get(tab);
+    if (!url || !sites.includes(new URL(url).hostname)) return {problem: 'OTHER_SITE'};
+    const done = await Promise.race([run(tab, act, sites, page, steps, harmless), pause(8000).then(() => ({problem: 'UNCERTAIN'}))]);
+    if (done.problem || done.link) return done;
+    await pause(1200);
+    return mine.has(tab) ? view(tab, sites) : {closed: true};
+  },
+  async close({tab}) {
+    if (!mine.has(tab)) return {problem: 'NO_TAB'};
+    await chrome.tabs.remove(tab);
+    return {closed: true};
+  }
+};
+
+chrome.tabs.onRemoved.addListener(tab => mine.delete(tab));
+chrome.storage.onChanged.addListener(tell);  // link.html saved the profile.
 chrome.alarms.create('connect', {periodInMinutes: 0.5});
 chrome.alarms.onAlarm.addListener(connect);
 chrome.runtime.onStartup.addListener(connect);

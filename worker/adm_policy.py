@@ -152,6 +152,9 @@ def opened(db, tool, operation, arguments):
     """True while the owner's "Approve all" covers this call. Text decides about commands here, so a script can hide one."""
     if tool in ALWAYS_ASK or not all_on(db):
         return False
+    if tool == "use_chrome":
+        import adm_chrome
+        return not adm_chrome.PAYS.search(json.dumps(arguments, ensure_ascii=False))
     if operation not in ("host_terminal", "interactive_terminal"):
         return True
     import adm_autopilot
