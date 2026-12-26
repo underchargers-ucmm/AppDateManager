@@ -56,7 +56,7 @@ class BeforeInstall(unittest.TestCase):
             db.execute("INSERT INTO projects VALUES('p','{}')")
             db.execute("INSERT INTO settings VALUES('devices:p','[]')")
             db.commit()
-        for name, value in {"HOME": self.home, "DATA": data, "APP": app, "SDK": self.home / "sdk", "AVD": self.home / "avd", "ROOT": self.home / "checkout"}.items():
+        for name, value in {"HOME": self.home, "DATA": data, "APP": app, "SDK": self.home / "sdk", "AVD": self.home / "avd", "ROOT": self.home / "checkout", "PYTHON": pathlib.Path(sys.prefix)}.items():
             setattr(self.script, name, value)
         (self.home / "checkout").mkdir()
         self.emulator()
@@ -87,6 +87,12 @@ class BeforeInstall(unittest.TestCase):
         self.assertFalse((self.home / "sdk/platform-tools/on").exists(), "the emulator is off again")
         self.assertEqual([p.name for p in (self.home / "avd").iterdir() if "safety" in p.name], [])
         self.assertEqual((self.avd / "userdata-qemu.img").read_text(), "signed in")
+
+    def test_refuses_another_python_before_doing_anything(self):
+        self.script.PYTHON = self.home / ".adm-mcp"
+        with self.assertRaisesRegex(SystemExit, "Use ADM's own Python: ~/.adm-mcp/bin/python"):
+            self.go()
+        self.assertEqual(list(self.home.glob("ADM-backup-*")), [])
 
     def test_compares_with_the_backup_after_the_update(self):
         self.go()

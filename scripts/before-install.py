@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """What the owner runs in his own Terminal before an ADM update: a backup, and the worker tests beside a real emulator.
 
-Usage: scripts/before-install.py            back up, then test
-       scripts/before-install.py compare    after the update: compare ADM's records with the newest backup
+Usage: ~/.adm-mcp/bin/python scripts/before-install.py            back up, then test
+       ~/.adm-mcp/bin/python scripts/before-install.py compare    after the update: compare ADM's records with the newest backup
 Installs nothing. ADM's approved terminal cannot do this: it has no access to ADM's data, and macOS does not nest its isolation.
 """
 import hashlib
@@ -24,6 +24,7 @@ DATA = HOME / "Library/Application Support/com.underchargers.appdatemanager"
 APP = pathlib.Path("/Applications/AppDateManager.app")
 SDK = HOME / "Library/Android/sdk"
 AVD = HOME / ".android/avd"
+PYTHON = HOME / ".adm-mcp"  # The only one that has what ADM's tests need.
 results = []
 
 
@@ -160,6 +161,8 @@ def compare():
 def main():
     if sys.platform != "darwin":
         raise SystemExit("Run this on the Mac.")
+    if pathlib.Path(sys.prefix).resolve() != PYTHON.resolve():
+        raise SystemExit(f"Use ADM's own Python: ~/.adm-mcp/bin/python {sys.argv[0]}")
     os.umask(0o077)
     after = sys.argv[1:] == ["compare"]
     if after:
