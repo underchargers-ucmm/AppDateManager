@@ -56,7 +56,9 @@ class ResourceTests(unittest.TestCase):
         held = self.job(build)
         self.assertEqual((held["state"], held["attempt"]), ("queued", 0))
         self.assertIn("2.0 GiB free, needs 15 GiB", held["detail"])
-        self.free = 9 * GIB
+        self.free = 14.9 * GIB  # More than this project's own 8, and still less than the owner's rule for every build.
+        self.assertIsNone(worker.claim())
+        self.free = 15 * GIB
         self.assertEqual(worker.claim()["id"], build)
         self.assertEqual(self.job(build)["detail"], "")
 
