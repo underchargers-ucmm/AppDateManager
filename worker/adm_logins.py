@@ -92,6 +92,9 @@ def accept(project, service):
         every = setting(db, KEY, {})
         every.setdefault(project, {})[service] = found
         put_setting(db, KEY, every)
+        accounts = setting(db, keys.ACCOUNTS[service], {})  # A new Supabase organization changes the account's name.
+        put_setting(db, keys.ACCOUNTS[service], {**accounts, **{row["id"]: found for row in keys.assigned(db, project)
+                                                                if row["name"] == SERVICES[service][1] and row["id"] in accounts}})
     host.audit(project, "login_accepted", service=service, account=found)
 
 
@@ -103,7 +106,7 @@ def status(project, service):
     except (OSError, ValueError) as error:
         return False, str(error)
     if not value:
-        return False, "No login. " + ("Choose an account in Key Manager, GitHub accounts." if service == "github" else f"Add a token as {name} in Key Manager and assign it to this project.")
+        return False, f"No login. Choose an account in Key Manager, {SERVICES[service][0]} accounts."
     mark = hashlib.sha256(value.encode()).hexdigest()[:16]
     with database() as db:  # The setup page asks every few seconds.
         last = setting(db, KEY + "_seen", {}).get(project + service, {})

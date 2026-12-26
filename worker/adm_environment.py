@@ -210,7 +210,7 @@ def export_local(project, environment):
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     with database() as db:
         current = project_row(db, project)
-        rows = keys.assigned(db, project, environment)
+        rows = keys.for_scripts(db, keys.assigned(db, project, environment))
     values = {**current["env"], **{row["name"]: keys.working_value(row) for row in rows
               if row["kind"] not in keys.FILE_KINDS and row["name"] not in keys.TERMINAL_RESERVED}}
     if any("\n" in value or "\r" in value or "'" in value for value in values.values()):

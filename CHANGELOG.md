@@ -5,6 +5,7 @@
 - Approvals moved from Settings to AI Workspace, next to Claude's questions.
 - Claude's questions have choices. The owner answers with one click or in his own words, also from the page of all projects and also before ChatGPT has answered.
 - Approve all: one switch, on until the owner turns it off. No agent asks then, also not ChatGPT, and also not for pushing to main, deploying or live databases. ADM still asks for sudo, store releases, payments and its own updates, and a Deny rule still holds.
+- Supabase accounts, next to them: paste one access token for each account and choose one for each project. Supabase commands of a project use its account. Build scripts and exported environment files never get these logins.
 - GitHub accounts, under Key Manager: sign in to any number of accounts on GitHub's own page and choose one for each project. Fetches, builds, pushes and gh commands of a project use its account, also when Claude runs them and also when the repository has an SSH address. ADM shows which account can open which repository, and stops when a login belongs to another account. The Mac's own gh login stays as it is.
 - ADM's own Chrome extension types a prepared question into the one ChatGPT conversation the owner chose. It works in the owner's normal Chrome, only on chatgpt.com, and reads nothing from the page. Without it ADM uses AppleScript as before.
 

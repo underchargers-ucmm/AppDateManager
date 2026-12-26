@@ -12,6 +12,7 @@ import adm_keychain as keychain
 from adm_store import ENV, RUNTIME_PREFIXES, database, project_row, setting
 
 NAMESPACE = "key-manager"
+ACCOUNTS = {"github": "github_accounts", "supabase": "supabase_accounts"}  # Settings of adm_accounts.
 KINDS = ("api_key", "publishable_key", "access_token", "oauth_client_id", "oauth_client_secret",
          "environment_variable", "signing_password", "keystore_reference", "firebase_config",
          "certificate", "ssh_key_reference", "service_account", "custom")
@@ -289,6 +290,12 @@ def mutate(operation, data):
 
 def active_environment(db, project):
     return setting(db, "environment_profile:" + project, "development")
+
+
+def for_scripts(db, rows):
+    """Without the owner's account logins: those open everything he has there, so build scripts and exported files never get one."""
+    accounts = {ident for name in ACCOUNTS.values() for ident in setting(db, name, {})}
+    return [row for row in rows if row["id"] not in accounts]
 
 
 def assigned(db, project, environment=None):

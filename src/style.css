@@ -510,7 +510,7 @@ dialog.panel { max-height: 85vh; overflow-y: auto; }
 .device-screen { margin: 12px 0 20px; }
 .device-screen .live-screen { margin-top: 10px; }
 .held-change { min-width: 0; overflow-wrap: anywhere; }
-.github-sign-in { display: grid; gap: 8px; padding: 12px; border-radius: 8px; }
-.github-sign-in p { margin: 0; }
-.github-link { user-select: all; overflow-wrap: anywhere; }
-.github-code { font-family: ui-monospace, monospace; font-size: 20px; letter-spacing: 2px; user-select: all; }
+.account-sign-in { display: grid; gap: 8px; padding: 12px; border-radius: 8px; }
+.account-sign-in p { margin: 0; }
+.account-link { user-select: all; overflow-wrap: anywhere; }
+.account-code { font-family: ui-monospace, monospace; font-size: 20px; letter-spacing: 2px; user-select: all; }

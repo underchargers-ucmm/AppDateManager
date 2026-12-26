@@ -81,6 +81,7 @@ def secrets_for(runner, project, wanted=None, *, environment=None):
         environment = target if target else environment
     with database() as db:
         rows = keys.assigned(db, project["id"], environment or project.get("_credential_environment"))
+        rows = rows if wanted else keys.for_scripts(db, rows)
     dedicated = {"EXPO_TOKEN", "GITHUB_TOKEN", "ADM_STORE_PASSWORD", "ADM_KEY_PASSWORD"}
     result = {}
     for row in rows:
@@ -1291,7 +1292,7 @@ LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mo
                       "autopilot_setup", "autopilot_setup_act", "autopilot_setup_save", "autopilot_rehearse",
                       "space_list", "space_remove", "autopilot_login_accept",
                       "autopilot_enable", "autopilot_resume", "autopilot_chat_stop", "autopilot_chat_allow", "always_status", "always_set",
-                      "github_status", "github_access", "github_sign_in", "github_cancel", "github_choose", "github_remove")
+                      "accounts_status", "accounts_access", "accounts_choose", "accounts_remove", "accounts_add", "accounts_sign_in", "accounts_cancel")
 
 
 def local_host_action(action, data):
@@ -1307,11 +1308,14 @@ def local_host_action(action, data):
     if action in ("always_status", "always_set"):
         import adm_always
         return adm_always.status() if action == "always_status" else adm_always.configure(data.get("projects"), data.get("on"), data.get("confirmed"))
-    if action.startswith("github_"):
-        import adm_github
-        return {"github_status": adm_github.status, "github_access": adm_github.overview, "github_sign_in": adm_github.start, "github_cancel": adm_github.cancel,
-                "github_choose": lambda: adm_github.choose(data["project"], data["account"]),
-                "github_remove": lambda: adm_github.remove(data["account"], data.get("confirmed"))}[action]()
+    if action.startswith("accounts_"):
+        import adm_accounts as accounts
+        service = data.get("service", "github")
+        return {"accounts_status": lambda: accounts.status(service), "accounts_access": lambda: accounts.overview(service),
+                "accounts_choose": lambda: accounts.choose(service, data["project"], data["account"]),
+                "accounts_remove": lambda: accounts.remove(service, data["account"], data.get("confirmed")),
+                "accounts_add": lambda: accounts.add(service, data.get("value")),
+                "accounts_sign_in": accounts.start, "accounts_cancel": accounts.cancel}[action]()
     if action in ("space_list", "space_remove"):
         import adm_storage
         return adm_storage.surplus() if action == "space_list" else adm_storage.remove(data.get("digest"), data.get("confirmed"))
