@@ -688,22 +688,30 @@ def get_host_cleanup_history(project: str, root_id: str) -> list[dict]:
 
 
 @read_tool
-def get_ai_supervisor(project: str, request_id: str | None = None) -> dict:
-    """Read this project's AI advisory decisions and local configuration. No other projects or credentials."""
+async def get_ai_supervisor(project: str, request_id: str | None = None, wait_seconds: int = 0) -> dict:
+    """Read this project's AI advisory decisions and local configuration. No other projects or credentials.
+    With request_id, wait_seconds (up to 20) waits for the answer, so do not poll."""
     grant("read_ai_supervisor", project)
-    return call("ai_bridge_status", {"project": project, "request_id": request_id})
+    until = time.monotonic() + integer(wait_seconds, 0, 20, "Wait seconds")
+    while True:
+        result = call("ai_bridge_status", {"project": project, "request_id": request_id})
+        if not request_id or result["state"] not in ("running", "awaiting_chat", "chat_sending", "chat_sent") or time.monotonic() >= until:
+            return result
+        await asyncio.sleep(1)
 
 
 @mcp.tool()
 def ask_ai_supervisor(project: str, request_id: str, kind: str, question: str, requires_owner: bool,
                       evidence: str = "", sha: str | None = None, options: list[str] | None = None) -> dict:
-    """Submit one sanitized QA question; returns immediately. Give options whenever the answer is a choice: 2 to 6 short ones,
+    """Ask here instead of asking the owner in your chat, whenever you need a decision about the project; returns immediately. ChatGPT answers from the
+    owner's earlier decisions, and only what it cannot decide reaches the owner. An answer with response.reused is the owner's own earlier answer to the
+    same question: if the situation differs, ask again and say what differs. Give options whenever the answer is a choice: 2 to 6 short ones,
     your recommendation first. ChatGPT or the owner picks one, and get_ai_supervisor returns it as response.choice. Owner-only questions can be routed
     as notifications to the locally authorized exact chat, never as AI approvals; otherwise deferred.
-    Use a UUID for idempotency. When awaiting_chat, use the prepared prompt and send_ai_chat_prompt.
-    Read get_ai_supervisor after independent QA, not continuously. owner_notified means send clicked,
+    Use a UUID for idempotency. When the result says next, do that. Otherwise, when awaiting_chat, use the prepared prompt and send_ai_chat_prompt.
+    Read get_ai_supervisor after independent work, not continuously. owner_notified means send clicked,
     not consent; owner/provider approval must still be obtained through its authorized route.
-    Kinds: qa_plan, qa_triage, qa_code_fix, qa_build, qa_fixture. Never submit secrets or personal records.
+    Kinds: development (choices of approach, design and wording), qa_plan, qa_triage, qa_code_fix, qa_build, qa_fixture. Never submit secrets or personal records.
     A recommendation is not permission to bypass local or provider approval."""
     grant("ask_ai_supervisor", project)
     return call("ai_bridge_submit", {"project": project, "request_id": request_id, "kind": kind,
@@ -740,6 +748,15 @@ def submit_ai_decision(project: str, request_id: str, request_sha256: str, polic
                 "request_sha256": request_sha256, "policy_revision": policy_revision, "_actor": caller(),
                 "response": {"recommendation": recommendation, "reason": reason, "next_safe_steps": next_safe_steps,
                              **({"choice": choice} if choice is not None else {})}})
+
+
+@mcp.tool()
+def answer_claude(code: str, answer: str = "", ask_owner: bool = False) -> dict:
+    """Answer one "ADM question" in this conversation, by its code. answer: exactly one of its options, or one or two sentences.
+    ask_owner: true when only the owner can decide or you are not sure. An answer approves nothing."""
+    import adm_ai_bridge
+    grant("submit_ai_decision", adm_ai_bridge.find(code)[0])
+    return call("ai_bridge_answer", {"code": code, "answer": answer, "ask_owner": ask_owner, "_actor": caller()})
 
 
 @read_tool

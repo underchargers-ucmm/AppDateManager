@@ -4,11 +4,11 @@ import {adm, type Project} from './adm';
 type Item = {project: string | null; kind: 'source' | 'release' | 'question' | 'settings' | 'permission'; title: string};
 const targets = {
   source: ['Source', 'Projects'], release: ['Release', 'Builds'], question: ['Claude’s question', 'AI Workspace'], settings: ['Settings', 'Settings'],
-  permission: ['Permission', 'AI Workspace', 'Approvals'],
+  permission: ['Approval', 'AI Workspace'],
 } as const;
 
 export function ApprovalInbox({projects, open}: {
-  projects: Project[]; open: (page: typeof targets[keyof typeof targets][1], project: string | null, section?: 'Approvals') => void;
+  projects: Project[]; open: (page: typeof targets[keyof typeof targets][1], project: string | null) => void;
 }) {
   const [items, setItems] = useState<Item[]>();
   const [error, setError] = useState('');
@@ -29,10 +29,10 @@ export function ApprovalInbox({projects, open}: {
     <div className="section-heading"><h2>Needs you{items?.length ? ` (${items.length})` : ''}</h2></div>
     {error && <p className="error" role="alert" data-adm-private>The approval inbox could not load. {error}</p>}
     <ul className="attention" data-adm-private>{items?.map((item, index) => {
-      const [label, page, section] = targets[item.kind];
+      const [label, page] = targets[item.kind];
       const name = projects.find(p => p.id === item.project)?.name ?? 'All projects';
       return <li key={index}><div><strong>{name}</strong><small>{label}</small><span>{item.title}</span></div>
-        <button aria-label={`Review ${label} for ${name}`} onClick={() => open(page, item.project, section)}>Review</button></li>;
+        <button aria-label={`Review ${label} for ${name}`} onClick={() => open(page, item.project)}>Review</button></li>;
     })}</ul>
   </section>;
 }

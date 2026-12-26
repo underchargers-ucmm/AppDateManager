@@ -18,8 +18,7 @@ import {AndroidSdk, NodeToolchain, ProjectEnvironment} from './toolchain';
 import {Finder} from './finder';
 import {RegressionGuard} from './regression-guard';
 import {CloudSync} from './cloud-sync';
-import {AiWorkspace} from './ai-workspace';
-import {AllAiWorkspace} from './all-ai-workspace';
+import {ChatGptAnswers, ProjectChats} from './chats';
 import {TeamTasks} from './team';
 import {StandaloneQA} from './standalone-qa';
 import {TerminalAccess} from './full-terminal';
@@ -233,7 +232,7 @@ function AppUpdates({blocked}: {blocked: boolean}) {
 function App() {
   const [page, setPage] = useState<Page>('Dashboard');
   const [settingsStart, setSettingsStart] = useState<SettingsTab>('General');
-  const [aiStart, setAiStart] = useState<'Questions' | 'Approvals'>('Questions');
+  const [aiStart, setAiStart] = useState<'Chats' | 'Setup'>('Chats');
   const main = useRef<HTMLElement>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [projectId, setProjectId] = useState('');
@@ -313,7 +312,7 @@ function App() {
   const go = (target: Page, tab?: SettingsTab | BuildsTab) => leaveEditor(() => {
     if (target === 'Settings') setSettingsStart(tab as SettingsTab ?? 'General');
     if (target === 'Builds') setBuildsTab(tab as BuildsTab ?? 'Builds');
-    if (target === 'AI Workspace') setAiStart('Questions');
+    if (target === 'AI Workspace') setAiStart('Chats');
     if (target === 'Testing' && !projects.some(p => p.id === projectId && androidAdapters.has(p.adapter))) setProjectId('');
     setPage(target); setEditing(undefined); setEnrolled(false); setNotice(''); setError(''); setConfirm(undefined);
   });
@@ -478,9 +477,9 @@ function App() {
       {!snapshot && !error && <section className="panel"><div className="empty" role="status"><span className="loading-ring"/>Loading local workspace…</div></section>}
 
       {snapshot && page === 'AI Workspace' && <ModuleSections key={'ai:' + aiStart} initial={aiStart} label="AI Workspace sections" sections={[
-        {label: 'Questions', icon: 'AI Workspace', content: selected ? <><TeamTasks key={'team:' + selected.id} project={selected}/><AiWorkspace key={selected.id} project={selected}/></> :
-          <AllAiWorkspace key={'all:'+projects.map(p=>p.id).join(',')} projects={projects} choose={chooseProject}/>},
-        {label: 'Approvals', icon: 'Shield', content: <PermissionRules projects={projects}/>},
+        {label: 'Chats', icon: 'AI Workspace', content: <ProjectChats projects={projects} selected={selected?.id} choose={chooseProject} setup={() => setAiStart('Setup')}/>},
+        {label: 'Setup', icon: 'Settings', content: <><ChatGptAnswers key={selected?.id} projects={projects} selected={selected?.id}/><PermissionRules projects={projects}/>
+          {selected && <TeamTasks key={selected.id} project={selected}/>}</>},
       ]}/>}
       {snapshot && page === 'Browser' && <BrowserProfiles key={selected?.id ?? 'all'} projects={projects} project={selected}/>}
       {snapshot && page === 'Testing' && (selected
@@ -489,11 +488,11 @@ function App() {
         : projectChooser('Choose an app to test on your emulators and phones.'))}
 
       {snapshot && page === 'Dashboard' && <>
-        <ApprovalInbox projects={projects} open={(target, project, section) => {
+        <ApprovalInbox projects={projects} open={(target, project) => {
           chooseProject(project ?? '');
           if (target === 'Settings') setSettingsStart('AI access');
           if (target === 'Builds') setBuildsTab('Files');
-          if (target === 'AI Workspace') setAiStart(section ?? 'Questions');
+          if (target === 'AI Workspace') setAiStart('Chats');
           setPage(target);
         }}/>
         {workerState !== 'running' && <div className="banner" role="status">

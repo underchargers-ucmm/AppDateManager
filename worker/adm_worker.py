@@ -1638,7 +1638,8 @@ def attention():
                 add("release", "Release request: " + row["kind"].replace("_", " "))
         if project["id"] in asked:
             for row in bridge.status(project["id"])["requests"]:
-                if row["owner_approval_required"] and row["policy_current"] and row["state"] in ("deferred", "owner_notified"):
+                if row["policy_current"] and (row["owner_approval_required"] and row["state"] in ("deferred", "owner_notified", "awaiting_chat")
+                                              or row["state"] == "deferred" and row["created"] > time.time() - 86400):
                     add("question", row["request"]["question"])
     import adm_policy as policy
     for row in policy.requests():
@@ -1796,7 +1797,21 @@ def call(action, data):
             if data.get("_actor"):
                 raise ValueError("Review shared AI settings locally in ADM.")
             return bridge.configure_all(data["revisions"], data["changes"], data.get("confirmed"), data.get("shared_revision"))
+        if action == "ai_bridge_answer":
+            return bridge.answer(data["code"], data["answer"], data["ask_owner"], data.get("_actor"))
+        if action == "ai_bridge_chats":
+            if data.get("_actor"):
+                raise ValueError("The owner's chats are shown only in ADM.")
+            import adm_policy
+            with database() as db:
+                ids = [row["id"] for row in db.execute("SELECT id FROM projects")]
+            return {"projects": {ident: {key: value for key, value in bridge.status(ident).items() if key != "codex_available"} for ident in ids}, "policy": adm_policy.status()}
         project = data["project"]
+        if action == "ai_bridge_connect":
+            if data.get("_actor"):
+                raise ValueError("The owner turns ChatGPT answers on in ADM.")
+            return bridge.connect(project, data["on"], data["revision"], data.get("confirmed"), data.get("chat_url", ""), data.get("browser_profile", ""),
+                                  data.get("daily_limit", 12), data.get("rules", ""), data.get("share_chat") is True)
         if action == "ai_bridge_status":
             result = bridge.status(project, data.get("request_id"))
             if not data.get("_actor") and not data.get("request_id"):

@@ -8,22 +8,48 @@ import {RemoteApprovals} from './remote-approvals';
 type Mode = 'allow' | 'ask' | 'local' | 'deny';
 type Rule = {id: string; mode: Mode; project: string; agent: string; operation: string; resource: string; environment: string;
   session: string; expires: number | null; active: boolean; source: string};
-type Choice = 'once' | 'session' | 'project' | 'window' | 'reject' | 'all';
-type Request = {id: string; review_digest: string; kind: string; agent: string; client: string; project_name: string; operation: string;
+export type Choice = 'once' | 'session' | 'project' | 'window' | 'reject' | 'all';
+export type Request = {id: string; review_digest: string; kind: string; agent: string; client: string; session: string; project_name: string; project: string; operation: string;
   tool: string; arguments: Record<string, unknown>; reason: string; current: string; proposed: string; consequence: string; recovery: string;
   risk: string; hidden: boolean; recommendation: Choice; created: number; expires: number; state: string; choices: Choice[]; choice?: Choice; channel?: string;
   receipt: {result: string} | null};
-type Policy = {rolled_back: boolean; allow_all: boolean; rules: Rule[]; requests: Request[]; agents: string[]; operations: string[]; environments: string[]};
+export type Policy = {rolled_back: boolean; allow_all: boolean; rules: Rule[]; requests: Request[]; agents: string[]; operations: string[]; environments: string[]};
 type Channel = {state: 'off' | 'connected' | 'waiting_for_owner' | 'pairing_expired'; bot?: string; linked?: number; last_error?: string | null};
 
 const modes: Record<Mode, string> = {allow: 'Allow', ask: 'Ask me', local: 'Ask me on this Mac', deny: 'Deny'};
-const choiceNames: Record<Choice, string> = {once: 'Allow once', session: 'Allow for this session', project: 'Always allow in this project', window: 'Allow for 1 hour', reject: 'Reject', all: 'Approve all'};
+export const choiceNames: Record<Choice, string> = {once: 'Allow once', session: 'Allow for this session', project: 'Always allow in this project', window: 'Allow for 1 hour', reject: 'Reject', all: 'Approve all'};
 const channels: Record<string, string> = {local_owner: 'this Mac', telegram: 'Telegram', adm_cloud: 'your approval page'};
-const outcomes: Record<string, string> = {approved: 'Approved, not used yet', allowed: 'Allowed by rule', executing: 'Started, result unknown',
+export const outcomes: Record<string, string> = {approved: 'Approved, not used yet', allowed: 'Allowed by rule', executing: 'Started, result unknown',
   completed: 'Used', rejected: 'Rejected', expired: 'Expired', void: 'Withdrawn after an access change'};
-const results: Record<string, string> = {returned: 'the call returned; check its job or output', error: 'the call failed'};
+export const results: Record<string, string> = {returned: 'the call returned; check its job or output', error: 'the call failed'};
 const draft = {mode: 'ask' as Mode, project: '*', agent: '*', operation: '', environment: '*', resource: '', days: ''};
-const text = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value);
+
+/** Null when the owner changed his mind. */
+export async function decide(row: Request, choice: Choice) {
+  const lasting = choice === 'project' || choice === 'session' || choice === 'window';
+  if (lasting && !await confirmAction(`${choiceNames[choice]}: ${sentence(row.operation)} in ${row.project_name}, for ${row.agent}. `
+    + 'This covers every call of this operation, not only the one shown.' + (choice === 'session' ? ' It ends with this connection, or after 12 hours.' : choice === 'window' ? ' For one hour this agent can run anything your macOS user can, except change ADM, your Keychain or startup items.' : ''))) return null;
+  await adm('policy_decide', {id: row.id, review_digest: row.review_digest, choice});
+  return choice === 'reject' ? 'Rejected. The agent was told not to repeat it.' : `${choiceNames[choice]}. Saved.`;
+}
+
+export function ApproveAll({policy, changed}: {policy?: Policy; changed: () => Promise<void>}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const set = async (on: boolean) => {
+    if (on && !await confirmAction('Approve everything until you turn it off? Claude, ChatGPT and every other connected agent then work without asking, each in the projects it is connected to. '
+      + 'That includes pushing to main, deploying, changing live databases and deleting files anywhere on this Mac. Some of that cannot be undone. '
+      + 'ADM still asks for sudo, store releases, payments and updates of ADM itself. A rule that says Deny still holds.')) return;
+    setBusy(true); setError('');
+    try {
+      await adm('policy_allow_all', {on, confirmed: true}); await changed();
+      actionFeedback(on ? 'Everything is approved until you turn it off.' : 'Agents ask you again. Background commands that ran because of it were stopped.');
+    } catch (reason) {setError(String(reason));} finally {setBusy(false);}
+  };
+  return <div className="approve-all"><div><b>Approve all</b><small>{policy?.allow_all ? 'On, until you turn it off' : 'Off: agents ask you'}</small></div>
+    <button role="switch" aria-checked={policy?.allow_all ?? false} aria-label="Approve all" disabled={busy || !policy} onClick={() => void set(!policy?.allow_all)}>{policy?.allow_all ? 'On' : 'Off'}</button>
+    {error && <p className="error" role="alert">{error}</p>}</div>;
+}
 
 export function PermissionRules({projects}: {projects: Project[]}) {
   const [policy, setPolicy] = useState<Policy>();
@@ -50,13 +76,6 @@ export function PermissionRules({projects}: {projects: Project[]}) {
       if (done) {await load(); actionFeedback(done);}
     } catch (reason) {setError(String(reason));} finally {setBusy('');}
   };
-  const decide = (row: Request, choice: Choice) => run(row.id, async () => {
-    const lasting = choice === 'project' || choice === 'session' || choice === 'window';
-    if (lasting && !await confirmAction(`${choiceNames[choice]}: ${sentence(row.operation)} in ${row.project_name}, for ${row.agent}. `
-      + 'This covers every call of this operation, not only the one shown.' + (choice === 'session' ? ' It ends with this connection, or after 12 hours.' : choice === 'window' ? ' For one hour this agent can run anything your macOS user can, except change ADM, your Keychain or startup items.' : ''))) return null;
-    await adm('policy_decide', {id: row.id, review_digest: row.review_digest, choice});
-    return choice === 'reject' ? 'Rejected. The agent was told not to repeat it.' : `${choiceNames[choice]}. Saved.`;
-  });
   const save = () => run('save', async () => {
     const scope = `${rule.operation === '*' ? 'every operation' : sentence(rule.operation)} in ${nameOf(rule.project)}`;
     if (!await confirmAction(`${modes[rule.mode]}: ${scope}, for ${rule.agent === '*' ? 'every agent' : rule.agent}.`)) return null;
@@ -71,13 +90,6 @@ export function PermissionRules({projects}: {projects: Project[]}) {
     await adm('policy_remove', {id: item.id, confirmed: true});
     return 'Rule removed.';
   });
-  const allowAll = (on: boolean) => run('all', async () => {
-    if (on && !await confirmAction('Approve everything until you turn it off? Claude, ChatGPT and every other connected agent then work without asking, each in the projects it is connected to. '
-      + 'That includes pushing to main, deploying, changing live databases and deleting files anywhere on this Mac. Some of that cannot be undone. '
-      + 'ADM still asks for sudo, store releases, payments and updates of ADM itself. A rule that says Deny still holds.')) return null;
-    await adm('policy_allow_all', {on, confirmed: true});
-    return on ? 'Everything is approved until you turn it off.' : 'Agents ask you again. Background commands that ran because of it were stopped.';
-  });
   const restore = () => run('restore', async () => {
     if (!await confirmAction('Restore the access agents had before the rollback? Your permission rules apply again.')) return null;
     await adm('policy_restore', {confirmed: true});
@@ -86,50 +98,14 @@ export function PermissionRules({projects}: {projects: Project[]}) {
   const nameOf = (id: string) => id === '*' ? 'all projects' : projects.find(p => p.id === id)?.name ?? 'a removed project';
   const set = (name: keyof typeof draft) => (event: {target: {value: string}}) => setRule(previous => ({...previous, [name]: event.target.value}));
   const broadAllow = rule.mode === 'allow' && (rule.project === '*' || rule.operation === '*');
-  const pending = policy?.requests.filter(row => row.state === 'pending') ?? [];
-  const past = policy?.requests.filter(row => row.state !== 'pending') ?? [];
 
   return <>
     {policy?.rolled_back && <section className="panel" aria-label="Access after rollback"><div className="setting-row"><div><b>Access is limited after a rollback</b>
       <small>The older version could not follow your rules, so ADM removed every permission that needs you.</small></div>
       <button disabled={!!busy} onClick={() => void restore()}>Restore earlier access</button></div></section>}
-    <section className="panel" aria-label="Approve all">
-      <div className="setting-row"><div><b>Approve all</b>
-        <small>{policy?.allow_all ? 'On, for Claude, ChatGPT and other agents. It stays on until you turn it off.'
-          : 'Off. Turn it on and no agent asks you. ADM still asks for sudo, store releases, payments and its own updates.'}</small></div>
-        <input aria-label="Approve all" type="checkbox" checked={policy?.allow_all ?? false} disabled={!!busy || !policy} onChange={event => void allowAll(event.target.checked)}/></div>
-    </section>
-    <section className="panel" aria-label="Agent requests" data-adm-private>
-      <div className="section-heading"><h2>Agent requests{pending.length ? ` (${pending.length})` : ''}</h2></div>
-      {error && <p className="error" role="alert">{error}</p>}
-      {!policy && !error && <p role="status">Loading requests…</p>}
-      {policy && !pending.length && <p className="muted">No agent is waiting for you. A request appears here when a rule says Ask me, or when an agent needs an operation it lacks.</p>}
-      {pending.map(row => <article key={row.id} className="permission-request" aria-label={`${row.project_name}: ${sentence(row.operation)}`}>
-        <h3>{row.project_name} · {sentence(row.operation)}</h3>
-        <p>{row.proposed}</p>
-        {row.hidden && <p className="error">Part of a value is hidden because it looks like a secret or is very long. It would run exactly as the agent sent it. Reject it if you did not expect this.</p>}
-        {row.reason && <p>Agent’s reason: {row.reason}</p>}
-        {!!Object.keys(row.arguments).length && <dl className="permission-values"><div><dt>Tool</dt><dd><code>{row.tool}</code></dd></div>
-          {Object.entries(row.arguments).map(([name, value]) => <div key={name}><dt>{name}</dt><dd><code>{text(value)}</code></dd></div>)}</dl>}
-        <dl className="permission-facts">
-          <div><dt>Agent</dt><dd>{row.agent} (calls itself {row.client})</dd></div>
-          <div><dt>Now</dt><dd>{row.current}</dd></div>
-          <div><dt>Effect</dt><dd>{row.consequence}</dd></div>
-          <div><dt>Undo</dt><dd>{row.recovery}</dd></div>
-          <div><dt>Risk</dt><dd>{sentence(row.risk)}. Suggested: {choiceNames[row.recommendation].toLowerCase()}.</dd></div>
-          <div><dt>Expires</dt><dd>{stamp(row.expires)}</dd></div>
-        </dl>
-        <div className="actions">{row.choices.map(choice => <button key={choice} disabled={!!busy}
-          className={choice === row.recommendation ? 'primary' : ''} onClick={event => {if (event.isTrusted) void decide(row, choice);}}>{choiceNames[choice]}</button>)}</div>
-      </article>)}
-      {!!past.length && <details><summary>Past requests ({past.length})</summary>
-        <ul className="attention">{past.map(row => <li key={row.id}><div><strong>{row.project_name}</strong><small>{sentence(row.operation)}</small>
-          <span>{outcomes[row.state] ?? sentence(row.state)}{row.state === 'completed' && row.receipt ? ` · ${results[row.receipt.result] ?? 'result unknown'}` : ''}
-            {row.channel ? ` · decided on ${channels[row.channel] ?? row.channel}` : ''} · {stamp(row.created)}</span></div></li>)}</ul></details>}
-    </section>
-
     <section className="panel" aria-label="Permission rules">
       <div className="section-heading"><ModuleTitle topic="Permission rules" icon="Shield"/></div>
+      {error && <p className="error" role="alert">{error}</p>}
       {policy && !policy.rules.length && <p className="muted">No rules. Every granted operation runs without asking.</p>}
       {!!policy?.rules.length && <ul className="attention">{policy.rules.map(item => <li key={item.id}><div>
         <strong>{modes[item.mode]}</strong><small>{item.operation === '*' ? 'Every operation' : sentence(item.operation)}</small>

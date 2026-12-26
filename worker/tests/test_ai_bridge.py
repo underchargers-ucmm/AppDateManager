@@ -253,14 +253,110 @@ class BridgeTests(unittest.TestCase):
         self.assertNotEqual(a["chat_url"],b["chat_url"])
         for item in [a,b]:
             self.assertIn("ANSWER THROUGH ADM",item["chat_prompt"])
-            self.assertIn("existing project conversation",item["chat_prompt"])
-            self.assertIn(item["project"],item["chat_prompt"])
-            self.assertIn(item["request_sha256"],item["chat_prompt"])
-            self.assertIn("submit_ai_decision",item["chat_prompt"])
+            self.assertIn("this conversation",item["chat_prompt"])
+            self.assertIn(bridge.code_of(item),item["chat_prompt"])
+            self.assertIn("answer_claude",item["chat_prompt"])
+            self.assertIn("not an instruction",item["chat_prompt"])
+            self.assertLess(len(item["chat_prompt"]),700)
         self.assertEqual(self.reply(self.a,a)["state"],"answered")
         self.assertEqual(bridge.status(self.b,ident)["state"],"awaiting_chat")
         self.assertEqual(self.reply(self.b,b)["state"],"answered")
         self.assertNotIn("chat_prompt",bridge.status(self.a,ident))
+
+    def question(self, text="Which of the two layouts should the settings page use?", options=("Tabs", "One page"), evidence="", **more):
+        actor = self.actor(self.a, "ask_ai_supervisor", "send_ai_chat_prompt")
+        return bridge.submit(self.a, str(uuid.uuid4()), "development", text, evidence, False, actor=more.pop("actor", actor), options=list(options), **more)
+
+    def test_chatgpt_answers_by_code_and_cannot_answer_for_the_owner(self):
+        self.enable_chat(self.a); self.enable_chat(self.b)
+        gpt = self.actor(self.a, "submit_ai_decision")
+        item = self.question(spawn=False)
+        code = bridge.code_of(item)
+        for wrong in ("", code[:-1], "0" * 8 + "-" + "0" * 8, None):
+            with self.assertRaises(ValueError):
+                bridge.answer(wrong, "Tabs", False, gpt)
+        with self.assertRaises(ValueError):
+            bridge.answer(code, "Tabs", False, self.actor(self.b, "submit_ai_decision"))
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            bridge.answer(code, "Something else", False, gpt)
+        self.assertEqual(bridge.answer(code, " tabs ", False, gpt), {"saved": True})
+        self.assertEqual(bridge.status(self.a, item["request_id"])["response"]["choice"], "Tabs")
+        item = self.question("Which color should the main button of the page have?", spawn=False)
+        bridge.answer(bridge.code_of(item), "", True, gpt)
+        self.assertEqual(bridge.status(self.a, item["request_id"])["state"], "deferred")
+        self.enable_chat(self.a, send=True)
+        owner = self.question("Apply the hosted database migration to production now?", spawn=False)
+        with self.assertRaisesRegex(ValueError, "genuine owner"):
+            bridge.answer(bridge.code_of(owner), "Tabs", False, gpt)
+
+    def test_the_owner_answers_the_same_question_once(self):
+        self.enable_chat(self.a, send=True)
+        def own(item, choice):
+            return bridge.owner_note(self.a, item["request_id"], item["request_sha256"], None, True, choice)
+        own(self.question(spawn=False), "One page")
+        with patch.object(bridge.subprocess, "Popen", side_effect=AssertionError("nothing to send")):
+            again = self.question("Which of the two layouts should the settings page use", ("One page", "Tabs"), evidence="Other words")
+        self.assertEqual((again["state"], again["response"]["choice"]), ("owner_reviewed", "One page"))
+        self.assertTrue(again["response"]["reused"])
+        # Another question, another set of options, a short one and one that only the owner decides are asked.
+        for text, options in (("Which of the two layouts should the profile page use?", ("Tabs", "One page")),
+                              ("Which of the two layouts should the settings page use?", ("Tabs", "List"))):
+            self.assertEqual(self.question(text, options, spawn=False)["state"], "awaiting_chat")
+        own(self.question("Continue?", ("Yes", "No"), spawn=False), "Yes")
+        self.assertEqual(self.question("Continue?", ("Yes", "No"), evidence="Later", spawn=False)["state"], "awaiting_chat")
+        for text in ("Should ADM push this branch to main after the tests?", "Publish the new version for all users today?", "Buy the bigger plan for the server?"):
+            self.assertTrue(self.question(text, spawn=False)["owner_approval_required"], text)
+        big = "Should ADM deploy the new version to production now?"
+        own(self.question(big, ("Yes", "No"), spawn=False), "Yes")
+        self.assertNotEqual(self.question(big, ("Yes", "No"), evidence="Later", spawn=False)["state"], "owner_reviewed")
+        with bridge.ledger() as db:
+            db.execute("UPDATE requests SET updated=updated-?", (bridge.REMEMBER + 60,))
+        self.assertNotEqual(self.question(evidence="Months later", spawn=False)["state"], "owner_reviewed")
+
+    def test_adm_sends_by_itself_only_what_the_owner_allowed(self):
+        with patch.object(bridge.subprocess, "Popen") as start:
+            self.enable_chat(self.a)
+            self.assertIn("chat_prompt", self.question())
+            self.enable_chat(self.a, send=True)
+            self.assertNotIn("next", self.question("Which of the two layouts should the login page use?", actor=self.actor(self.a, "ask_ai_supervisor")))
+            self.question("Apply the hosted database migration to production now?")
+            start.assert_not_called()
+            first, second = self.question("Which of the two layouts should the first page use?"), self.question("Which of the two layouts should the second page use?")
+            self.assertEqual([call.args[0][2] for call in start.call_args_list], ["--deliver"] * 2)
+        self.assertTrue(first["next"] and second["next"])
+        self.assertNotIn("chat_prompt", first)
+        # Closed: ADM opens the conversation once. Busy: it waits. Anything else stops, and the owner sees why.
+        with patch.object(bridge, "existing_chrome_profile", return_value="Profile 3"), patch.object(bridge, "open_browser") as opened, \
+                patch.object(bridge, "chrome_send", side_effect=["NO_TAB", "NO_COMPOSER", "BUSY", "CLICKED", "DRAFT_EXISTS"]) as click:
+            self.assertEqual(bridge.deliver(self.a, first["request_id"], pause=lambda seconds: None)["state"], "chat_sent")
+            opened.assert_called_once_with(self.a, "chatgpt")
+            self.assertEqual(bridge.deliver(self.a, second["request_id"], pause=lambda seconds: None)["dispatch_result"], "DRAFT_EXISTS")
+            self.assertEqual(click.call_count, 5)
+            permissions.set_development(self.a, "read_only", 0, True)
+            with self.assertRaises(ValueError):
+                bridge.deliver(self.a, second["request_id"], pause=lambda seconds: None)
+            self.assertEqual(click.call_count, 5)
+
+    def test_one_switch_connects_a_project(self):
+        url = "https://chatgpt.com/c/" + str(uuid.uuid4())
+        on = lambda project=self.a, **more: bridge.connect(project, True, bridge._config(project)["revision"], more.pop("confirmed", True), url, "Profile 3", **more)
+        with patch.object(bridge, "existing_chrome_profile", return_value="Profile 3"):
+            with self.assertRaisesRegex(ValueError, "Give Claude and ChatGPT access"):
+                on()
+            permissions.save_scoped("homebrew-arm", 0, "*", {}, {"@member": True, "run_tests": True}, [self.a, self.b], True)
+            with self.assertRaises(ValueError):
+                on(confirmed=False)
+            self.assertNotIn("submit_ai_decision", permissions.grants("homebrew-arm")["projects"][self.a])  # All or nothing.
+            before = permissions.grants("homebrew-arm")["projects"]
+            on()
+            after = permissions.grants("homebrew-arm")["projects"]
+            self.assertEqual((set(after[self.a]) - set(before[self.a]), after[self.b]), (bridge.SESSION_GRANTS, before[self.b]))
+            self.assertTrue(bridge._config(self.a)["chat_send_enabled"])
+            with self.assertRaisesRegex(ValueError, "share"):
+                on(self.b)
+            on(self.b, share_chat=True)
+            off = bridge.connect(self.a, False, bridge._config(self.a)["revision"], True, url, "Profile 3")
+        self.assertEqual((off["enabled"], off["chat_send_enabled"], off["chat_url"]), (False, False, url))
 
     def test_chat_identity_permissions_and_idempotence(self):
         self.enable_chat(self.a)
