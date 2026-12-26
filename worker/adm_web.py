@@ -1,4 +1,4 @@
-"""A browser for each project: real Chrome with its own lasting profile, shown inside ADM.
+"""Real Chrome with lasting, separate profiles, shown inside ADM. adm_profiles says which profile belongs to which project and who may use it.
 
 ADM talks to Chrome through a private pipe, never an open debugging port that another program could join.
 To sign in, ADM drops that pipe and opens the same profile in an ordinary Chrome window, so nothing is attached.
@@ -19,7 +19,8 @@ import urllib.parse
 
 import adm_host as host
 import adm_live
-from adm_store import ROOT, database, integer, project_row, put_setting, setting
+import adm_profiles as profiles
+from adm_store import ROOT, database, integer, put_setting, setting
 
 KEY = "browser_workspace:"
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -58,9 +59,9 @@ OPERATIONS = {"status": (), "open": URL, "close": (), "navigate": URL, "new_tab"
               "back": (), "forward": (), "reload": (), "click": POINT, "drag": (*POINT, "x2", "y2"), "scroll": (*POINT, "dx", "dy"),
               "type": TEXT, "key": ("key",), "resize": ("width", "height"), "dialog": ("accept",), "screenshot": (), "inspect": (),
               "click_element": ("ref",), "fill": ("ref", "text"), "console": (), "network": (), "sign_in": (), "sign_in_done": (), "decide": ("request", "allow"),
-              "click_on": ("element",), "check": ("kind", "text")}
+              "click_on": ("element",), "check": ("kind", "text"), "upload": ("paths",), "downloads": ()}
 OWNER_ONLY = {"sign_in", "sign_in_done", "resize", "dialog", "close", "decide"}
-LEAVING = {"open", "navigate", "new_tab", "back", "status"}  # An agent may always walk away from a page it cannot use.
+LEAVING = {"open", "navigate", "new_tab", "back", "status", "downloads"}  # An agent may always walk away from a page it cannot use.
 # Known sign-in pages, for the steps that show no password field.
 SIGN_IN = {"accounts.google.com": "/", "accounts.youtube.com": "/", "appleid.apple.com": "/", "idmsa.apple.com": "/", "login.microsoftonline.com": "/",
            "login.live.com": "/", "github.com": r"/(login|session|sessions|password_reset|settings/(security|tokens|keys))(/|$)",
@@ -102,6 +103,11 @@ if (point) {const hit = document.elementFromPoint(...point), e = hit && hit.clos
 const e = all.filter(o => like(o) === wanted.tag + ' ' + wanted.name)[wanted.nth]; if (!e) return null;
 e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'}); const r = e.getBoundingClientRect();
 return {x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2)};
+"""
+# Only the account's own name leaves the page, never the sign-in next to it.
+SUPABASE = """
+for (const key of Object.keys(localStorage)) if (/auth/.test(key)) {try {const email = JSON.parse(localStorage[key]).user.email; if (typeof email === 'string') return email;} catch {}}
+return null;
 """
 NAME_AT = COMMON + "const e = document.elementFromPoint(%d, %d); const t = e && e.closest(target); return t ? label(t) : '';"
 NAME_FOCUSED = COMMON + """
@@ -177,14 +183,15 @@ def acts(url, kind="Document", page=False):
     return False
 
 
-def control(project):
+def control(key):
+    """What the owner handed over in this profile. A project's first profile has the project's number."""
     with database() as db:
-        project_row(db, project)
-        saved = setting(db, KEY + project, None) or {}
+        profiles.row(db, key)
+        saved = setting(db, KEY + key, None) or {}
     return saved if saved.get("until", 0) > time.time() else {"sites": [], "until": 0}
 
 
-def set_agents(project, sites, changes="ask"):
+def set_agents(key, sites, changes="ask"):
     """The owner lets agents use the named sites, or takes control back with an empty list.
     With "ask", every request that could change something waits for the owner. "every_page" also holds every page load."""
     if changes not in CHANGES:
@@ -194,10 +201,12 @@ def set_agents(project, sites, changes="ask"):
     value = {"sites": sorted({site(address(item)) for item in sites}), "until": time.time() + HANDOVER, "changes": changes}
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        project_row(db, project)
-        put_setting(db, KEY + project, value if sites else None)
-    host.audit(project, "browser_agents", sites=", ".join(value["sites"]) or "none", changes=changes)
-    return control(project)
+        profile = profiles.row(db, key)
+        if sites and profile["who"] == "owner":
+            raise ValueError("This profile is only for you. Change who may use it first.")
+        put_setting(db, KEY + key, value if sites else None)
+    host.audit(profile["project"] or "owner", "browser_agents", profile=profile["name"], sites=", ".join(value["sites"]) or "none", changes=changes)
+    return control(key)
 
 
 def launch(argv, **extra):
@@ -215,7 +224,9 @@ def guard_folder():
 
 
 class Browser:
-    def __init__(self, project):
+    def __init__(self, key):
+        self.key, self.saves = key, profiles.downloads(profiles.get(key))
+        self.files, self.choosers, self.accounts, self.looked = collections.OrderedDict(), {}, {}, 0
         self.frames = adm_live.Frames()
         self.mark = 0
         self.replies, self.changed, self.numbers = {}, threading.Condition(), itertools.count(1)
@@ -224,18 +235,18 @@ class Browser:
         self.extensions, self.versions, self.workers, self.opened, self.refused, self.expected, self.passed, self.subframes = {}, {}, {}, set(), set(), set(), collections.deque(maxlen=50), collections.deque(maxlen=2000)
         self.console, self.requests, self.last_click = collections.deque(maxlen=200), collections.OrderedDict(), (0, 0, 0, 0)
         ours, theirs = os.pipe(), os.pipe()  # Chrome reads commands on 3 and answers on 4.
-        self.process = launch(["/bin/bash", "-c", f'exec "$0" "$@" 3<&{ours[0]} 4>&{theirs[1]}', binary(), f"--user-data-dir={folder(project)}",
+        self.process = launch(["/bin/bash", "-c", f'exec "$0" "$@" 3<&{ours[0]} 4>&{theirs[1]}', binary(), f"--user-data-dir={folder(key)}",
                                "--headless=new", "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", "--no-first-run", "--no-default-browser-check", "--disable-sync",
                                "about:blank"], pass_fds=(ours[0], theirs[1]))
         os.close(ours[0]), os.close(theirs[1])
         self.out, self.answers = os.fdopen(ours[1], "wb", buffering=0), os.fdopen(theirs[0], "rb", buffering=0)
         threading.Thread(target=self.read, daemon=True).start()
-        self.send("Browser.setDownloadBehavior", behavior="deny")
+        self.send("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(self.saves), eventsEnabled=True)
         # From the start: Chrome does not intercept pages that were open before this. gate() only changes the answer.
         self.send("Fetch.enable", patterns=[{"urlPattern": "*"}])
         self.send("Target.setDiscoverTargets", discover=True)
         self.send("Target.setAutoAttach", autoAttach=True, waitForDebuggerOnStart=True, flatten=True)  # Workers wait until ADM has set them up.
-        self.wait(lambda: self.active, "Chrome did not open. Close other windows that use this project's browser profile, then try again.")
+        self.wait(lambda: self.active, "Chrome did not open. Close other windows that use this browser profile, then try again.")
         with contextlib.suppress(ValueError, OSError):  # Without it, gate() refuses agents.
             self.extension = self.send("Extensions.loadUnpacked", path=str(guard_folder()))["id"]
             self.wait(lambda: self.extensions.get(f"chrome-extension://{self.extension}/guard.js"), "", timeout=10)
@@ -296,6 +307,7 @@ class Browser:
             self.tabs[session] = {"id": info["targetId"], "url": info["url"], "title": info["title"]}
             for domain in ("Page", "Runtime", "Network", "Log"):
                 self.post(domain + ".enable", session)
+            self.post("Page.setInterceptFileChooserDialog", session, enabled=True)
             self.post("Runtime.runIfWaitingForDebugger", session)
             self.show(session)
         elif name == "Target.attachedToTarget":
@@ -320,6 +332,20 @@ class Browser:
             self.subframes.append(data["frameId"])
         elif name == "Page.frameNavigated" and "parentId" not in data["frame"] and session in self.tabs:
             self.tabs[session]["loads"] = self.tabs[session].get("loads", 0) + 1
+            self.choosers.pop(session, None)
+        elif name == "Page.fileChooserOpened":
+            self.choosers[session] = {"node": data.get("backendNodeId"), "multiple": data["mode"] == "selectMultiple"}
+        elif name == "Browser.downloadWillBegin":
+            self.files[data["guid"]] = {"name": pathlib.PurePath(data["suggestedFilename"]).name[:200], "from": site(data["url"]) if "://" in data["url"] else "", "state": "running"}
+            while len(self.files) > 50:
+                self.files.popitem(last=False)
+        elif name == "Browser.downloadProgress" and data["guid"] in self.files:
+            row = self.files[data["guid"]]
+            row.update(size=round(data["receivedBytes"]), state={"inProgress": "running", "completed": "done"}.get(data["state"], "stopped"))
+            if data.get("filePath"):
+                row["name"] = pathlib.PurePath(data["filePath"]).name
+            if row["state"] == "done":
+                threading.Thread(target=quarantine, args=(self.saves / row["name"],), daemon=True).start()
         elif name == "Target.targetInfoChanged":
             for tab in self.tabs.values():
                 if tab["id"] == data["targetInfo"]["targetId"]:
@@ -328,6 +354,7 @@ class Browser:
             self.workers.pop(data["sessionId"], None)
             self.tabs.pop(data["sessionId"], None)
             self.dialogs.pop(data["sessionId"], None)
+            self.choosers.pop(data["sessionId"], None)
             if self.active == data["sessionId"]:
                 self.active = None
                 if self.tabs:
@@ -502,6 +529,20 @@ class Browser:
     def current(self):
         return self.tabs[self.active]["url"] if self.active in self.tabs else ""
 
+    def who(self):
+        """The accounts this profile is signed in to, saved when they change. GitHub names its account in a cookie, Supabase in its own page."""
+        found = {}
+        cookies = self.send("Storage.getCookies")["cookies"]
+        found["github"] = next((c["value"] for c in cookies if c["name"] == "dotcom_user" and c["domain"].lstrip(".") == "github.com" and c["value"]), None)
+        if site(self.current()) == "https://supabase.com" and not sign_in_page(self.current()):
+            found["supabase"] = self.script(SUPABASE)
+        for service, account in found.items():
+            if service not in self.accounts or self.accounts[service] != account:
+                if (profiles.get(self.key)["seen"].get(service) or {}).get("account") != account:
+                    profiles.saw(self.key, service, account)
+                self.accounts[service] = account
+        self.looked = time.monotonic()
+
     def private(self):
         return sign_in_page(self.current()) or self.script(PRIVATE) is not False  # An unreadable page counts as private.
 
@@ -540,6 +581,42 @@ class Browser:
                 self.process.wait(timeout=5)
 
 
+def save_to(key):
+    """An ordinary window of this profile saves to the same folder. Chrome reads this file when it starts."""
+    path = folder(key) / "Default/Preferences"
+    saved = {}
+    with contextlib.suppress(OSError, ValueError):
+        saved = json.loads(path.read_text())
+    saved.setdefault("download", {})["default_directory"] = str(profiles.downloads(profiles.get(key)))
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.write_text(json.dumps(saved))
+
+
+def quarantine(path):
+    """macOS then checks a downloaded program before it opens, as it does for Chrome's own downloads."""
+    if os.access("/usr/bin/xattr", os.X_OK) and path.is_file() and not path.is_symlink():
+        subprocess.run(["/usr/bin/xattr", "-w", "com.apple.quarantine", f"0081;{int(time.time()):x};AppDateManager;", str(path)], capture_output=True, timeout=20)
+
+
+def uploadable(project, saves, paths, agent):
+    """The files a page may receive. An AI can only offer files of the project, or this profile's own downloads."""
+    if not isinstance(paths, list) or not 1 <= len(paths) <= 20:
+        raise ValueError("Choose up to 20 files")
+    found = []
+    for item in paths:
+        path = (host.resolve(item, must_exist=True) if agent else pathlib.Path(str(item)).expanduser()).resolve()
+        if not path.is_file():
+            raise ValueError("Choose existing files")
+        if agent:
+            import adm_full
+            with database() as db:
+                places = [*adm_full.folders(db, project), *adm_full.own(project), saves]
+            if not any(path.is_relative_to(place) for place in places) or path.name.startswith(".env"):
+                raise ValueError("Upload files from this project's folders or this profile's downloads. Ask the owner to choose any other file.")
+        found.append(str(path))
+    return found
+
+
 def validate(operation, fields):
     if operation not in OPERATIONS or not isinstance(fields, dict) or set(fields) != set(OPERATIONS[operation]):
         raise ValueError("Choose a supported browser action with exact fields")
@@ -565,9 +642,9 @@ def validate(operation, fields):
 
 
 class Sessions:
-    """One browser per project."""
+    """One browser per profile. key is the profile's number."""
     def __init__(self):
-        self.items, self.windows, self.locks, self.guard, self.recorder = {}, {}, {}, threading.Lock(), None
+        self.items, self.windows, self.back, self.locks, self.guard, self.recorder = {}, {}, {}, {}, threading.Lock(), None
 
     @staticmethod
     def key(project, fields):
@@ -589,26 +666,35 @@ class Sessions:
 
     def status(self, project, agent):
         browser, window, given = self.items.get(project), self.windows.get(project), control(project)
+        about = lambda: {"profile": profiles.brief(project)}
         if window and window.poll() is None:
-            return {"state": "owner_window", "tabs": [], "dialog": None, "control": given, "held": 0 if agent else []}
+            return {"state": "owner_window", "tabs": [], "dialog": None, "control": given, "held": 0 if agent else [], **about()}
         if not browser or not browser.running():
-            return {"state": "closed", "tabs": [], "dialog": None, "control": given, "held": 0 if agent else []}
+            return {"state": "closed", "tabs": [], "dialog": None, "control": given, "held": 0 if agent else [], **about()}
         with contextlib.suppress(ValueError):  # allow() reports it to the agent that would act.
             browser.gate(given)
         browser.refresh()
+        if time.monotonic() - browser.looked > 5 and not browser.dialogs.get(browser.active):
+            with contextlib.suppress(ValueError):
+                browser.who()
         with browser.changed:
             held = [{k: v for k, v in row.items() if k not in ("at", "frame")} for row in browser.held.values()]
             tabs = [{**{k: v for k, v in tab.items() if k != "loads"}, "active": session == browser.active} for session, tab in browser.tabs.items()]
             dialog = browser.dialogs.get(browser.active)
+            chooser = browser.choosers.get(browser.active)
+            files = list(reversed(browser.files.values()))[:20]
         if agent:
             tabs = [{**tab, "url": shown(tab["url"])} for tab in tabs if site(tab["url"]) in given["sites"]]
-        return {"state": "open", "tabs": tabs, "dialog": dialog, "control": given, "size": browser.size, "held": len(held) if agent else held}
+        return {"state": "open", "tabs": tabs, "dialog": dialog, "control": given, "size": browser.size, "held": len(held) if agent else held,
+                "file_wanted": {"multiple": chooser["multiple"]} if chooser else None, "downloads": files, **about()}
 
     def allow(self, project, browser, operation, fields):
         """Everything an agent does passes here before it starts, and again before it gets an answer."""
         window = self.windows.get(project)
         if window and window.poll() is None:
             raise ValueError("The owner is signing in. Work on something else.")
+        if profiles.get(project)["who"] == "owner":
+            raise ValueError("The owner keeps this browser profile to themselves.")
         sites = control(project)["sites"]
         if not sites:
             raise ValueError(CONTROL)
@@ -634,6 +720,12 @@ class Sessions:
             raise ValueError("This page is not on the list the owner gave you. Navigate to a listed site.")
         if browser.private():
             raise ValueError(WAIT)
+        service = {"https://github.com": "github", "https://supabase.com": "supabase"}.get(site(browser.current()))
+        if service:
+            browser.who()
+            account = profiles.accounts(profiles.get(project))[service]
+            if account["wrong"]:
+                raise ValueError(f"This profile is signed in to {account['title']} as {account['active']}, but this project uses {account['expected']}. Ask the owner to sign in with the right account.")
 
     def operate(self, project, operation, fields, agent=True):
         validate(operation, fields)
@@ -645,7 +737,8 @@ class Sessions:
                 browser.frames.used = time.monotonic()
             if agent:
                 self.allow(project, browser, operation, fields)
-                host.audit(project, "browser_" + operation, by="agent", site=site(fields.get("url") or (browser.current() if browser else "")))
+                profile = profiles.get(project)
+                host.audit(profile["project"], "browser_" + operation, by="agent", profile=profile["name"], site=site(fields.get("url") or (browser.current() if browser else "")))
             note = self.recorder and (browser and browser.active or "url" in fields) and self.recorder(project, "browser", operation, fields, agent, browser)
             result = self.act(project, browser, operation, fields, agent)
             if note:
@@ -658,34 +751,38 @@ class Sessions:
         if operation == "status":
             return self.status(project, agent)
         if operation == "sign_in_done":
-            window = self.windows.pop(project, None)
+            window, back = self.windows.pop(project, None), self.back.pop(project, "about:blank")
             if window and window.poll() is None:
                 window.terminate()  # Chrome saves the session and quits.
                 try:
                     window.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     raise ValueError("Chrome is still closing. Try again in a moment.") from None
-            return self.start(project, "about:blank")
+            return self.start(project, back)  # So the page shows, and ADM sees, the account that signed in.
         window = self.windows.get(project)
         if window and window.poll() is None:
-            raise ValueError("Finish signing in first, then choose Done signing in.")
+            raise ValueError("Finish in the Chrome window first, then choose Done in Chrome.")
         if operation == "open":
             return self.start(project, address(fields["url"]), agent)
+        if operation == "sign_in":  # Also for extensions and Chrome's own developer tools: it is an ordinary window.
+            running = browser and browser.running()
+            url = browser.current() if running else ""
+            set_agents(project, [])
+            if running:
+                browser.quit()
+            save_to(project)
+            self.back[project] = url if url.startswith("http") else "about:blank"
+            self.windows[project] = launch([binary(), f"--user-data-dir={folder(project)}", "--no-first-run", "--no-default-browser-check",
+                                            url if url.startswith("http") else "about:blank"])
+            return None
         if not browser or not browser.running():
             raise ValueError("Open the browser first")
         if operation == "close":
             browser.quit()
             return None
-        if operation == "sign_in":
-            url = browser.current()
-            set_agents(project, [])
-            browser.quit()
-            self.windows[project] = launch([binary(), f"--user-data-dir={folder(project)}", "--no-first-run", "--no-default-browser-check",
-                                            url if url.startswith("http") else "about:blank"])
-            return None
         if operation == "decide":
             row = browser.decide(fields["request"], fields["allow"])
-            host.audit(project, "browser_change", by="owner", allowed=fields["allow"], method=row["method"], url=row["url"])
+            host.audit(profiles.get(project)["project"] or "owner", "browser_change", by="owner", allowed=fields["allow"], method=row["method"], url=row["url"])
             return None
         if not browser.active:
             raise ValueError("Open the browser again")
@@ -752,6 +849,21 @@ class Sessions:
             found = browser.script(INSPECT) or {"text": "", "elements": []}
             return {"url": shown(browser.current()), "title": host.redact(browser.tabs[browser.active]["title"]), "text": adm_live.clean(found["text"]),
                     "elements": found["elements"]}
+        elif operation == "downloads":
+            with browser.changed:
+                return {"folder": str(browser.saves), "downloads": list(reversed(browser.files.values()))}
+        elif operation == "upload":
+            chooser = browser.choosers.get(browser.active)
+            if fields["paths"] == [] and not agent:
+                browser.choosers.pop(browser.active, None)
+                return None
+            if not chooser or chooser["node"] is None:
+                raise ValueError("Click the page's upload button first")
+            paths = uploadable(profiles.get(browser.key)["project"], browser.saves, fields["paths"], agent)
+            if len(paths) > 1 and not chooser["multiple"]:
+                raise ValueError("This page takes one file")
+            browser.send("DOM.setFileInputFiles", browser.active, files=paths, backendNodeId=chooser["node"])
+            browser.choosers.pop(browser.active, None)
         elif operation in ("console", "network"):
             with browser.changed:
                 rows = browser.console if operation == "console" else browser.requests.values()

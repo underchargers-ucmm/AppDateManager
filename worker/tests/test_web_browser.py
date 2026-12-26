@@ -18,6 +18,7 @@ from unittest.mock import patch
 import adm_host as host
 import adm_live as live
 import adm_permissions as permissions
+import adm_profiles as profiles
 import adm_store as store
 import adm_web as web
 
@@ -118,10 +119,14 @@ class BrowserTests(unittest.TestCase):
         chrome = self.root / "chrome"
         chrome.write_text(f"#!/bin/bash\nexec '{CHROME}' {flags} \"$@\"\n")
         chrome.chmod(0o755)
-        for module in (store, host, web, live):
+        for module in (store, host, web, live, profiles):
             handle = patch.object(module, "ROOT", self.root, create=True)
             handle.start()
             self.addCleanup(handle.stop)
+        handle = patch.object(host, "HOME", self.root / "home")  # Downloads never reach the real one.
+        (self.root / "home").mkdir()
+        handle.start()
+        self.addCleanup(handle.stop)
         handle = patch.object(web, "binary", lambda: str(chrome))
         handle.start()
         self.addCleanup(handle.stop)
@@ -558,7 +563,7 @@ class BrowserTests(unittest.TestCase):
         self.title("Shop")
 
     def test_the_helper_serves_one_browser_to_separate_processes(self):
-        with patch.dict(os.environ, {"ADM_DATA_DIR": str(self.root), "ADM_CHROME": str(self.root / "chrome")}), \
+        with patch.dict(os.environ, {"ADM_DATA_DIR": str(self.root), "ADM_CHROME": str(self.root / "chrome"), "HOME": str(self.root / "home")}), \
                 patch.object(live, "SOCKET", self.root / "live.sock"):
             view = live.request("browser", self.project, "open", {"url": self.url})
             try:

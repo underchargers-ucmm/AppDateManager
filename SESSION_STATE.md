@@ -1,5 +1,11 @@
 # Repository Session State
 
+## 0.7.1: branch feat/0.7.1 from the last 0.7.0 commit · 2026-12-26
+
+- Browser profiles: worker/adm_profiles.py (names, links, who, accounts, download folders), adm_web.py (sessions go by profile), src/browser-profiles.tsx. A project's first profile has the project's number, so nothing moves.
+- Linux: worker/tests/test_profiles.py and scripts/qa-browser-profiles.py. Still to test on the owner's Mac: real GitHub and Supabase sign-ins, an extension from the Chrome Web Store, the file dialog, Show in Finder.
+- The accounts are the browser's. Sign-ins of git, gh and the Supabase command line are not linked to a project yet.
+
 ## 0.7.0: branch feat/0.7.0 from 70ee898 · 2026-12-26
 
 - 0.6.0 (70ee898) stays unchanged. The owner decides whether it is installed first.

@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {confirmAction} from './action-feedback';
 import {adm, type Project} from './adm';
+import type {Profile} from './browser-profiles';
 import {LiveView} from './live-view';
 import {ModuleTitle} from './module-guide';
 import {NavIcon} from './nav-icon';
@@ -9,13 +10,16 @@ import {Scenarios} from './scenarios';
 type Tab = {id: string; url: string; title: string; active: boolean};
 type Changes = 'ask' | 'every_page' | 'allow';
 type Held = {id: string; method: string; url: string; body: string};
-type Status = {held: Held[]; state: 'closed' | 'open' | 'owner_window'; tabs: Tab[]; dialog: string | null; control: {sites: string[]; until: number; changes?: Changes}; size?: [number, number]; view?: string};
+type Download = {name: string; from: string; state: 'running' | 'done' | 'stopped'; size?: number};
+type Status = {file_wanted?: {multiple: boolean} | null; downloads?: Download[]; held: Held[]; state: 'closed' | 'open' | 'owner_window'; tabs: Tab[]; dialog: string | null; control: {sites: string[]; until: number; changes?: Changes}; size?: [number, number]; view?: string};
 type Element = {ref: number; tag: string; role?: string; type?: string; name: string};
 type Panel = {messages?: {level: string; text: string}[]; requests?: {method: string; url: string; type: string; status: number | string | null; ms?: number}[]; elements?: Element[]};
+const bytes = (count: number) => count < 1e6 ? `${Math.max(1, Math.round(count / 1e3))} KB` : `${(count / 1e6).toFixed(1)} MB`;
 const name = (tab?: Tab) => tab && tab.url !== 'about:blank' && tab.title || 'New tab';
 const panels = {console: 'Console', network: 'Network', inspect: 'Elements'} as const;
 
-export function WebBrowser({project}: {project: Project}) {
+/** One profile's browser. project is set when a project uses this profile now, for its scenarios. */
+export function WebBrowser({profile, project}: {profile: Profile; project?: Project}) {
   const [status, setStatus] = useState<Status>();
   const [address, setAddress] = useState('');
   const [editing, setEditing] = useState(false);
@@ -31,12 +35,12 @@ export function WebBrowser({project}: {project: Project}) {
 
   const call = useCallback(async (operation: string, fields: Record<string, unknown> = {}) => {
     try {
-      const next = await adm<Status>('web_browser', {project: project.id, operation, fields});
+      const next = await adm<Status>('web_browser', {profile: profile.id, operation, fields});
       if (next.state) setStatus(next);
       setError('');
       return next;
     } catch (reason) {setError(String(reason)); throw reason;}
-  }, [project.id]);
+  }, [profile.id]);
   const run = async (operation: string, fields: Record<string, unknown> = {}) => {
     setBusy(true);
     try {await call(operation, fields);} catch {/* call shows it. */} finally {setBusy(false);}
@@ -45,14 +49,14 @@ export function WebBrowser({project}: {project: Project}) {
     let live = true, timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       if (!document.hidden) {
-        try {const next = await adm<Status>('web_browser', {project: project.id, operation: 'status', fields: {}}); if (live) setStatus(next);}
+        try {const next = await adm<Status>('web_browser', {profile: profile.id, operation: 'status', fields: {}}); if (live) setStatus(next);}
         catch (reason) {if (live) setError(String(reason));}
       }
       if (live) timer = setTimeout(poll, 1500);
     };
     void poll();
     return () => {live = false; clearTimeout(timer);};
-  }, [project.id]);
+  }, [profile.id]);
   useEffect(() => {if (!editing) setAddress(url);}, [url, editing]);
   const open = status?.state === 'open';
   useEffect(() => {
@@ -75,23 +79,23 @@ export function WebBrowser({project}: {project: Project}) {
   const agents = async (list: string[]) => {
     if (list.length && !await confirmAction(`Let agents use this browser on ${list.join(', ')} for four hours? They act with whatever this profile is signed in to. They cannot use sign-in or CAPTCHA pages. ${changes === 'allow' ? 'They can save, send and delete there without asking you.' : 'ADM holds what could change something until you allow it, live connections included.'} Pages with an open live connection reload.`)) return;
     setBusy(true); setError('');
-    try {await adm('web_browser_agents', {project: project.id, sites: list, changes}); await call('status'); setSites('');}
+    try {await adm('web_browser_agents', {profile: profile.id, sites: list, changes}); await call('status'); setSites('');}
     catch (reason) {setError(String(reason));} finally {setBusy(false);}
   };
   const given = status?.control.sites ?? [];
   const suggestion = /^https?:/.test(url) ? new URL(url).origin : '';
 
   return <section className="panel" aria-label="Browser">
-    <div className="section-heading"><div><ModuleTitle topic="Browser" icon="Browser"/><small>{project.name}</small></div>
-      {open && <div className="actions">
-        <button disabled={busy} onClick={() => void run('sign_in')}>Sign in to a site</button>
-        <button disabled={busy} onClick={() => void run('close')}>Close browser</button></div>}
+    <div className="section-heading"><div><ModuleTitle topic="Browser" icon="Browser"/><small>{profile.name}</small></div>
+      {status && status.state !== 'owner_window' && <div className="actions">
+        <button disabled={busy} title="To sign in, add extensions, or use Chrome's own developer tools" onClick={() => void run('sign_in')}>Sign in or open in Chrome</button>
+        {open && <button disabled={busy} onClick={() => void run('close')}>Close browser</button>}</div>}
     </div>
     {error && <p className="error" role="alert">{error}</p>}
     {!status && !error && <p role="status">Checking the browser…</p>}
     {status?.state === 'owner_window' && <div className="banner notice" role="status">
-      <span>Sign in using the Chrome window that opened. ADM and agents are disconnected from it. Your session stays in this project’s profile.</span>
-      <button className="primary" disabled={busy} onClick={() => void run('sign_in_done')}>{busy ? 'Closing Chrome…' : 'Done signing in'}</button></div>}
+      <span>Use the Chrome window that opened to sign in, add extensions or open developer tools. ADM and agents are disconnected from it. Everything stays in the profile {profile.name}.</span>
+      <button className="primary" disabled={busy} onClick={() => void run('sign_in_done')}>{busy ? 'Closing Chrome…' : 'Done in Chrome'}</button></div>}
     {status && status.state !== 'owner_window' && <>
       {open && <div className="browser-tabs" role="group" aria-label="Browser tabs">
         {status.tabs.map(tab => <span key={tab.id} className={tab.active ? 'browser-tab selected' : 'browser-tab'}>
@@ -112,6 +116,10 @@ export function WebBrowser({project}: {project: Project}) {
     </>}
     {open && status.dialog && <div className="banner" role="alert"><span>This page asks: {status.dialog}</span>
       <button onClick={() => void run('dialog', {accept: true})}>OK</button><button onClick={() => void run('dialog', {accept: false})}>Cancel</button></div>}
+    {open && status.file_wanted && <div className="banner" role="alert"><span>This page wants {status.file_wanted.multiple ? 'files' : 'a file'} from you.</span>
+      <button className="primary" disabled={busy} onClick={async () => {setBusy(true); try {await adm('web_browser_choose', {profile: profile.id, multiple: status.file_wanted?.multiple}); await call('status');}
+        catch (reason) {setError(String(reason));} finally {setBusy(false);}}}>{busy ? 'Waiting for your choice…' : 'Choose…'}</button>
+      <button disabled={busy} onClick={() => void run('upload', {paths: []})}>Cancel</button></div>}
     {open && status.held.length > 0 && <div className="banner" role="alert" aria-label="Changes waiting for you"><div>
       <strong>{status.held.length === 1 ? 'A change is waiting for you' : `${status.held.length} changes are waiting for you`}</strong>
       <small>Nothing is sent until you allow it. ADM blocks it after three minutes.</small>
@@ -135,8 +143,11 @@ export function WebBrowser({project}: {project: Project}) {
           <tbody>{details.elements.map(row => <tr key={row.ref}><td>{row.role ?? row.tag}{row.type ? ' · ' + row.type : ''}</td><td>{row.name || 'No name'}</td></tr>)}</tbody></>}
       </table>{details && !(details.messages ?? details.requests ?? details.elements)?.length && <p className="muted">Nothing recorded on this page yet.</p>}</div>}
     </>}
-    {status && status.state !== 'owner_window' && <Scenarios project={project.id} target="browser" ready={open}/>}
-    {status && status.state !== 'owner_window' && <div className="shell-settings">
+    {open && !!status.downloads?.length && <div className="shell-settings"><h3>Downloads</h3>
+      <ul className="attention">{status.downloads.map((row, index) => <li key={index}><div><strong>{row.name}</strong><small>{row.state === 'done' ? bytes(row.size ?? 0) : row.state === 'running' ? 'Downloading…' : 'Stopped'} · {row.from}</small></div></li>)}</ul>
+      <div className="actions"><button onClick={() => void adm('browser_profile_downloads', {profile: profile.id}).catch(reason => setError(String(reason)))}>Show in Finder</button><small>{profile.downloads}</small></div></div>}
+    {project && status && status.state !== 'owner_window' && <Scenarios project={project.id} target="browser" ready={open}/>}
+    {status && status.state !== 'owner_window' && profile.who !== 'owner' && <div className="shell-settings">
       <h3>Agent access</h3>
       {given.length ? <div className="actions"><button className="primary" disabled={busy} onClick={() => void agents([])}>Take control back</button>
         <small>{status.control.changes === 'allow' ? 'Agents can use and change' : status.control.changes === 'every_page' ? 'Changes and page loads wait for you. Agents can use' : 'Changes wait for you. Agents can use'} {given.join(', ')} until {new Date(status.control.until * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}.</small></div>

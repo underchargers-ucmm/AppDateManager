@@ -14,6 +14,7 @@ import uuid
 
 import adm_host as host
 import adm_live
+import adm_profiles as profiles
 from adm_store import ROOT, database, project_row
 
 OPERATIONS = {"status": (), "record": ("name", "target"), "undo": (), "check": ("kind", "text"), "finish": (), "discard": (), "steps": ("scenario",),
@@ -116,7 +117,7 @@ class Runner:
         """Agents need the owner's hand-over of the same browser or device, also to read what a run saw."""
         if target == "browser":
             import adm_web
-            if agent and not adm_web.control(project)["sites"]:
+            if agent and not adm_web.control(profiles.chosen(project))["sites"]:
                 raise ValueError(adm_web.CONTROL)
         else:
             import adm_devices
@@ -124,7 +125,7 @@ class Runner:
 
     def call(self, project, target, operation, agent=False, **fields):
         kind, extra = ("browser", {}) if target == "browser" else ("device", {"device": target})
-        return self.managers[kind].operate(project, operation, {**fields, **extra}, agent=agent)
+        return self.managers[kind].operate(profiles.chosen(project) if kind == "browser" else project, operation, {**fields, **extra}, agent=agent)
 
     def operate(self, project, operation, fields, agent=True):
         if operation not in OPERATIONS or not isinstance(fields, dict) or set(fields) != set(OPERATIONS[operation]) \
@@ -175,6 +176,10 @@ class Runner:
 
     def before(self, project, target, operation, fields, agent, view):
         """Called by the browser and device managers before each action. Returns what to call once the action worked."""
+        if target == "browser" and self.recordings:  # The browser goes by its profile. A scenario belongs to the project that uses it.
+            ident, project = project, profiles.get(project)["project"]
+            if project is None or profiles.chosen(project) != ident:
+                return None
         recording = self.recordings.get(project)
         if not recording or recording["target"] != target or recording["by"] != ("agent" if agent else "owner"):
             return None
@@ -315,7 +320,7 @@ class Runner:
 
     def private(self, project, target):
         manager = self.managers["browser" if target == "browser" else "device"]
-        view = manager.items.get(project if target == "browser" else manager.key(project, {"device": target}))
+        view = manager.items.get(profiles.chosen(project) if target == "browser" else manager.key(project, {"device": target}))
         if not view or not view.running():
             return False
         return (view if target == "browser" else view.driver).private()
