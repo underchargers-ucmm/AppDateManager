@@ -494,10 +494,10 @@ def browser(page, fixture, out):
     screen = page.locator(".live-screen")
     page.wait_for_function("document.querySelector('.live-screen img').naturalWidth > 300", timeout=15000)
     page.wait_for_timeout(1500)  # The view adopts the panel's size.
-    boxes = {e["name"]: e["box"] for e in fixture.ok("web_browser", {"project": fixture.mobile, "operation": "inspect", "fields": {}})["elements"]}
+    boxes = {e["name"]: e["box"] for e in fixture.ok("web_browser", {"profile": fixture.mobile, "operation": "inspect", "fields": {}})["elements"]}
 
     def point(name):
-        size, shown = fixture.ok("web_browser", {"project": fixture.mobile, "operation": "status", "fields": {}})["size"], screen.locator("img").bounding_box()
+        size, shown = fixture.ok("web_browser", {"profile": fixture.mobile, "operation": "status", "fields": {}})["size"], screen.locator("img").bounding_box()
         x, y, width, height = boxes[name]
         return shown["x"] + (x + width / 2) * shown["width"] / size[0], shown["y"] + (y + height / 2) * shown["height"] / size[1]
     page.mouse.click(*point("Order"))
@@ -526,7 +526,7 @@ def browser(page, fixture, out):
     page.get_by_role("button", name="Go", exact=True).click()
     expect(tab("Act")).to_be_visible(timeout=10000)
     page.wait_for_timeout(500)
-    boxes = {e["name"]: e["box"] for e in fixture.ok("web_browser", {"project": fixture.mobile, "operation": "inspect", "fields": {}})["elements"]}
+    boxes = {e["name"]: e["box"] for e in fixture.ok("web_browser", {"profile": fixture.mobile, "operation": "inspect", "fields": {}})["elements"]}
     page.mouse.click(*point("Continue"))
     waiting = page.get_by_role("alert", name="Changes waiting for you")
     expect(waiting).to_contain_text("DELETE", timeout=10000)
@@ -544,7 +544,7 @@ def browser(page, fixture, out):
     recording = page.get_by_role("group", name="Recording")
     expect(recording).to_be_visible(timeout=10000)
     page.wait_for_timeout(500)
-    boxes = {e["name"]: e["box"] for e in fixture.ok("web_browser", {"project": fixture.mobile, "operation": "inspect", "fields": {}})["elements"]}
+    boxes = {e["name"]: e["box"] for e in fixture.ok("web_browser", {"profile": fixture.mobile, "operation": "inspect", "fields": {}})["elements"]}
     page.mouse.click(*point("Order"))
     expect(recording.get_by_text("Click Order")).to_be_visible(timeout=10000)
     recording.get_by_label("Text to check").fill("Not on this page")

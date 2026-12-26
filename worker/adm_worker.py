@@ -1261,6 +1261,14 @@ def finish_update(version, pending):
         raise ValueError(reason) from None
 
 
+def choose_files(multiple):
+    """The Mac's own file dialog. An empty list means the owner cancelled."""
+    script = ("set found to choose file with prompt \"Choose what to upload\"" + (" with multiple selections allowed" if multiple else "")
+              + "\nif class of found is not list then set found to {found}\nset out to \"\"\nrepeat with one in found\nset out to out & POSIX path of one & linefeed\nend repeat\nreturn out")
+    done = subprocess.run(["/usr/bin/osascript", "-e", script], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
+    return [line for line in done.stdout.splitlines() if line] if done.returncode == 0 else []
+
+
 LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mode", "host_emergency_stop",
                       "host_registration_revoke", "host_terminal_sessions", "host_terminal_open", "host_terminal_control",
                       "host_maintenance_status", "host_source_access", "host_maintenance_start", "host_maintenance_reconnect",
@@ -1920,14 +1928,33 @@ def call(action, data):
         if action == "team":
             return adm_team.read(data["project"], "owner")
         return adm_team.lead(data["project"], data["agent"]) if action == "team_lead" else adm_team.free(data["project"], data["task"])
-    if action in ("web_browser", "web_browser_agents", "device_screen", "qa_scenarios"):
+    if action.startswith(("web_browser", "browser_profile")):
+        import adm_live
+        import adm_profiles as profiles
+        if action == "browser_profiles":
+            return profiles.every()
+        if action == "browser_profile_save":
+            return profiles.save(data.get("profile"), data["fields"], data["revision"])
+        if action == "browser_profile_choose":
+            return profiles.choose(data["project"], data["profile"], data["revision"])
+        if action == "browser_profile_delete":
+            if adm_live.request("browser", data["profile"], "status", {})["state"] != "closed":
+                raise ValueError("Close this profile's browser first")
+            return profiles.remove(data["profile"], data["revision"], data.get("confirmed"))
+        if action == "browser_profile_downloads":
+            subprocess.run(["/usr/bin/open", str(profiles.downloads(profiles.get(data["profile"])))], check=True, timeout=20)
+            return {"opened": True}
         if action == "web_browser_agents":
             import adm_web
-            return adm_web.set_agents(data["project"], data["sites"], data.get("changes", "ask"))
+            return adm_web.set_agents(data["profile"], data["sites"], data.get("changes", "ask"))
+        if action == "web_browser_choose":
+            return adm_live.request("browser", data["profile"], "upload", {"paths": choose_files(data.get("multiple") is True)})
+        return adm_live.request("browser", data["profile"], data["operation"], data["fields"])
+    if action in ("device_screen", "qa_scenarios"):
         import adm_live
         with database() as db:
             project_row(db, data["project"])
-        return adm_live.request({"device_screen": "device", "qa_scenarios": "scenario"}.get(action, "browser"), data["project"], data["operation"], data["fields"])
+        return adm_live.request({"device_screen": "device", "qa_scenarios": "scenario"}[action], data["project"], data["operation"], data["fields"])
     if action in ("devices_status", "devices_assign", "devices_agents", "devices_control"):
         import adm_devices as devices
         if action == "devices_status":

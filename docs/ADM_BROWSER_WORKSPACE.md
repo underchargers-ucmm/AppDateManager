@@ -22,12 +22,21 @@ Chrome itself refuses live connections, through a small extension that ADM loads
 
 - ADM controls Chrome through a private pipe. There is no debugging port, so no other program can join a signed-in browser.
 - Profiles are in ADM's data folder, readable only by your macOS user, and closed to agent terminals. Closing the browser keeps cookies.
-- Only `http` and `https` pages open. Downloads are off. A browser nobody uses or watches for 30 minutes closes.
+- Only `http` and `https` pages open. Downloads go to the profile's own folder in `~/ADM Downloads`. A browser nobody uses or watches for 30 minutes closes.
 - Tools: tabs, address bar, back, forward, reload, elements, console, network. Addresses are shown without their query, and known secrets are hidden. Both are best effort.
+
+## Profiles
+
+- Any number of named profiles, each with its own sign-ins, cookies, extensions and downloads. A project's earlier browser is its first profile, unchanged.
+- A profile belongs to one project or is personal. The owner chooses which one a project uses, and who may use it: only the owner, Claude too, or every connected AI. Personal profiles are never open to an AI.
+- ADM shows the GitHub and Supabase account a profile is signed in to. With an expected account set, ADM warns about another one, and AIs stop on that site.
+- Extensions and Chrome's own developer tools: use **Sign in or open in Chrome**.
+- An AI can upload only files from the project's folders or the profile's downloads. The owner can choose any file.
+- The Supabase account is read from its dashboard page, so it is as recent as the last visit there.
 
 ## Signing in
 
-**Sign in to a site** ends ADM's connection, takes control back from agents, and opens the same profile in an ordinary Chrome window. Passwords, second factors and CAPTCHAs happen there. **Done signing in** closes that window and returns to ADM with the session.
+**Sign in or open in Chrome** ends ADM's connection, takes control back from agents, and opens the same profile in an ordinary Chrome window. Passwords, second factors and CAPTCHAs happen there. **Done in Chrome** closes that window and returns to ADM with the session.
 
 ADM does not hide that Chrome is controlled. A site may refuse to work inside ADM; use the ordinary window for that site.
 

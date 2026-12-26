@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1 — Browser profiles (in development, not installed)
+
+- Named browser profiles, as many as needed, with separate sign-ins, cookies, extensions and downloads. Each project keeps the browser it had as its first profile.
+- Link profiles to a project, choose who may use them, and set the GitHub and Supabase account that belongs there. The active account always shows, and AIs stop when it is the wrong one.
+- Downloads and uploads work.
+
 ## 0.7.0 — Full terminal (in development, not installed)
 
 - Full terminal: Claude can run any command in any folder without an approval for each one. Only the owner turns it on, in Terminal → Full terminal. ChatGPT and unknown programs are refused by their macOS signature.
