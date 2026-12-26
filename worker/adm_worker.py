@@ -1273,7 +1273,8 @@ LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mo
                       "host_registration_revoke", "host_terminal_sessions", "host_terminal_open", "host_terminal_control",
                       "host_maintenance_status", "host_source_access", "host_maintenance_start", "host_maintenance_reconnect",
                       "full_terminal_status", "full_terminal_set", "full_terminal_tunnel", "full_terminal_run", "full_terminal_job",
-                      "full_terminal_tab", "autopilot_status", "autopilot_start", "autopilot_stop", "autopilot_remove")
+                      "full_terminal_tab", "autopilot_status", "autopilot_start", "autopilot_stop", "autopilot_remove",
+                      "autopilot_setup", "autopilot_setup_act", "autopilot_setup_save", "autopilot_rehearse")
 
 
 def local_host_action(action, data):
@@ -1288,6 +1289,15 @@ def local_host_action(action, data):
                                   data.get("default_profile", "full_development"), data.get("terminal_mode"))
     if action.startswith("autopilot"):
         import adm_autopilot
+        import adm_setup
+        if action == "autopilot_setup":
+            return adm_setup.status()
+        if action == "autopilot_setup_act":
+            return adm_setup.act(data["item"])
+        if action == "autopilot_setup_save":
+            return adm_setup.save(data["project"], data.get("backend"), data.get("accounts"))
+        if action == "autopilot_rehearse":
+            return adm_setup.rehearse(data["project"], data.get("confirmed"))
         if action == "autopilot_start":
             return adm_autopilot.start(data["project"], data.get("goal"), data.get("confirmed"))
         if action == "autopilot_stop":

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0 — Autopilot (in development, not installed)
+
+One version with everything below that is not installed yet.
+
+- Autopilot: write a goal and start it. ADM runs Claude Code itself, one job at a time, and shows one report at the end.
+- Claude Code gets only ADM's tools in a job. What ADM does not allow is refused at once and goes into the report. A job never waits for an answer.
+- Progress is saved after every step. After a crash, a restart of the Mac or a usage limit, ADM continues the same conversation.
+- Jobs use the owner's Claude plan. ADM passes no API key, and stops a job when Claude reports paid use.
+- Setup page: every permission, sign-in and tool that jobs need, with its status and a button. READY needs a rehearsal without a question from macOS.
+- The build signs ADM, so macOS keeps its privacy choices from this version on.
+
 ## 0.7.1 — Browser profiles (in development, not installed)
 
 - Named browser profiles, as many as needed, with separate sign-ins, cookies, extensions and downloads. Each project keeps the browser it had as its first profile.

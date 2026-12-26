@@ -204,8 +204,8 @@ def commands(base):
 
 
 def signature(base):
-    import adm_self_update as updater
-    identity = updater.signing_identity()
+    import adm_sign
+    identity = adm_sign.signing_identity()
     if not check("a valid Apple certificate for signing", identity, **({k: identity[k] for k in ("name", "team", "expires")} if identity else {})):
         return
     rules = []
@@ -214,10 +214,7 @@ def signature(base):
         app.parent.mkdir()
         subprocess.run(["/usr/bin/ditto", str(APP), str(app)], check=True)
         (app / "Contents/Resources/version-check.txt").write_text(str(number))
-        with (base / "sign.log").open("a") as log:
-            signer = updater.Run.__new__(updater.Run)  # Only its signing step. No update starts.
-            signer.log, signer.write = log, lambda text: print("  " + text.strip()[:110], flush=True) if text.startswith("Signed") else None
-            signer.sign(app)
+        adm_sign.sign(app)
         verified = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], capture_output=True, text=True)
         shown = subprocess.run(["/usr/bin/codesign", "-d", "-r-", "-vv", str(app)], capture_output=True, text=True)
         rules.append((verified.returncode, re.search(r"designated => .*", shown.stdout + shown.stderr)[0], "Timestamp=" in shown.stderr))

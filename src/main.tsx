@@ -27,6 +27,7 @@ import {WebLab} from './web-lab';
 import {Terminal} from './terminal';
 import {KeyManager} from './key-manager';
 import {BrowserProfiles} from './browser-profiles';
+import {Autopilot, AutopilotSetup} from './autopilot';
 import {DevelopmentAccess, AllDevelopmentAccess} from './development-access';
 import {ArtifactRecovery, ReleaseApprovals, OtaClassification} from './development-operations';
 
@@ -34,7 +35,7 @@ const FullTerminal = lazy(() => import('./full-terminal').then(module => ({defau
 const ProjectShell = lazy(() => import('./project-shell').then(module => ({default: module.ProjectShell})));
 
 const navigation = [
-  ['Workspace', ['Dashboard', 'Projects', 'Development Files', 'Terminal', 'Browser', 'AI Workspace']],
+  ['Workspace', ['Dashboard', 'Autopilot', 'Projects', 'Development Files', 'Terminal', 'Browser', 'AI Workspace']],
   ['Builds', ['Build Queue', 'Live Logs', 'Build History', 'Artifacts']],
   ['Testing & releases', ['Web Lab', 'Device Lab', 'OTA Updates']],
   ['System', ['Key Manager', 'Environment', 'Settings']],
@@ -493,6 +494,11 @@ function App() {
 
       {snapshot && page === 'AI Workspace' && (selected ? <><TeamTasks key={'team:' + selected.id} project={selected}/><AiWorkspace key={selected.id} project={selected}/></> :
         <AllAiWorkspace key={'all:'+projects.map(p=>p.id).join(',')} projects={projects} choose={chooseProject}/>)}
+      {snapshot && page === 'Autopilot' && <ModuleSections key={'autopilot:' + projectId} label="Autopilot sections" sections={[
+        {label: 'Jobs', icon: 'Autopilot', content: <Autopilot projects={projects} project={selected}
+          setup={() => document.querySelector<HTMLButtonElement>('[aria-label="Autopilot sections"] [role="tab"]:nth-child(2)')?.click()}/>},
+        {label: 'Setup', icon: 'Shield', content: <AutopilotSetup projects={projects} project={selected}/>},
+      ]}/>}
       {snapshot && page === 'Browser' && <BrowserProfiles key={selected?.id ?? 'all'} projects={projects} project={selected}/>}
       {snapshot && page === 'Web Lab' && (selected ? <WebLab key={selected.id} project={selected}/> : projectChooser('Choose a project to run its web tests.'))}
       {snapshot && page === 'Device Lab' && (selected && androidAdapters.has(selected.adapter)

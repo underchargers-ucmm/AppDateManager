@@ -254,18 +254,14 @@ class UnprotectedToolTests(Case):
             with self.assertRaises(ValueError):
                 full.checked(argv, "open")
 
-    def test_sudo_asks_every_time_and_never_waits_overnight(self):
+    def test_sudo_asks_every_time_and_is_refused_in_a_job(self):
         with patch.object(full, "touch_id", return_value=True):
             self.assertEqual(full.checked(["/usr/bin/sudo", "softwareupdate", "-l"], "sudo"), ["/usr/bin/sudo", "-k", "softwareupdate", "-l"])
             for words in ([], ["rm", "-rf", "/x"], ["-s"], ["-u", "root", "ls"], ["/bin/zsh", "-c", "x"], ["A=1", "ls"], ["-n", "ls"]):
                 with self.assertRaisesRegex(ValueError, "one named program"):
                     full.checked(["/usr/bin/sudo", *words], "sudo")
-            with store.database() as db:
-                store.put_setting(db, "overnight", {"active": True})
-            with self.assertRaisesRegex(ValueError, "off during overnight mode"):
+            with patch.object(full.autopilot, "mine", return_value={"id": "x"}), self.assertRaisesRegex(ValueError, "never part of a job"):
                 full.checked(["/usr/bin/sudo", "ls"], "sudo")
-        with store.database() as db:
-            store.put_setting(db, "overnight", {})
         with patch.object(full, "touch_id", return_value=False), self.assertRaisesRegex(ValueError, "never takes a password"):
             full.checked(["/usr/bin/sudo", "ls"], "sudo")
 
@@ -453,7 +449,7 @@ class RestartTests(Case):
 
 class SignatureTests(unittest.TestCase):
     def test_the_team_comes_from_the_certificate_and_expired_ones_are_not_used(self):
-        import adm_self_update as updater
+        import adm_sign as updater
         real, ident = subprocess.run, "A" * 40
         made = real(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", os.devnull, "-days", "30", "-subj",
                      "/UID=ABCDE12345/CN=Apple Development: Test Person (MEMBER1234)/OU=TEAMID1234/O=Test/C=PH"], capture_output=True, text=True, check=True).stdout

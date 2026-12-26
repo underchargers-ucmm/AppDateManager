@@ -271,6 +271,7 @@ def report(saved):
     if saved.get("report"):
         lines += [saved["report"].strip(), ""]
     for title, items in (("What I need from you", [f"{item['what']} **{item['needed']}**" for item in saved["blocked"]]),
+                         ("macOS asked something during the job", saved.get("popups", [])),
                          ("Tasks", [f"[{'x' if item['done'] else ' '}] {item['title']}" for item in saved["tasks"]]),
                          ("Refused by ADM", list(dict.fromkeys(item["what"] for item in saved["refused"]))),
                          ("Interruptions, all resumed by ADM", [f"{clock(item['at'])}: {item['why']}" for item in saved["resumed"]])):
@@ -288,6 +289,7 @@ def server():
 
 
 def launch(saved):
+    import adm_setup
     program = claude()
     if not program:
         raise ValueError("Claude Code is not installed on this Mac.")
@@ -301,7 +303,7 @@ def launch(saved):
             "--allowedTools", "mcp__adm", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--setting-sources", "", "--disable-slash-commands",
             "--append-system-prompt", RULES, *(["--resume", saved["session"]] if saved["talked"] else ["--session-id", saved["session"]])]
     prompt = ("You were interrupted. Call job_state and continue where you stopped." if saved["talked"] or saved["launches"] else
-              f"Project: {saved['project_name']} ({saved['project']})\nThe job's folder for evidence: {saved['folder']}\n\nThe owner's goal:\n{saved['goal']}")
+              f"Project: {saved['project_name']} ({saved['project']})\nThe job's folder for evidence: {saved['folder']}\n{adm_setup.facts(saved['project'])}\n\nThe owner's goal:\n{saved['goal']}")
     job = host.start_job(saved["project"], "Claude Code, started by ADM", str(folder), f"Autopilot {saved['id']}", timeout=7 * 86400,
                          prepared=(argv, environment()), stdin=prompt, autopilot=saved["id"])
     try:
@@ -383,6 +385,10 @@ def advance(saved):
             subprocess.Popen(["/usr/bin/caffeinate", "-i", "-s", "-w", str(job["pid"])], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
             change(saved["id"], awake=job["pid"])
+        elif time.time() - saved.get("looked", 0) > 10:
+            import adm_setup
+            asked = adm_setup.popups()  # Nobody is there to answer, so the owner reads about it in the report.
+            change(saved["id"], looked=time.time(), popups=lambda row: sorted({*row.get("popups", []), *asked}))
         return
     saved = listen(saved)
     if saved.get("report") is not None:
@@ -454,8 +460,9 @@ def status():
 
 
 def state():
+    import adm_setup
     saved = mine()
-    return {key: saved[key] for key in ("goal", "project", "project_name", "folder", "tasks", "notes", "blocked", "refused", "resumed")}
+    return {key: saved[key] for key in ("goal", "project", "project_name", "folder", "tasks", "notes", "blocked", "refused", "resumed")} | {"about": adm_setup.facts(saved["project"])}
 
 
 def text(value, limit, name):
