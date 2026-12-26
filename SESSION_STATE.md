@@ -2,14 +2,14 @@
 
 ## New layout, all ten pages · 2026-12-26
 
-- Source only, local commits c9a582f, 48e104d, c6623ab, ef4930e, 8b74221 and the one with this text. Not pushed, not installed. Installed is 0.8.1 (8e75d35); the next install needs a new version number.
+- Installed on the owner's Mac on 2026-12-26 as 0.8.2 (a644abd), pushed to feat/control-center-phase1. Native check 61 of 61, including Touch ID and a running tunnel; the updater's own tests passed; signature, database and 6 projects checked after the install. Backup: ~/ADM-backup-0.8.1-20261226-225456.
 - Terminal (src/full-terminal and the worker's native terminal) and Files (worker/adm_finder.py, src/finder.tsx, Protected features) have their new insides. The part below that calls them old is out of date.
 - AI Workspace: src/chats.tsx replaces ai-workspace, all-ai-workspace and ai-session-setup. One owner-only action, ai_bridge_chats, feeds it. ai_bridge_connect is the one switch per project: it saves the conversation and adds the four review grants to the connections that already have the project.
 - Automatic questions: submit starts "adm_ai_bridge.py --deliver" for a question that is not owner-only, when sending is on and the caller holds send_ai_chat_prompt. One lock per conversation. New tool answer_claude(code), under the submit_ai_decision grant. The owner's own answer to the same question is reused for 30 days. OWNER_TERMS now also catches deploying, publishing and pushing to production, main or a store.
 - Browser: worker/adm_chrome.py use(), the tool use_chrome, setting "chrome_sites" {profile: [host]}. The owner's checkbox is the grant. change needs an exact approval, also with Always allow, but not with Approve all; payments always do. The extension (0.2.0) learns its profile from its own page link.html, which ADM opens. The owner loads the copy in ADM's data folder, and the host renews it after an update.
 - Known limits: code editors that are no text field (Supabase SQL) cannot be filled; a website's own confirm box stops a step as uncertain; what a button does is judged by its kind and name, as the page gives them.
 - Checked: 716 worker tests in 72 files and 42 pytest tests (four files failed at first: test_diagnostics and test_lab_upgrade need pytest and pass there; test_bundle_contents showed that adm_finder.py was missing from the app bundle, now fixed; test_sources was changed to the new rule that a question without ChatGPT reaches the owner), TypeScript and Vite build, cargo check, scripts/qa-chrome-extension.py in Chrome for Testing with stand-in websites, and a click-through of all ten pages in a throwaway ADM.
-- Not checked: the native app, the owner's own Chrome, the real ChatGPT, GitHub and Supabase pages, and the Playwright scripts.
+- Not checked: a click-through of the installed app, the owner's own Chrome, the real ChatGPT, GitHub and Supabase pages, and the Playwright scripts.
 
 ## New layout, first part · 2026-12-26
 
