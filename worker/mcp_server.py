@@ -24,6 +24,7 @@ from mcp.types import ToolAnnotations
 from adm_store import ACTIVE, database, integer, project_row, setting
 from adm_worker import bundle_version, call as worker_call, project_environment, worker_active
 import adm_android
+import adm_autopilot as autopilot
 import adm_remote
 import adm_sources as sources
 import adm_permissions as permissions
@@ -66,12 +67,16 @@ PROFILE = None
 def access():
     if bundle_version() != START_VERSION:
         raise ValueError("ADM was updated. Reconnect the managed tunnel or restart the external MCP client and its stdio server.")
+    if job := autopilot.mine():
+        return {job["project"]: autopilot.operations()}
     with database() as db:
         scopes = permissions.grants(PROFILE).get("projects", {}) if PROFILE else permissions.legacy_projects(db, PROJECTS)
         return {project: permissions.mcp_grants(db, project, caller()) for project in scopes}
 
 
 def caller():
+    if autopilot.MINE:
+        return {"source": "mcp", "profile": "autopilot", "legacy": [], "allowed": [], "job": autopilot.MINE["id"]}
     return {"source": "mcp", "profile": PROFILE, "legacy": sorted(PROJECTS), "allowed": sorted(ALLOWED)}
 
 
@@ -1841,6 +1846,32 @@ def register_project(project: str, definition: dict) -> dict:
     return host.register_project(project, caller(), definition)
 
 
+# ---- Autopilot: only the Claude Code that ADM itself started sees these ----
+
+@read_tool
+def job_state() -> dict:
+    """Start here, also after an interruption: the goal, the tasks and everything saved so far."""
+    return autopilot.state()
+
+
+@mcp.tool()
+def job_progress(note: str, tasks: list[dict] | None = None) -> dict:
+    """Save progress after every step. tasks is the full list: [{"title": "...", "done": false}]."""
+    return autopilot.progress(note, tasks)
+
+
+@mcp.tool()
+def job_blocked(what: str, needed: str) -> dict:
+    """Something needs the owner. It goes into the report. needed says exactly what the owner must do. Then continue with other work."""
+    return autopilot.blocked(what, needed)
+
+
+@mcp.tool()
+def job_finish(report: str) -> dict:
+    """End the job. report is Markdown for the owner: what works, what fails, what was not tested, where the evidence is."""
+    return autopilot.done(report)
+
+
 def main():
     global PROFILE
     os.umask(0o077)
@@ -1848,7 +1879,15 @@ def main():
     parser.add_argument("--allow", choices=sorted(WRITES), action="append", default=[])
     parser.add_argument("--project", action="append", default=[])
     parser.add_argument("--permission-profile")
+    parser.add_argument("--autopilot")
     args = parser.parse_args()
+    if args.autopilot:
+        autopilot.attach(args.autopilot)
+        for name in [tool.name for tool in mcp._tool_manager.list_tools() if tool.name not in autopilot.TOOLS]:
+            mcp._tool_manager.remove_tool(name)
+        return mcp.run(transport="stdio")
+    for name in ("job_state", "job_progress", "job_blocked", "job_finish"):
+        mcp._tool_manager.remove_tool(name)
     if args.permission_profile:
         permissions.key(args.permission_profile)
     PROFILE = args.permission_profile

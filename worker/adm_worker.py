@@ -1019,7 +1019,9 @@ def run_worker(once=False, wait_lock=False):
             import adm_remote_approvals
             threading.Thread(target=adm_remote_approvals.loop, args=(cloud_stop,), daemon=True, name="adm-approvals").start()
             threading.Thread(target=adm_owner_channel.loop, args=(cloud_stop,), daemon=True, name="adm-owner-channel").start()
+            import adm_autopilot
             import adm_full
+            threading.Thread(target=adm_autopilot.loop, args=(cloud_stop,), daemon=True, name="adm-autopilot").start()
             threading.Thread(target=adm_full.revive, args=(cloud_stop,), daemon=True, name="adm-keep-running").start()
         while not STOP:
             job = claim(once)
@@ -1263,7 +1265,7 @@ LOCAL_HOST_ACTIONS = ("host_access_status", "host_access_set", "host_terminal_mo
                       "host_registration_revoke", "host_terminal_sessions", "host_terminal_open", "host_terminal_control",
                       "host_maintenance_status", "host_source_access", "host_maintenance_start", "host_maintenance_reconnect",
                       "full_terminal_status", "full_terminal_set", "full_terminal_tunnel", "full_terminal_run", "full_terminal_job",
-                      "full_terminal_tab")
+                      "full_terminal_tab", "autopilot_status", "autopilot_start", "autopilot_stop", "autopilot_remove")
 
 
 def local_host_action(action, data):
@@ -1276,6 +1278,15 @@ def local_host_action(action, data):
     if action == "host_access_set":
         return adm_host.configure(data.get("enabled"), data.get("confirmed"), data.get("revision"),
                                   data.get("default_profile", "full_development"), data.get("terminal_mode"))
+    if action.startswith("autopilot"):
+        import adm_autopilot
+        if action == "autopilot_start":
+            return adm_autopilot.start(data["project"], data.get("goal"), data.get("confirmed"))
+        if action == "autopilot_stop":
+            return adm_autopilot.stop(data["job"])
+        if action == "autopilot_remove":
+            adm_autopilot.remove(data["job"])
+        return adm_autopilot.status()
     if action.startswith("full_terminal"):
         import adm_full
         if action == "full_terminal_status":

@@ -294,6 +294,9 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
     unisolated marks a call that runs project code outside ADM's boundary: only an exact approval starts it.
     full means the owner's full terminal is on for this caller, so a standing grant does not ask again. A rule of the owner still wins.
     effect describes what an exact approval would do, in place of the general text."""
+    if actor.get("job"):
+        import adm_autopilot
+        return adm_autopilot.gate(project, operation, tool, arguments, effect)
     exact = unisolated or tool in ALWAYS_ASK
     agent, resources = agent_of(actor), touched(arguments)
     with database() as db:

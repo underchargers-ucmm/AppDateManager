@@ -488,6 +488,12 @@ def terminal_identity(db, project, source, profile=None, legacy=()):
 
 def mcp_grants(db, project, actor, adjusted=True):
     project_row(db, project)
+    if actor.get("job"):
+        import adm_autopilot
+        job = setting(db, adm_autopilot.KEY, {}).get(actor["job"], {})
+        if job.get("state") != "running" or job["project"] != project:
+            raise ValueError("This job is over, or it works on another project.")
+        return adm_autopilot.operations()
     profile = actor.get("profile")
     if profile:
         scopes = setting(db, key(profile), {}).get("projects", {})

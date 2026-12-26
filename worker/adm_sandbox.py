@@ -167,7 +167,7 @@ def guard_profile(state, home, app=APP, session=None, writable=(), tools=(), sim
 """
 
 
-def full_profile(state, home, app=APP, folders=(), places=None, own=(), launchers=False):
+def full_profile(state, home, app=APP, folders=(), places=None, own=(), launchers=False, closed=()):
     """folders are the project's, places are where tools clean up after themselves. Everywhere else files can be made and edited, not removed.
     own is what this project keeps inside ADM's private state."""
     places = (*TEMPORARY, *PACKAGES, *(home / name for name in CACHES)) if places is None else places
@@ -185,7 +185,7 @@ def full_profile(state, home, app=APP, folders=(), places=None, own=(), launcher
 (allow file-read-data {" ".join(path_rule(state / name) for name in ("artifacts", "toolchains", "sources", "browser-binaries", "browser-venv"))})
 {f'(allow file-read-data file-write* {" ".join(map(path_rule, own))})' if own else ""}
 (deny file-write* {" ".join(path_rule(p) for p in (app, *fixed, home / ".adm-mcp", *([sys.prefix] if sys.prefix != sys.base_prefix else [])))})
-(deny file-read-data file-write* {" ".join(path_rule(home / name) for name in VAULTS)}
+(deny file-read-data file-write* {" ".join(path_rule(home / name) for name in (*VAULTS, *closed))}
   (regex #"^{owner}/([^/]*([Ss]igning|[Ss]ecure-[Bb]ackup)|ADM-[Bb]ackup)[^/]*(/|$)"))
 (allow file-read-data (literal {json.dumps(str(home / ".ssh"))}) (literal {json.dumps(str(home / ".ssh/config"))}) (regex #"^{owner}/\\.ssh/(known_hosts[^/]*|[^/]+\\.pub)$"))
 (deny file-read-data file-write* (require-all (regex #"{KEY_FILE}") (require-not (regex #"{PUBLIC_CA}")) (require-not (regex #"/debug\\.keystore$")) {free}))
@@ -384,13 +384,13 @@ def guarded(argv, writable=(), simulators=False):
     return [SANDBOX, "-p", profile, "/bin/sh", "-c", PREPARE, str(home / ".gradle/adm-daemon"), *argv]
 
 
-def full(argv, folders, own=()):
+def full(argv, folders, own=(), closed=()):
     """Wrap a command of the full terminal. Only what the project owns can be deleted without the owner."""
     if sys.platform != "darwin":
         return list(argv)
     require("full")
     home = pathlib.Path.home().resolve()
-    return [SANDBOX, "-p", full_profile(ROOT, home, folders=folders, own=own), "/bin/sh", "-c", PREPARE, str(home / ".gradle/adm-daemon"), *argv]
+    return [SANDBOX, "-p", full_profile(ROOT, home, folders=folders, own=own, closed=closed), "/bin/sh", "-c", PREPARE, str(home / ".gradle/adm-daemon"), *argv]
 
 
 def status():

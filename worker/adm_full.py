@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import time
 
+import adm_autopilot as autopilot
 import adm_caller
 import adm_host as host
 import adm_resources as resources
@@ -48,7 +49,10 @@ def tunnel():
 
 
 def require(db):
-    if not config(db)["enabled"]:
+    """A job that the owner started has the full terminal for as long as it runs."""
+    if autopilot.mine():
+        host.require(db)
+    elif not config(db)["enabled"]:
         raise ValueError("The full terminal is off. Only the owner can turn it on, in ADM.")
     if tunnel():
         raise ValueError("The tunnel to ChatGPT is running, so the full terminal is blocked. The owner can turn the tunnel off in Terminal, Full terminal.")
@@ -72,11 +76,6 @@ def set_tunnel(on, confirmed):
     return status()
 
 
-def overnight():
-    with database() as db:
-        return setting(db, "overnight", {}).get("active") is True
-
-
 def caller():
     """Who is behind this process. The answer holds while the same program is its parent."""
     parent = os.getppid()
@@ -87,6 +86,8 @@ def caller():
 
 def available():
     """Claude only. ChatGPT connects through the tunnel, and anything unclear counts as unknown."""
+    if autopilot.mine():
+        return not tunnel()
     return enabled() and caller() == "claude"
 
 
@@ -206,8 +207,8 @@ def checked(argv, name):
         words = [os.path.basename(word) for word in argv[1:]]
         if not words or words[0] in NEVER_ROOT or words[0].startswith("-") or "=" in words[0]:
             raise ValueError("sudo runs one named program here, never a shell, a script or a delete. Ask the owner to run anything else.")
-        if overnight():
-            raise ValueError("sudo is off during overnight mode. Log this and continue with the next task.")
+        if autopilot.mine():
+            autopilot.refuse("sudo is never part of a job.")
         if not touch_id():
             raise ValueError("Touch ID for sudo is not set up on this Mac, so sudo is refused. ADM never takes a password.")
         return [argv[0], "-k", *argv[1:]]  # -k: ask every time, and ignore an earlier answer.
@@ -216,6 +217,8 @@ def checked(argv, name):
 
 def review(project, command):
     """None when the command may start now, or the effect that the owner must approve first. Discarding unsaved work is refused."""
+    if autopilot.mine():
+        autopilot.review(command)
     if DISCARD.search(command):
         with database() as db:
             places = [*folders(db, project), *own(project)]
@@ -298,6 +301,7 @@ def keep_unsaved(project):
 def start(project, command, cwd=None, name="", shell_name="zsh", env=None, timeout=7 * 86400, *, needs_gib=0, keep=False, stdin=None):
     """keep is the owner's mark: start it again when a restart of the Mac ends it."""
     host.check_command(command)
+    job = autopilot.mine()
     with database() as db:
         require(db)
         places = folders(db, project)
@@ -308,10 +312,11 @@ def start(project, command, cwd=None, name="", shell_name="zsh", env=None, timeo
     plain = program(command, variables)
     if plain and env and {name for name in env if name in ("PATH", "HOME") or name.startswith("DYLD_")}:
         raise ValueError("This tool runs without protection, so it keeps the Mac's own program settings.")
-    argv = checked(*plain) if plain else sandbox.full([host.shell(shell_name), "-lc", command], places, own(project))
+    argv = checked(*plain) if plain else sandbox.full([host.shell(shell_name), "-lc", command], places, own(project), autopilot.SIGN_INS if job else ())
     notes = keep_unsaved(project)
+    marks = {"autopilot": job["id"]} if job else {}
     job = host.start_job(project, command, str(place), name, needs_gib=needs_gib, timeout=timeout, prepared=(argv, variables), stdin=stdin,
-                         full=True, unprotected=plain is not None, keep=keep is True, notes=notes)
+                         full=True, unprotected=plain is not None, keep=keep is True, notes=notes, **marks)
     exact = host.job_dir() / (job["id"] + ".again")  # The record shows a redacted command, so the exact one is kept apart.
     exact.touch(mode=0o600)
     exact.write_text(json.dumps({"project": project, "command": command, "cwd": str(place), "name": name, "shell_name": shell_name, "env": env,
