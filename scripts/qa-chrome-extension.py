@@ -29,7 +29,7 @@ sent, failed = [], []
 NEW = """<!doctype html><title>Stand-in</title><form><textarea aria-label="Ask ChatGPT"></textarea></form><script>
 const form = document.querySelector('form');
 setTimeout(() => {
-  form.innerHTML = '<div role="textbox" contenteditable="true" aria-label="Ask ChatGPT" style="min-height:40px"></div>';
+  form.innerHTML = '<div role="textbox" contenteditable="true" aria-label="Work with ChatGPT" style="min-height:40px"></div>';
   const box = form.firstChild;
   box.addEventListener('input', () => {
     if (form.querySelector('button')) return;

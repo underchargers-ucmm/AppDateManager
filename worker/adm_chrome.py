@@ -27,8 +27,8 @@ from adm_store import ROOT
 NAME, EXTENSION = "com.underchargers.adm", "mkepplmomocdlamajfloidcagfmmaine"  # The ID follows from "key" in the extension's manifest.
 CHROME = pathlib.Path.home() / "Library/Application Support/Google/Chrome"
 # What the ChatGPT page calls its parts. Kept here, so that a small change of that site needs no new extension.
-# ChatGPT's page, before and after its change of December 2026. "Stop" is asked first: the new page uses one button for both.
-FIND = {"box": '#prompt-textarea, [role="textbox"][contenteditable="true"][aria-label="Ask ChatGPT"]',
+# ChatGPT's page, before and after its change of December 2026. Its box is "Ask ChatGPT" in a new chat and "Work with ChatGPT" in a conversation. "Stop" is asked first: the new page uses one button for both.
+FIND = {"box": '#prompt-textarea, [role="textbox"][contenteditable="true"][aria-label$="ChatGPT"]',
         "send": 'button[data-testid="send-button"], button[data-composer-submit], button[aria-label^="Send"]',
         "stop": 'button[data-testid="stop-button"], button[data-stop-generating], button[aria-label^="Stop"]',
         "attachment": 'button[data-testid="remove-attachment"], button[aria-label^="Remove file"], button[aria-label^="Remove image"]'}
