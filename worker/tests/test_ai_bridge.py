@@ -339,6 +339,14 @@ class BridgeTests(unittest.TestCase):
                 bridge.deliver(self.a, second["request_id"], pause=lambda seconds: None)
             self.assertEqual(click.call_count, 5)
 
+    def test_the_owners_page_gets_what_is_left_for_every_project(self):
+        import adm_worker
+        shown = adm_worker.call("ai_bridge_chats", {})["projects"]
+        self.assertEqual(set(shown), {self.a, self.b})
+        for project, chat in shown.items():
+            self.assertEqual(set(chat), {"config", "usage", "requests"})
+            self.assertEqual(chat["usage"], bridge.status(project)["usage"])
+
     def test_a_technical_question_is_not_an_approval(self):
         need = lambda question, options=(), evidence="", owner=False, kind="qa_plan": bridge.owner_review_required(
             {"question": question, "evidence": evidence, "requires_owner": owner, "kind": kind, "options": list(options)})

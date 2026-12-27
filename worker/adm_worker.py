@@ -1839,7 +1839,7 @@ def call(action, data):
             with database() as db:
                 ids = [row["id"] for row in db.execute("SELECT id FROM projects")]
             since, found = adm_policy.cleared(), {ident: bridge.status(ident) for ident in ids}
-            return {"projects": {ident: {"config": chat["config"], "requests": [row for row in chat["requests"] if row["created"] > since]} for ident, chat in found.items()},
+            return {"projects": {ident: {"config": chat["config"], "usage": chat["usage"], "requests": [row for row in chat["requests"] if row["created"] > since]} for ident, chat in found.items()},
                     "policy": adm_policy.status()}
         project = data["project"]
         if action == "ai_bridge_connect":

@@ -138,7 +138,7 @@ export function ProjectChats({projects, selected, choose, setup}: {projects: Pro
         <span className="avatar" aria-hidden="true">{row.name.slice(0, 1).toUpperCase()}</span><span className="chat-line"><b>{row.name}</b><small>{last(row.last)}</small></span>
         {row.waiting > 0 ? <span className="count" aria-label={`${row.waiting} waiting for you`}>{row.waiting}</span> : row.last && <small>{stamp(row.last.at).split(',')[0]}</small>}</button>)}</nav></div>
     {chat && <div className="chat">
-      <header><b>{chat.name}</b><small>{!chat.id ? 'Approvals outside a project' : config?.enabled && config.chat_send_enabled ? 'ChatGPT answers what it knows, you get the rest' : config?.enabled ? 'ChatGPT answers when Claude sends the question' : 'ChatGPT answers are off'}{config?.enabled && ` · ${left(data.projects[chat.id].usage)}`}</small>
+      <header><b>{chat.name}</b><small>{!chat.id ? 'Approvals outside a project' : config?.enabled && config.chat_send_enabled ? 'ChatGPT answers what it knows, you get the rest' : config?.enabled ? 'ChatGPT answers when Claude sends the question' : 'ChatGPT answers are off'}{config?.enabled && ` · ${data.projects[chat.id].usage.remaining.toLocaleString()} left`}</small>
         {chat.id && <button onClick={setup}><NavIcon label="Settings" size={15}/> Set up</button>}</header>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="thread" ref={thread} role="log" aria-label={`Messages of ${chat.name}`} tabIndex={0}>
