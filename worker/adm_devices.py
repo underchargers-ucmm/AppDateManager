@@ -3,6 +3,7 @@
 Fixed commands only; an agent never supplies one. adm_touch adds the live screen.
 """
 import base64
+import contextlib
 import json
 import pathlib
 import plistlib
@@ -272,9 +273,13 @@ def apk(env, value, package):
     return str(path.resolve())
 
 
+def attached(env):
+    return {row["serial"]: row["state"] for row in parse_devices(output([tool(env, "adb"), "devices"], env, "ADB did not answer", 15).decode(errors="replace"))}
+
+
 def start_emulator(env, name):
     """Start an emulator in its own window, with its data as it is. The Device Lab gives some a fixed port."""
-    busy = {row["serial"] for row in parse_devices(output([tool(env, "adb"), "devices"], env, "ADB did not answer", 15).decode(errors="replace"))}
+    busy = set(attached(env))
     with database() as db:
         pairs = [role for row in db.execute("SELECT value FROM settings WHERE key LIKE 'device_lab:%'") for role in json.loads(row["value"]).values() if role["avd"]]
     serial = next((role["serial"] for role in pairs if role["avd"] == name), None)
@@ -294,7 +299,10 @@ def start_emulator(env, name):
             if output([tool(env, "adb"), "-s", serial, "shell", "getprop", "sys.boot_completed"], env, "", 10).strip() == b"1":
                 return True
         except ValueError:
-            pass
+            # On a busy Mac adb can connect before Android has read its key, and then stays "unauthorized" for good. Android still decides.
+            with contextlib.suppress(ValueError):
+                if attached(env).get(serial) == "unauthorized":
+                    output([tool(env, "adb"), "-s", serial, "reconnect"], env, "ADB did not answer", 15)
         time.sleep(1)
     return False
 

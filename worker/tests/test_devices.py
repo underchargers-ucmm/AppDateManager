@@ -148,8 +148,9 @@ echo "$2" > {here}/name; echo "$4" > {here}/port
 trap 'rm -f {here}/port; exit' TERM
 while [ -f {here}/port ]; do sleep .1; done
 """, "adb": f"""#!/bin/sh
-[ "$1" = devices ] && {{ echo 'List of devices attached'; [ -f {here}/port ] && echo "emulator-$(cat {here}/port) device"; exit 0; }}
+[ "$1" = devices ] && {{ echo 'List of devices attached'; [ -f {here}/port ] && echo "emulator-$(cat {here}/port) $([ -f {here}/stuck ] && echo unauthorized || echo device)"; exit 0; }}
 shift 2; echo "$@" >> {here}/calls
+[ "$1" = reconnect ] && {{ rm -f {here}/stuck; exit; }}; [ -f {here}/stuck ] && exit 1
 case "$*" in "emu avd name") cat {here}/name; echo OK;; "emu kill") rm {here}/port;; *boot_completed*) echo {0 if slow else 1};; *getprop*) echo 16;;
 install*) [ -f {here}/foreign ] && exit 1; echo Success;; esac
 """, "apkanalyzer": "#!/bin/sh\ncase $3 in *own.apk) echo com.example.shop;; *) echo com.other;; esac\n"}
@@ -186,6 +187,14 @@ install*) [ -f {here}/foreign ] && exit 1; echo Success;; esac
             self.owner("install", device, path=str(own))
         self.owner("shutdown", device)
         self.assertFalse((here / "port").exists())
+
+    def test_an_emulator_that_adb_reached_too_early_is_connected_again(self):
+        here, device = self.android(), "avd:Shop-QA"
+        (here / "stuck").touch()
+        devices.assign(self.shop, [device], self.env)
+        with patch.object(devices, "WAIT", 5):
+            self.assertEqual(self.owner("boot", device), {"performed": "boot", "device": device})
+        self.owner("shutdown", device)
 
     def test_an_emulator_that_someone_else_started_stays_on_and_a_slow_one_says_so(self):
         here, device = self.android(slow=True), "avd:Shop-QA"
