@@ -1033,10 +1033,12 @@ def run_worker(once=False, wait_lock=False):
             import adm_remote_approvals
             threading.Thread(target=adm_remote_approvals.loop, args=(cloud_stop,), daemon=True, name="adm-approvals").start()
             threading.Thread(target=adm_owner_channel.loop, args=(cloud_stop,), daemon=True, name="adm-owner-channel").start()
+            import adm_ai_bridge
             import adm_autopilot
             import adm_full
             threading.Thread(target=adm_autopilot.loop, args=(cloud_stop,), daemon=True, name="adm-autopilot").start()
             threading.Thread(target=adm_full.revive, args=(cloud_stop,), daemon=True, name="adm-keep-running").start()
+            threading.Thread(target=adm_ai_bridge.loop, args=(cloud_stop,), daemon=True, name="adm-questions").start()
         while not STOP:
             job = claim(once)
             if job == "restart":

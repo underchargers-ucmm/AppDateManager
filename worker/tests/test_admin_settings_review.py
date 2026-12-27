@@ -112,7 +112,7 @@ class AdminReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.propose("permissions",{"@member":True},self.a)
         with self.assertRaises(ValueError):
-            self.propose("ai_workspace",{"daily_limit":31},self.a)
+            self.propose("ai_workspace",{"daily_limit":2001},self.a)
         with self.assertRaises(ValueError):
             self.propose("worker",{"paused":True},self.a)
         self.assertEqual(ai._config(self.b)["daily_limit"],ai.DEFAULT["daily_limit"])

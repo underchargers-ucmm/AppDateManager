@@ -193,7 +193,7 @@ export function ChatGptAnswers({projects, selected}: {projects: Project[]; selec
     <label className="ai-field">Chrome profile that is signed in to ChatGPT<select value={value.browser_profile} onChange={event => setDraft({...draft, browser_profile: event.target.value})}><option value="">Choose a profile</option>
       {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
     <details><summary>More options</summary>
-      <label className="ai-field">Most questions in a day<input type="number" min={1} max={30} value={value.daily_limit} onChange={event => setDraft({...draft, daily_limit: Number(event.target.value)})}/></label>
+      <label className="ai-field">Most questions in a day<input type="number" min={1} max={2000} value={value.daily_limit} onChange={event => setDraft({...draft, daily_limit: Number(event.target.value)})}/></label>
       <label className="ai-field">Rules that go with every question<textarea rows={3} maxLength={4000} value={value.rules} placeholder="None. Every word here costs ChatGPT tokens." onChange={event => setDraft({...draft, rules: event.target.value})}/></label></details>
     <div className="actions">{on && <button className="primary" disabled={busy || !Object.keys(draft).length} onClick={() => void save(true)}>Save changes</button>}
       <button disabled={busy || !!Object.keys(draft).length} onClick={() => void act(async () => setChecks(await adm('ai_bridge_check', {project: id})))}>Test the connection</button></div>

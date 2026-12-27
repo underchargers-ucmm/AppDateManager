@@ -338,6 +338,85 @@ class BridgeTests(unittest.TestCase):
                 bridge.deliver(self.a, second["request_id"], pause=lambda seconds: None)
             self.assertEqual(click.call_count, 5)
 
+    def test_a_technical_question_is_not_an_approval(self):
+        need = lambda question, options=(), evidence="", owner=False, kind="qa_plan": bridge.owner_review_required(
+            {"question": question, "evidence": evidence, "requires_owner": owner, "kind": kind, "options": list(options)})
+        for technical in (("Technical review only, nothing is applied. Is the order of our eleven SQL migrations sound?", ["Sound", "Not sound"]),
+                          ("In what order should the prepared changes go: migration 109, then the push-dispatch file, then the website?",),
+                          ("Which version code should the next local test APK use?", ["Version code 25"], "No release, OTA, database or production change."),
+                          ("How should the billing role be tested?", ["On a stub server", "Later"])):
+            with self.subTest(technical=technical):
+                self.assertFalse(need(*technical))
+                self.assertTrue(need(*technical, owner=True) if len(technical) == 3 else need(technical[0], owner=True))
+                self.assertTrue(need(technical[0], kind="hosted_migration"))
+        for approval in (("Should migration 109 be applied to the live database tonight?",), ("Migration 109 is ready. OK?",), ("The migration is ready. Apply it.",),
+                         ("Should I move the bearer token into the database tonight?",), ("What next?", ["Wait", "Deploy it"], "The production release is ready."),
+                         ("Should the new website build go live in production tonight?",)):
+            with self.subTest(approval=approval):
+                self.assertTrue(need(*approval))
+        self.enable_chat(self.a, send=True)
+        item = self.question("Is the documented order of these three migrations sound?", ("Sound", "Not sound"), spawn=False)
+        self.assertEqual((item["state"], item["approval_note"]), ("awaiting_chat", bridge.TECHNICAL))
+        bridge.answer(bridge.code_of(item), "Sound", False, self.actor(self.a, "submit_ai_decision"))
+        done = bridge.status(self.a, item["request_id"])
+        self.assertEqual((done["state"], done["advisory_only"], done["approval_note"]), ("answered", True, bridge.TECHNICAL))
+
+    def test_the_limit_shows_what_is_left_and_a_higher_one_lets_the_question_through(self):
+        for wrong in (0, 2001, True):
+            with self.assertRaises(ValueError):
+                self.enable_chat(self.a, limit=wrong)
+        config = self.enable_chat(self.a, send=True, limit=1)
+        first = self.question("Which of the two layouts should page one use?", spawn=False)
+        second = self.question("Which of the two layouts should page two use?", spawn=False)
+        self.assertEqual(second["state"], "deferred")
+        self.assertIn("the limit is 1", second["response"]["reason"])
+        used = bridge.status(self.a)["usage"]
+        self.assertEqual((used["limit"], used["used"], used["remaining"], used["next_place_at"]), (1, 1, 0, first["created"] + 86400))
+        again = lambda: bridge.submit(self.a, second["request_id"], "development", second["request"]["question"], "", False, spawn=False,
+                                      actor=self.actor(self.a, "ask_ai_supervisor", "send_ai_chat_prompt"), options=["Tabs", "One page"])
+        self.assertEqual(again()["state"], "deferred")  # Asking again does not go around the limit.
+        with patch.object(bridge, "existing_chrome_profile", return_value="Profile 3"):
+            bridge.configure(self.a, True, True, 2000, "ADM QA only", bridge._config(self.a)["revision"], True, "Profile 3", "chat", config["chat_url"], True)
+        self.assertTrue(bridge.status(self.a, first["request_id"])["policy_current"])  # Only the number changed: the open question stays open.
+        self.assertEqual(bridge.status(self.a, first["request_id"])["state"], "awaiting_chat")
+        self.assertEqual(again()["state"], "awaiting_chat")
+        self.assertEqual(len(bridge.status(self.a)["requests"]), 2)
+        self.assertEqual(bridge.status(self.a)["usage"]["remaining"], 1998)
+        for number in range(3, 3 + bridge.QUEUE_MAX - 2):
+            self.assertEqual(self.question(f"Which of the two layouts should page number {number} use?", spawn=False)["state"], "awaiting_chat")
+        self.assertEqual(self.question("Which of the two layouts should the last page use?", spawn=False)["state"], "busy")
+
+    def test_a_question_waits_for_the_conversation_and_is_never_sent_twice(self):
+        self.enable_chat(self.a, send=True)
+        with patch.object(bridge.subprocess, "Popen") as start, patch.object(bridge, "existing_chrome_profile", return_value="Profile 3"), \
+                patch.object(bridge, "chrome_send", side_effect=["DRAFT_EXISTS", "CLICKED"]) as click:
+            first, second = self.question("Which of the two layouts should page one use?"), self.question("Which of the two layouts should page two use?")
+            self.question("Apply the hosted database migration to production now?")
+            start.reset_mock()
+            bridge.resume()
+            start.assert_not_called()  # Their first try is still running.
+            bridge.deliver(self.a, first["request_id"], pause=lambda seconds: None)
+            later = time.time() + 3600
+            bridge.resume(later)
+            self.assertEqual([call.args[0][2:] for call in start.call_args_list], [["--deliver", self.a, first["request_id"]]])  # One per conversation, oldest first.
+            with bridge.ledger() as db:
+                db.execute("UPDATE requests SET created=created-3600")
+            self.assertEqual(bridge.status(self.a, first["request_id"])["state"], "awaiting_chat")
+            self.assertEqual(bridge.deliver(self.a, first["request_id"], pause=lambda seconds: None)["state"], "chat_sent")  # ChatGPT gets its full time.
+            bridge.deliver(self.a, first["request_id"], pause=lambda seconds: None)
+            self.assertEqual(click.call_count, 2)
+        with bridge.ledger() as db:
+            db.execute("UPDATE requests SET updated=updated-1000 WHERE id=?", (first["request_id"],))
+        self.assertEqual(bridge.status(self.a, first["request_id"])["response"]["reason"], bridge.TIMED_OUT)
+        same = self.question("Which of the two layouts should page one use?", spawn=False)
+        self.assertEqual((same["request_id"], same["state"]), (first["request_id"], "deferred"))  # It was sent, so it is not sent again.
+        bridge.answer(bridge.code_of(first), "Tabs", False, self.actor(self.a, "submit_ai_decision"))
+        self.assertEqual(bridge.status(self.a, first["request_id"])["state"], "answered")  # Late, and still the answer.
+        with bridge.ledger() as db:
+            db.execute("UPDATE requests SET created=created-? WHERE id=?", (bridge.UNSENT_DEADLINE, second["request_id"]))
+        self.assertEqual(bridge.status(self.a, second["request_id"])["state"], "deferred")
+        self.assertEqual(self.question("Which of the two layouts should page two use?", spawn=False)["state"], "awaiting_chat")  # Never sent: ask again.
+
     def test_one_switch_connects_a_project(self):
         url = "https://chatgpt.com/c/" + str(uuid.uuid4())
         on = lambda project=self.a, **more: bridge.connect(project, True, bridge._config(project)["revision"], more.pop("confirmed", True), url, "Profile 3", **more)
