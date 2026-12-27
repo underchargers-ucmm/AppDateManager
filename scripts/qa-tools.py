@@ -538,6 +538,7 @@ async def main():
     # macOS names the program behind a connection. ADM knows ChatGPT by the tunnel, so a shell takes that name. The wrapper only lets a throwaway ADM use Terminal.app.
     server.write_text(f"import sys, runpy\nsys.path.insert(0, {str(source / 'worker')!r})\nimport adm_store\nadm_store.DEFAULT_ROOT = adm_store.ROOT\n"
                       f"sys.argv[0] = {str(source / 'worker/mcp_server.py')!r}\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
+    shutil.rmtree(source / "worker/__pycache__", ignore_errors=True)
     env = {**{key: os.environ[key] for key in ("HOME", "PATH", "USER", "LANG", "TMPDIR", "ANDROID_HOME", "JAVA_HOME") if key in os.environ}, "ADM_DATA_DIR": str(state),
            "PYTHONPATH": str(source / "worker"), "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.file.allow", "GIT_CONFIG_VALUE_0": "always",
            **({"ADM_NATIVE_TERMINAL": "off"} if options.no_terminal else {})}
@@ -590,6 +591,8 @@ async def main():
             os.killpg(worker.pid, signal.SIGTERM)
         stop(state)
         log.close()
+    if (source / "worker/__pycache__").exists():
+        broken["signature"] = "A program wrote cache files beside the sources. In the installed app that breaks its signature."
     names = sorted({*offered, *c.rows})
     table = {}
     for name in names:

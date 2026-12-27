@@ -21,6 +21,9 @@ import time
 import uuid
 import zipfile
 
+if __name__ == "__main__":  # Cache files would break the signature of the installed app.
+    sys.dont_write_bytecode = True
+
 import adm_files as files
 import adm_permissions as permissions
 from adm_sandbox import guarded

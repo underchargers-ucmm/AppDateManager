@@ -37,6 +37,7 @@ Repeat it with `~/.adm-mcp/bin/python scripts/qa-tools.py REPORT.json`. It uses 
 | 12 | `get_project` left out the revision that the edit tools ask for | "projects" part of the check stops | It is in the answer | qa-tools |
 | 13 | AI access shows "Project not found" | A tunnel names a project that ADM no longer has | Such names are skipped and give no access | test_trusted |
 | 14 | An Android emulator stays "unauthorized" and is never ready | Start it while the Mac is very busy (seen at load 293) | ADM connects adb to that one emulator again; Android still decides about the key | test_devices |
+| 15 | The signature of the installed app becomes invalid | Open a project shell, then `codesign --verify --deep --strict` on the app (happened on the owner's Mac on 2026-12-27 at 12:47; found by the backup step) | Every program of ADM starts without writing Python cache files | test_bundle_contents, qa-tools |
 
 ## On this Mac
 

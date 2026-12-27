@@ -18,6 +18,9 @@ import urllib.error
 import urllib.request
 import uuid
 
+if __name__ == "__main__":  # Cache files would break the signature of the installed app.
+    sys.dont_write_bytecode = True
+
 import adm_cloud
 import adm_full
 import adm_host as host

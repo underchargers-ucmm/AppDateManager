@@ -13,6 +13,9 @@ import tarfile
 import urllib.error
 import urllib.request
 
+if __name__ == "__main__":  # Cache files would break the signature of the installed app.
+    sys.dont_write_bytecode = True
+
 from adm_preflight import Blocked
 from adm_process import Cancelled, Failed
 from adm_remote import revision

@@ -15,6 +15,9 @@ import termios
 import time
 import urllib.parse
 
+if __name__ == "__main__":  # Cache files would break the signature of the installed app.
+    sys.dont_write_bytecode = True
+
 from adm_store import database
 
 class Cancelled(Exception):

@@ -11,6 +11,9 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 
+if __name__ == "__main__":  # Cache files would break the signature of the installed app.
+    sys.dont_write_bytecode = True
+
 from adm_store import contained, digest_file
 from adm_process import Failed
 

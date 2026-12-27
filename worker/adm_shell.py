@@ -24,6 +24,9 @@ import uuid
 import urllib.parse
 from collections import deque
 
+if __name__ == "__main__":  # Cache files would break the signature of the installed app.
+    sys.dont_write_bytecode = True
+
 import adm_cloud
 import adm_files as files
 import adm_keys as keys

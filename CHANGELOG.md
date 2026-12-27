@@ -10,6 +10,7 @@
 - `manage_devices`: see all devices, assign or free them, start and stop simulators and emulators, install and record. A device that another project uses is refused, with the name of that project.
 - Agents can open seven of ADM's pages. A picture hides fields, code, chats and live screens. Files, Terminal and Accounts stay with the owner.
 - Fixed: an Android emulator started on a very busy Mac could stay "unauthorized" and never become ready.
+- Fixed: opening a project shell wrote Python cache files into the installed app, which made its signature invalid. The app itself kept working.
 - Fixed: AI access showed "Project not found" when a tunnel still named a project that is no longer in ADM.
 
 ## 0.8.7 — Claude stays connected through an update, and unsent text no longer blocks questions

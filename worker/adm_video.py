@@ -24,6 +24,9 @@ import time
 import urllib.parse
 import uuid
 
+if __name__ == "__main__":  # Cache files would break the signature of the installed app.
+    sys.dont_write_bytecode = True
+
 import adm_store as store
 
 ROLES = ("client", "tasker")
