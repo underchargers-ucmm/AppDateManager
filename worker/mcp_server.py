@@ -21,7 +21,7 @@ if __name__ == "__main__":
 
 from anyio import to_thread
 from mcp.server.fastmcp import FastMCP, Image, Context
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from mcp.types import ToolAnnotations
 
 from adm_store import ACTIVE, database, integer, project_row, setting
@@ -146,7 +146,14 @@ def call(action, data):
 
 
 def agent():
-    return "always" if always.NOW.get() else True
+    """How the devices and the browser see this caller. "always": assigned devices and test pages without a hand-over, until the owner takes them back."""
+    return "always" if always.NOW.get() or policy.trusted() else True
+
+
+def by():
+    """The name in receipts and in the log. Never the owner."""
+    import adm_team
+    return adm_team.name((CALL.get() or {}).get("client"))
 
 
 def routine_approval(project, approved):
@@ -1580,15 +1587,25 @@ def host_grant(tool, project, command=None, delete=None):
         raise ValueError("Grant this project scope locally before using the MCP tool")
     import adm_full
     full, effect = adm_full.available(), None
-    if always.NOW.get() and active_tool() in autopilot.TYPED and not adm_full.enabled():
-        raise ValueError("Terminal tabs cannot be checked for what needs the owner. Use host_run or host_job_start.")
+    given = (CALL.get() or {}).get("arguments", {})
+    if always.NOW.get() and active_tool() in autopilot.TYPED and given.get("operation") not in policy.SAFE and not adm_full.enabled() and not policy.trusted():
+        raise ValueError("Typing into a Terminal tab needs Trusted Agent Mode or the full terminal, because ADM cannot check it for what needs the owner. "
+                         "Use host_run or host_job_start, which need neither.")
     if autopilot.mine() and not full:
         raise ValueError("The owner turned the tunnel to ChatGPT on, so commands are blocked. Wait a few minutes and try again. If it stays on, call job_blocked.")
     if full and command is not None:
         effect = adm_full.review(project, command)
-    elif full and delete is not None:
-        effect = adm_full.loss(delete)
-        if always.NOW.get():
+    elif delete is not None:
+        effect = adm_full.loss(delete)  # Refuses unsaved work, for everyone.
+        if policy.trusted():
+            import adm_trusted
+            if given.get("permanent") and not adm_trusted.permanent(project, delete):
+                raise ValueError("Deleting for good works in the project's own folders, temporary folders, tool caches, and folders that the owner opened for "
+                                 "cleaning up. Leave out permanent: it then goes to the Trash.")
+            effect = None
+        elif not full:
+            effect = None  # The ordinary approval of this exact call follows.
+        elif always.NOW.get():
             place = host.resolve(delete, must_exist=True)
             if place in (top := always.folders(project, "", place if place.is_dir() else place.parent)) or not top:
                 always.hold(effect)
@@ -1796,7 +1813,7 @@ def native_terminal(project: str,
     open (new window, or tab=true), command (types it; waits for real output and exit code), read (log by offset),
     input (answer a running program), interrupt (Ctrl+C), clear, rename, resize, focus, close (ADM tabs only).
     Refused while the owner has taken control of the session."""
-    host_grant("host_terminal", project)
+    host_grant("host_terminal", project, command=text if operation == "command" else None)
     import adm_native_terminal as native
     if operation == "status":
         return native.diagnostics()
@@ -1864,12 +1881,14 @@ def get_adm_settings(project: str, kind: Literal["permissions", "project_access"
 @mcp.tool()
 def request_adm_settings_change(project: str, kind: Literal["permissions", "project_access", "ai_workspace", "worker", "host_preferences", "agent_terminal"],
                                 patch: dict, revision: str, scope: str = "*") -> dict:
-    """Prepare exact before/after settings; no change is applied here. Then call confirm_adm_settings_change for eligible chat review.
+    """Prepare exact before/after settings. In Trusted Agent Mode a routine change (worker, host_preferences, daily_limit of ai_workspace, removing
+    routine grants) is applied at once, read back and recorded as trusted_agent. Anything that gives an agent more access waits for the owner.
+    Otherwise nothing is applied here: call confirm_adm_settings_change for eligible chat review.
     agent_terminal needs one project as scope and takes enabled, folders, read_only, commands and network (off, internet or
     internet_and_local). Folders must be checkouts of that project. The owner approves it in ADM on the Mac."""
     host_grant("maintain_adm", project)
     import adm_settings_review as review
-    return review.propose(project, scope, kind, patch, revision, caller())
+    return review.readback(review.propose(project, scope, kind, patch, revision, caller()), caller())
 
 
 @read_tool
@@ -1933,7 +1952,7 @@ def apply_reviewed_routine_settings(project: str, request_id: str, review_digest
     host_grant("maintain_adm", project)
     host_grant("apply_reviewed_routine_settings", project)
     import adm_settings_review as review
-    return review.decide_delegated(project, caller(), request_id, review_digest, decision)
+    return review.readback(review.decide_delegated(project, caller(), request_id, review_digest, decision), caller())
 
 
 @mcp.tool()
@@ -1963,12 +1982,67 @@ def get_adm_self_update(project: str, log_offset: int = 0) -> dict:
     return {**adm_self_update.state(), "log": adm_self_update.log_tail(log_offset)}
 
 
+class ProjectDefinition(BaseModel):
+    model_config = ConfigDict(extra="allow")  # The other fields of the enrollment form, such as env, commands and android.
+    name: str = Field(description="Project name, up to 120 characters.")
+    repo: str = Field(description="Where the source is: https://github.com/owner/name, or the absolute path of a Git checkout, folder, .bundle or .zip on this Mac.")
+    source_type: Literal["remote_git", "local_git", "git_bundle", "local_folder", "zip_archive"] = Field(description="remote_git for GitHub.")
+    branch: str = Field(default="main", description="Leave main for a folder or a ZIP; it is not used there. Empty: the source's current branch, for local_git and git_bundle.")
+    directory: str = Field(default=".", description="The app's folder inside the source.")
+    adapter: Literal["expo", "react-native", "android", "ios", "flutter", "web", "rust", "electron", "custom"] = "custom"
+    platforms: list[Literal["android", "ios", "desktop", "web"]] = Field(default_factory=list)
+
+
+def definition_of(value):
+    value = value.model_dump() if isinstance(value, BaseModel) else ProjectDefinition.model_validate(value).model_dump()
+    if value.get("id"):
+        raise ValueError("Leave out id: registering makes a new project. Use manage_project edit for an existing one.")
+    if policy.trusted():  # Without the mode the owner approves this exact source by hand.
+        import adm_projects
+        adm_projects.authorized(value)
+    return value
+
+
 @mcp.tool()
-def register_project(project: str, definition: dict) -> dict:
+def register_project(project: str, definition: ProjectDefinition) -> dict:
     """Register a new ADM project (remote Git, local Git, folder, bundle or ZIP). It inherits the owner's default
-    access profile and this project's MCP grants. definition matches the Projects enrollment form."""
+    access profile and this project's MCP grants. Check it first with manage_project validate.
+    In Trusted Agent Mode a source on this Mac must be in a folder that the owner opened for projects."""
     host_grant("register_project", project)
-    return host.register_project(project, caller(), definition)
+    return host.register_project(project, caller(), definition_of(definition))
+
+
+@mcp.tool()
+def manage_project(project: str, operation: Literal["discover", "validate", "edit", "archive", "restore", "remove"],
+                   definition: ProjectDefinition | None = None, changes: dict | None = None, revision: str | None = None) -> dict:
+    """discover: sources in the folders that the owner opened for projects, and which are registered.
+    validate(definition): the whole check of an enrollment, also for duplicates. It saves nothing.
+    edit(changes, revision from get_project): name, branch, directory, adapter, platforms, env, required_env, commands, artifacts, node_version, auto,
+    timeout, retries, source_refresh. The answer shows the saved values.
+    archive: no new jobs and out of the lists, everything is kept. restore takes that back.
+    remove: only a project that an agent registered, without releases or credentials. ADM's copy goes to the Trash; the source is not touched."""
+    host_grant("register_project", project)
+    import adm_projects as projects
+    if operation == "discover":
+        return projects.discover()
+    if operation == "validate":
+        if definition is None:
+            raise ValueError("validate needs a definition with name, repo and source_type.")
+        return projects.validate(definition_of(definition))
+    if operation == "edit":
+        return projects.edit(project, changes, revision, by())
+    return projects.remove(project, by()) if operation == "remove" else projects.archive(project, operation == "archive", by())
+
+
+@mcp.tool()
+def clean_up(project: str, operation: Literal["list", "remove"] = "list", paths: list[str] | None = None, permanent: bool = False) -> dict:
+    """Free disk space. list shows what may go: older builds, folders of ended chats, tool caches, and folders that the owner opened for cleaning up.
+    remove(paths) takes exact paths from it, or deeper ones, and returns a receipt with the disk space before and after.
+    Without permanent they go to the Trash, which frees the space only when it is emptied. Older builds and folders of ended chats always go for good.
+    ADM keeps back key files, unsaved Git work and caches that a running build uses."""
+    host_grant("host_files", project)
+    import adm_trusted
+    return adm_trusted.listing() if operation == "list" else adm_trusted.remove(project, paths, permanent, by())
 
 
 # ---- "Always allow": one switch per project ----

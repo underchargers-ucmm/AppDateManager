@@ -50,12 +50,22 @@ class AdminReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.approve(row)
 
-    def test_approve_all_applies_a_change_at_once(self):
+    def test_trusted_mode_applies_routine_changes_and_never_new_access(self):
         import adm_policy
         adm_policy.allow_all(True, True)
-        row = review.propose(self.a, "*", "permissions", {"read_ai_supervisor": True}, self.inspect("permissions")["revision"], self.actor)
-        self.assertEqual(row["state"], "applied")
-        self.assertEqual(self.inspect("permissions")["current"], row["after"])
+        ask = lambda kind, patch, scope="*": review.readback(review.propose(self.a, scope, kind, patch, self.inspect(kind, scope)["revision"], self.actor), self.actor)
+        for kind, patch in (("worker", {"prevent_sleep": True}), ("host_preferences", {"terminal_mode": "background"}), ("ai_workspace", {"daily_limit": 20}),
+                            ("permissions", {"run_tests": False})):
+            with self.subTest(kind):
+                row = ask(kind, patch)
+                self.assertEqual((row["state"], row["decision_channel"], row["verified"]), ("applied", "trusted_agent", True))
+                self.assertEqual(self.inspect(kind)["current"], row["current"])
+        for kind, patch in (("permissions", {"read_ai_supervisor": True}), ("project_access", {"profile": "full_development"}), ("ai_workspace", {"browser_enabled": True})):
+            with self.subTest(kind):
+                before = self.inspect(kind)["current"]
+                self.assertEqual(ask(kind, patch)["state"], "pending")
+                self.assertEqual(self.inspect(kind)["current"], before)
+        self.assertNotIn("local_owner", str([row.get("decision_channel") for row in review.listing()]))
 
     def test_project_override_and_stale_request(self):
         row=self.propose("permissions",{"read_ai_supervisor":True},self.b)

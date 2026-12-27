@@ -243,8 +243,12 @@ def review(project, command, guarded=True):
             if changes(repo):
                 raise ValueError(f"{repo} has unsaved work that this command could discard. Commit it first.")
     found = next((effect for pattern, effect in ASK if pattern.search(command)), None)
-    if guarded and always.NOW.get() and (what := " ".join(filter(None, [always.effect(command), found]))):
-        always.hold(what)
+    if guarded and always.NOW.get():
+        import adm_policy
+        with database() as db:  # Trusted Agent Mode leaves only payments to the owner.
+            covered = adm_policy.all_on(db) and adm_policy.opened(db, "host_run", "host_terminal", {"command": command})
+        if not covered and (what := " ".join(filter(None, [always.effect(command), found]))):
+            always.hold(what)
     if guarded and caller() == "tunnel":  # What Claude asks for under Always allow, ChatGPT asks for as well.
         return " ".join(filter(None, [always.effect(command), found])) or None
     return found

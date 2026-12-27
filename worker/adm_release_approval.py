@@ -4,6 +4,7 @@ import re
 import time
 import uuid
 
+import adm_host as host
 import adm_permissions as permissions
 import adm_policy as policy
 from adm_store import SHA, database, encode, integer, project_row, queue, setting
@@ -72,7 +73,9 @@ def submit(project, kind, fields, actor):
         db.execute("INSERT INTO development_approvals(id,project,kind,request,revision,created) VALUES(?,?,?,?,?,?)",
                    (ident, project, kind, encoded, current["revision"], now))
         approved = policy.all_on(db)
-    # The owner's "Approve all" is on: every check of an approval by hand still runs.
+    # In Trusted Agent Mode every check of an approval by hand still runs.
+    if approved:
+        host.audit(project, "trusted_agent", tool="request_project_release", permission=kind, approval=ident)
     return {"id": ident, "state": "approved", "job": decide(project, ident, True)} if approved else {"id": ident, "state": "pending", "job": None}
 
 

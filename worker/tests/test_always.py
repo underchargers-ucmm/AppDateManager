@@ -280,8 +280,19 @@ class OwnerTests(AlwaysCase):
 
     def test_typed_tabs_are_not_a_way_around_it(self):
         self.turn()
-        with self.assertRaisesRegex(ValueError, "Terminal tabs"):
+        with self.assertRaisesRegex(ValueError, "Trusted Agent Mode"):
             self.use("host_shell", operation="open")
+        self.assertEqual(self.use("native_terminal", operation="list"), [])  # Looking needs nothing more.
+
+    def test_trusted_mode_opens_tabs_and_leaves_only_payments(self):
+        self.turn()
+        policy.allow_all(True, True)
+        for operation, text in (("open", None), ("input", "y"), ("command", "git push origin main")):
+            with self.subTest(operation), self.call("native_terminal", project=self.a, operation=operation, text=text):
+                mcp.host_grant("host_terminal", self.a, command=text if operation == "command" else None)
+        with self.call("native_terminal", project=self.a, operation="command", text="stripe charges create"), self.assertRaisesRegex(ValueError, "payments"):
+            mcp.host_grant("host_terminal", self.a, command="stripe charges create")
+        self.assertIsNone(full.review(self.a, "git push origin main"))
 
 
 class SyncTests(AlwaysCase):

@@ -17,7 +17,8 @@ from adm_store import database, project_row, put_setting, seal, setting
 
 RULES, REQUESTS = "permission_rules", "permission_requests"
 CLEARED = "chats_cleared"  # When the owner last cleared the chats. Older rows are only hidden: a rejection still counts, and an answer is still reused.
-ALL = "allow_all"  # The owner's switch that lets every request through, also those of ChatGPT.
+ALL = "allow_all"  # The owner's switch "Trusted Agent Mode", earlier "Approve all": Claude and ChatGPT work without asking. Only payments ask.
+MODE = "trusted_agent"  # What the switch let through. Never "local_owner", which is a person's click in ADM.
 REMOTE = ("telegram", "adm_cloud")  # Channels that verify the owner themselves.
 MODES = ("deny", "local", "ask", "allow")  # Most restrictive first: earlier wins a tie.
 SCOPE = ("session", "resource", "project", "agent", "operation", "environment")  # Most specific first.
@@ -33,7 +34,7 @@ RESOURCES = (*PATHS, "command", "device", "serial", "role", "recipe", "resource"
 SECRET_NAME = re.compile(r"(?i)(token|secret|password|passphrase|api_?key|private_?key|credential|authorization)")
 # Unrestricted access to the Mac. A saved grant only lets an agent ask; the owner opens a time window.
 TIMED = frozenset({"host_terminal", "host_files", "register_project"})
-ALWAYS_ASK = frozenset({"start_adm_self_update", "set_project_answers"})  # Replaces ADM itself, so no rule or window covers it. Only the owner's "Approve all" does.
+ALWAYS_ASK = frozenset({"start_adm_self_update", "set_project_answers"})  # Replaces ADM itself, so no rule or window covers it. Only Trusted Agent Mode does.
 # Reading or stopping something already allowed needs no new decision.
 SAFE = frozenset({"status", "list", "read", "interrupt", "close", "resize", "rename", "focus", "screenshot", "clear"})
 WINDOW, MAX_WINDOW = 3600, 24 * 3600
@@ -148,8 +149,13 @@ def all_on(db):
     return setting(db, ALL, {}).get("on") is True
 
 
+def trusted():
+    with database() as db:
+        return all_on(db)
+
+
 def opened(db, tool, operation, arguments):
-    """True while the owner's "Approve all" covers this call: everything but payments."""
+    """True while Trusted Agent Mode covers this call: everything but payments."""
     if not all_on(db):
         return False
     given = json.dumps({name: value for name, value in arguments.items() if name not in ("reason", "name", "cwd", "chat")}, ensure_ascii=False)
@@ -180,9 +186,9 @@ def allow_all(on, confirmed):
                 row["state"] = "void"
             elif on and row["state"] == "pending" and not row["hidden"]:
                 if row["kind"] == "grant" and row["operation"] in adm_always.operations():
-                    row.update(state="allowed", choice="all", channel="local_owner", decided=now)
+                    row.update(state="allowed", choice="all", channel=MODE, decided=now)
                 elif row["kind"] == "call" and opened(db, row["tool"], row["operation"], row["arguments"]):
-                    row.update(state="approved", choice="all", channel="local_owner", decided=now, use_by=now + USE_WITHIN)
+                    row.update(state="approved", choice="all", channel=MODE, decided=now, use_by=now + USE_WITHIN)
         put_setting(db, REQUESTS, rows)
         seal(db)
     host.audit("owner", "allow_all", on=on)
@@ -396,6 +402,7 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
             return None
         actor = {key: value for key, value in actor.items() if key != "job"}
     import adm_always
+    import adm_host as host
     exact = unisolated or tool in ALWAYS_ASK
     if actor.get("always") and tool not in ALWAYS_ASK and operation in adm_always.operations() and not effect:
         with database() as db:
@@ -419,7 +426,10 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
             mode = "ask"
         if mode == "deny":
             raise ValueError(f"The owner denied {named(operation)} here. Continue other work.")
-        if mode == "allow" or everything and granted:
+        if mode == "allow":
+            return None
+        if everything and granted:
+            host.audit(project, "trusted_agent", tool=tool, permission=operation, agent=agent, client=client, session=session)
             return None
         if not granted:  # Asking about each call narrows a grant. It never replaces one.
             raise ValueError(f"Grant this operation ({operation}) to the exact project in local ADM permissions, or call request_permission "
@@ -433,7 +443,7 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
                 continue
             if row["state"] in ("pending", "approved") and row["access_revision"] != revision:
                 row["state"] = "void"
-            elif row["state"] == "approved" and (mode != "local" or row["channel"] == "local_owner"):
+            elif row["state"] == "approved" and (mode != "local" or row["channel"] in ("local_owner", MODE)):
                 row.update(state="executing", receipt={"started": time.time(), "result": "unknown"})
                 put_setting(db, REQUESTS, rows)
                 return row["id"]

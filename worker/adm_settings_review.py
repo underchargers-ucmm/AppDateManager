@@ -10,6 +10,7 @@ import time
 import uuid
 
 import adm_ai_bridge as ai
+import adm_host as host
 import adm_permissions as permissions
 from adm_store import database, project_row, put_setting, setting
 
@@ -180,8 +181,9 @@ def propose(project, scope, kind, patch, revision, actor):
         requests[ident] = row
         put_setting(db, KEY, requests)
         import adm_policy
-        approved = adm_policy.all_on(db)
-    return decide(ident, row["review_digest"], True, channel="local_owner") if approved else public(row)
+        trusted = adm_policy.all_on(db) and delegable(row)
+    # Trusted Agent Mode applies routine settings. What gives an agent more access, or opens a website or a chat to it, waits for the owner.
+    return decide(ident, row["review_digest"], True, channel=adm_policy.MODE) if trusted else public(row)
 
 
 def public(row):
@@ -246,6 +248,10 @@ def chat_eligible(row):
     return False
 
 
+def delegable(row):
+    return chat_eligible(row) or row["kind"] == "host_preferences"  # An agent chooses this for each command already.
+
+
 def chat_prompt(row):
     """Exact, bounded diff of the persisted preview (not caller-supplied prose)."""
     names = row["before"]["projects"]
@@ -301,7 +307,7 @@ def decide(ident, review_digest, approved, *, _chat=None, _delegated=False, chan
         row = rows.get(ident)
         if not row or row["review_digest"] != review_digest:
             raise ValueError("Reload the exact pending request.")
-        if channel != "local_owner" and not chat_eligible(row):
+        if channel != "local_owner" and not (delegable(row) if channel == "trusted_agent" else chat_eligible(row)):
             raise ValueError("This request requires local owner review.")
         if _chat is not None:
             project, actor = _chat
@@ -333,4 +339,13 @@ def decide(ident, review_digest, approved, *, _chat=None, _delegated=False, chan
         row.update(state="applied" if approved else "rejected", decided=time.time(),
                    decision_channel="delegated_mcp" if _delegated else "mcp_elicitation" if _chat is not None else channel)
         put_setting(db, KEY, rows)
-        return public(row)
+    host.audit(row["project"], "settings_change", request=ident, kind=row["kind"], state=row["state"], channel=row["decision_channel"])
+    return public(row)
+
+
+def readback(row, actor):
+    """Read the saved settings again, so the answer says what is there now and not what was asked for."""
+    if row["state"] != "applied":
+        return row
+    current = inspect(row["project"], row["scope"], row["kind"], actor)["current"]
+    return {**row, "verified": current == row["after"], "current": current}

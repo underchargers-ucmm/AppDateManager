@@ -10,6 +10,7 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -25,6 +26,7 @@ SESSION_ID = re.compile(r"[a-f0-9]{16}")
 MARKER = re.compile(rb"\x1b\]697;([a-f0-9]{16});(start|done);(\d+)(?:;(\d+))?\x07")
 ANSI = re.compile(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-B]|\x1b[=>]|[\r\x0e\x0f]")
 MAX_OUTPUT = 256 * 1024
+KEEP = 14 * 86400  # Seconds that the log of an ended session stays.
 
 ZSHRC = r'''[[ -f "$HOME/.zshrc" ]] && ZDOTDIR="$HOME" source "$HOME/.zshrc"
 _adm_n=0
@@ -83,10 +85,13 @@ class AppleTerminal:
         tty, window = out.split("|")
         return tty, int(window)
 
-    def new_tab(self, window, command, title):
-        out = self.osa(f'tell application "Terminal"\nactivate\nset index of window id {int(window)} to 1\nend tell\n'
-                       f'tell application "System Events" to keystroke "t" using command down\ndelay 0.5\n'
-                       f'tell application "Terminal"\nset t to do script {self.quote(command)} in selected tab of front window\n'
+    def new_tab(self, beside, command, title):
+        """Open a tab next to a live tab, found by its tty: a window id can outlive its window. Nothing is typed unless the tab is really new."""
+        out = self.osa(f'tell application "Terminal"\nactivate\n{self.tab(beside)}set index of win to 1\nset before to tty of every tab of win\nend tell\n'
+                       f'tell application "System Events"\nset frontmost of process "Terminal" to true\nkeystroke "t" using command down\nend tell\ndelay 0.5\n'
+                       f'tell application "Terminal"\nset fresh to selected tab of front window\n'
+                       f'if (tty of fresh) is in before then error "ADM could not open a new tab"\n'
+                       f'set t to do script {self.quote(command)} in fresh\n'
                        f'set custom title of t to {self.quote(title)}\nset title displays custom title of t to true\n'
                        f'return (tty of t) & "|" & (id of front window)\nend tell')
         tty, window = out.split("|")
@@ -222,6 +227,22 @@ def state(record):
             "log_size": len(data)}
 
 
+def reap():
+    """Close the record of every session whose shell has ended, and forget the logs of old ones. Never touches a window."""
+    for record in records():
+        place = folder(record["id"])
+        if not record.get("closed"):
+            pid, tty = shell_info(record["id"])
+            if pid is None and time.time() - record["created"] < 60:
+                continue  # Still starting.
+            shown = subprocess.run(["ps", "-o", "tty=", "-p", str(pid or 0)], capture_output=True, text=True, timeout=5).stdout.strip()
+            if shown and tty and shown.endswith(os.path.basename(tty).removeprefix("tty")):
+                continue  # The number alone could be a newer program's.
+            save({**record, "closed": time.time(), "ended": "The shell had ended."})
+        elif time.time() - record["closed"] > KEEP:
+            shutil.rmtree(place)
+
+
 def open_session(project, name="ADM", cwd=None, tab=False, actor="mcp"):
     import adm_host
     reason = available()
@@ -241,13 +262,18 @@ def open_session(project, name="ADM", cwd=None, tab=False, actor="mcp"):
     (path / "profile.sb").write_text(guard_profile(ROOT, pathlib.Path.home().resolve(), session=path, tools=trusted(), simulators=True))
     title = f"ADM · {str(name)[:40]}"
     command = BACKEND.launch_command(path, session, cwd)
-    existing = [state(r) for r in records(project) if r.get("window") and not r.get("closed")]
-    if tab and existing:
-        tty, window = BACKEND.new_tab(existing[0]["window"], command, title)
-    else:
+    reap()
+    beside, note = next((r["tty"] for r in records(project) if not r.get("closed")), None) if tab else None, None
+    try:
+        tty, window = BACKEND.new_tab(beside, command, title) if beside else BACKEND.new_window(command, title)
+    except (ValueError, PermissionError) as error:
+        if not beside:
+            raise
+        note = f"ADM opened a window instead of a tab: {error}"
         tty, window = BACKEND.new_window(command, title)
     record = save({"id": session, "project": project, "name": str(name)[:40], "title": title, "tty": tty,
-                   "window": window, "cwd": str(cwd), "created": time.time(), "opened_by": actor, "revoked": False})
+                   "window": window, "cwd": str(cwd), "created": time.time(), "opened_by": actor, "revoked": False,
+                   **({"note": note} if note else {})})
     deadline = time.monotonic() + 15
     while not state(record)["ready"]:
         if time.monotonic() > deadline:
@@ -268,6 +294,7 @@ def records(project=None):
 
 
 def listing(project=None):
+    reap()
     return [state(record) for record in records(project)]
 
 

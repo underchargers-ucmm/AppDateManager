@@ -212,8 +212,13 @@ def remove(digest, confirmed):
     now = surplus()
     if not now["items"] or now["digest"] != digest:
         raise ValueError("The list changed. Look at it again, then confirm.")
+    freed, problems = drop(now["items"], "owner")
+    return {**surplus(), "freed": freed, "problems": problems}
+
+
+def drop(items, by):
     freed, problems = 0, []
-    for item in now["items"]:
+    for item in items:
         path = pathlib.Path(item["path"])
         try:
             if path.resolve() != path:
@@ -224,7 +229,7 @@ def remove(digest, confirmed):
                     db.execute("BEGIN IMMEDIATE")
                     forget_build(db, item["artifact"])
             freed += item["bytes"]
-            host.audit("owner", "space_removed", path=item["path"], bytes=item["bytes"], at=time.time())
+            host.audit(by, "space_removed", path=item["path"], bytes=item["bytes"], at=time.time())
         except (OSError, ValueError) as error:
             problems.append(f"{item['path']}: {error}")
-    return {**surplus(), "freed": freed, "problems": problems}
+    return freed, problems

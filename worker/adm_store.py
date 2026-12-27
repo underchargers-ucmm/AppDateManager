@@ -601,6 +601,8 @@ def save_project(db, data, *, enrolling=False):
 def queue(db, project, kind, request=None):
     if setting(db, "self_update_pending", None):
         raise ValueError("ADM self-update is holding the queue. Finish the installed update before queuing work.")
+    if project["id"] in setting(db, "archived_projects", {}):
+        raise ValueError("This project is archived. Restore it first.")
     request = {"credential_environment": setting(db, "environment_profile:" + project["id"], "development"), **(request or {})}
     import adm_sources as sources
     if request.get("format") == "qa-apk":

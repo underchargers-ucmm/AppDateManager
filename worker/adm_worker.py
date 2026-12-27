@@ -912,8 +912,11 @@ def claim(once=False):
             return "restart"
         if setting(db, "paused", False):
             return None
+        archived = setting(db, "archived_projects", {})
         for row in db.execute("SELECT id,config FROM projects WHERE next_poll<=?", (now,)).fetchall():
             project = json.loads(row["config"])
+            if row["id"] in archived:
+                continue
             if sources.managed(project):
                 if project.get("source_refresh") != "automatic":
                     continue
@@ -2110,6 +2113,16 @@ def call(action, data):
         if action == "policy_restore":
             return policy.restore_access(data.get("confirmed"))
         return policy.public(policy.decide(data["id"], data["review_digest"], data.get("choice"), "local_owner"))
+    if action in ("trusted_status", "trusted_folders", "project_archive", "project_remove"):
+        if data.get("_actor"):
+            raise ValueError("The owner does this in ADM.")
+        if action.startswith("trusted"):
+            import adm_trusted as trusted
+            return trusted.status() if action == "trusted_status" else trusted.configure(data.get("kind"), data.get("folders"), data.get("confirmed"))
+        import adm_projects as projects
+        if data.get("confirmed") is not True:
+            raise ValueError("Confirm it in ADM.")
+        return projects.remove(data["project"], "owner") if action == "project_remove" else projects.archive(data["project"], data["on"] is True, "owner")
     if action in ("scoped_terminal_status", "scoped_terminal_save"):
         if data.get("_actor"):
             raise ValueError("Terminal boundaries are local to ADM.")
@@ -2279,6 +2292,7 @@ def call(action, data):
         if action == "overview":
             return {
                 "projects": [project_row(db, row["id"]) for row in db.execute("SELECT id FROM projects ORDER BY rowid")],
+                "archived": sorted(setting(db, "archived_projects", {})),
                 "jobs": [dict(row) for row in db.execute(f"""SELECT id,project,kind,sha,state,detail,attempt,queued,started,finished
                          FROM jobs ORDER BY (state IN {ACTIVE}) DESC,id DESC LIMIT 250""")],
                 "artifacts": [dict(row) for row in db.execute("SELECT * FROM artifacts WHERE kind NOT LIKE '%-deleted' ORDER BY id DESC LIMIT 250")],

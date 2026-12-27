@@ -50,7 +50,11 @@ class FakeTerminal:
         self.titles[tty] = title
         return tty, self.tabs[tty][2]
 
-    new_tab = lambda self, window, command, title: self.new_window(command, title)
+    def new_tab(self, beside, command, title):
+        if beside not in self.tabs:
+            raise ValueError("ADM session tab is closed")
+        self.beside = beside
+        return self.new_window(command, title)
 
     @staticmethod
     def drain(fd):
@@ -164,6 +168,26 @@ class NativeTerminalTests(unittest.TestCase):
         native.manage(self.project, other["id"], "close", remote=False)
         self.assertEqual(self.fake.closed, [other["tty"]])
         self.assertIn(session["tty"], self.fake.tabs)
+
+    def test_a_tab_never_opens_beside_a_session_that_ended(self):
+        first = native.open_session(self.project, "First")
+        self.fake.close(first["tty"])  # The owner closed the window, so ADM was not told.
+        self.wait(lambda: not native.state(native.meta(first["id"]))["alive"])
+        second = native.open_session(self.project, "Second", tab=True)
+        self.assertTrue(second["alive"])
+        self.assertTrue(native.meta(first["id"])["closed"])
+        third = native.open_session(self.project, "Third", tab=True)
+        self.assertEqual((self.fake.beside, "note" in third), (second["tty"], False))
+        with mock.patch.object(self.fake, "new_tab", side_effect=PermissionError("no Accessibility")):
+            self.assertIn("instead of a tab", native.open_session(self.project, "Fourth", tab=True)["note"])
+
+    def test_ended_sessions_are_closed_and_old_logs_go(self):
+        session = native.open_session(self.project, "Old")
+        native.manage(self.project, session["id"], "close")
+        self.assertIn(session["id"], [row["id"] for row in native.listing(self.project)])
+        native.save({**native.meta(session["id"]), "closed": time.time() - native.KEEP - 1})
+        self.assertEqual(native.listing(self.project), [])
+        self.assertFalse(native.folder(session["id"]).exists())
 
     def test_visible_run_reuses_session_and_respects_preference(self):
         first = native.run(self.project, "pwd", cwd=str(self.home), timeout=10)
