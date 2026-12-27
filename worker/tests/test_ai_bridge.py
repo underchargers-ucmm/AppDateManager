@@ -253,6 +253,7 @@ class BridgeTests(unittest.TestCase):
         self.assertNotEqual(a["chat_url"],b["chat_url"])
         for item in [a,b]:
             self.assertIn("ANSWER THROUGH ADM",item["chat_prompt"])
+            self.assertIn("Sagot: ",item["chat_prompt"])  # The owner sees the answer in ChatGPT too.
             self.assertIn("this conversation",item["chat_prompt"])
             self.assertIn(bridge.code_of(item),item["chat_prompt"])
             self.assertIn("answer_claude",item["chat_prompt"])
