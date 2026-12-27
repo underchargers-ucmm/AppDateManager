@@ -1,3 +1,4 @@
+import fcntl
 import json
 import pathlib
 import tempfile
@@ -399,6 +400,18 @@ class BridgeTests(unittest.TestCase):
             later = time.time() + 3600
             bridge.resume(later)
             self.assertEqual([call.args[0][2:] for call in start.call_args_list], [["--deliver", self.a, first["request_id"]]])  # One per conversation, oldest first.
+            start.reset_mock()
+            with open(bridge.turn_file(bridge._config(self.a)), "w") as busy:
+                fcntl.flock(busy, fcntl.LOCK_EX)
+                bridge.resume(later)
+            start.assert_not_called()
+            for result, seconds, tries in (("NO_TAB", 300, 0), ("NO_TAB", 700, 1), ("DRAFT_EXISTS", 300, 1)):
+                start.reset_mock()
+                with bridge.ledger() as db:
+                    db.execute("INSERT OR REPLACE INTO dispatches VALUES(?,?,?,?)", (self.a, first["request_id"], result, later))
+                    db.execute("INSERT OR REPLACE INTO dispatches VALUES(?,?,?,?)", (self.a, second["request_id"], result, later))
+                bridge.resume(later + seconds)
+                self.assertEqual(start.call_count, tries, result)
             with bridge.ledger() as db:
                 db.execute("UPDATE requests SET created=created-3600")
             self.assertEqual(bridge.status(self.a, first["request_id"])["state"], "awaiting_chat")

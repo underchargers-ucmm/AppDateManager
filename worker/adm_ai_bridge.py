@@ -728,7 +728,7 @@ def deliver(project, ident, pause=time.sleep):
     with ledger() as db:
         row = db.execute("SELECT * FROM requests WHERE project=? AND id=?", (project, ident)).fetchone()
     actor, cfg = json.loads(row["actor"]), _asked_under(project)
-    with open(home() / ("deliver-" + conversation_id(cfg["chat_url"]) + ".lock"), "w") as lock:
+    with open(turn_file(cfg), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         opened, until = 0, time.time() + CHAT_DEADLINE
         while time.time() < until:
@@ -742,23 +742,41 @@ def deliver(project, ident, pause=time.sleep):
             pause(3)
 
 
+def turn_file(cfg):
+    return home() / ("deliver-" + conversation_id(cfg["chat_url"]) + ".lock")
+
+
+def delivering(cfg):
+    import fcntl
+    with open(turn_file(cfg), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
 def resume(now=None):
     """Try the questions that still wait to be sent, one per conversation: after a restart of ADM, or when the owner's draft is gone."""
     now, started = now or time.time(), set()
     if not (ROOT / "ai-bridge" / "decisions.sqlite").is_file():
         return
     with ledger() as db:
-        rows = db.execute("SELECT requests.*,dispatches.at FROM requests LEFT JOIN dispatches USING(project,id) WHERE state='awaiting_chat' ORDER BY created").fetchall()
+        rows = db.execute("SELECT requests.*,dispatches.at,dispatches.result FROM requests LEFT JOIN dispatches USING(project,id) WHERE state='awaiting_chat' ORDER BY created").fetchall()
     for row in rows:
         try:
             cfg = _asked_under(row["project"])
         except ValueError:  # A project that is gone.
             continue
         chat = conversation_id(cfg["chat_url"])
-        if (chat in started or max(row["created"], row["at"] or 0) > now - 30 or row["policy_revision"] != cfg["policy_revision"] or not row["actor"]
+        # A closed or signed-out Chrome needs the owner, so ADM does not open it again and again.
+        rest = 30 if row["result"] in (None, "BUSY", "DRAFT_EXISTS") else 600
+        if (chat in started or max(row["created"], row["at"] or 0) > now - rest or row["policy_revision"] != cfg["policy_revision"] or not row["actor"]
                 or not automatic(row["project"], cfg, json.loads(row["payload"]), json.loads(row["actor"]))):
             continue
         started.add(chat)
+        if delivering(cfg):  # Its own process still waits for ChatGPT, and the others stand behind it.
+            continue
         start("--deliver", row["project"], row["id"])
 
 
