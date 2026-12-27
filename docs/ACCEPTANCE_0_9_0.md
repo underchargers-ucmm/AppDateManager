@@ -49,7 +49,7 @@ Repeat it with `~/.adm-mcp/bin/python scripts/qa-tools.py REPORT.json`. It uses 
 | iPhone Air and iPhone 17e simulators: touch and picture | Works |
 | Android emulator | Starts, opens the app, picture, shuts down |
 | Physical iPhone and Android phones | Not tested: none was used |
-| Installed ADM 0.9.0 | Update from 0.8.7, project shell, device list and assignment, cleanup list: work. Projects, keys and permissions unchanged. Terminal.app: waits for a macOS permission |
+| Installed ADM 0.9.0 | Update from 0.8.7, project shell, device list and assignment, cleanup list: work. Projects, keys and permissions unchanged. Terminal.app: window, command, output and exit code work after the owner allowed it in macOS |
 
 ## ADM's window
 
