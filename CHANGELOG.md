@@ -1,6 +1,6 @@
 # Changelog
 
-## Next version (not installed)
+## 0.8.7 — Claude stays connected through an update, and unsent text no longer blocks questions
 
 - ChatGPT also writes its answer in its own chat, in one short line, so the owner does not think it stopped.
 - ADM removes its own unsent question from ChatGPT's box before it types the next one, only when the text is exactly what ADM typed. Any other text stays, and the question in AI Workspace gets the button **Clear the box and send**.
