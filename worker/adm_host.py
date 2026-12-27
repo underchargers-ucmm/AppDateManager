@@ -201,7 +201,9 @@ def audit_report(path=None):
                 problem("altered", entry)
             previous, previous_bytes = claimed, len(line)
     failed = counts["altered"] or counts["broken_links"] or counts["unreadable"]
-    return {"status": "failed" if failed else "legacy_gaps" if counts["legacy_gaps"] else "intact", **counts, "problems": problems}
+    status = "failed" if failed else "legacy_gaps" if counts["legacy_gaps"] else "intact"
+    return {"status": status, "note": {"failed": "Records were altered, removed or cannot be read. Review the host audit log.", "intact": "Every record is there and unchanged.",
+                                       "legacy_gaps": "Old gaps from ADM 0.5.11 or earlier. Nothing was altered, and this is not new damage."}[status], **counts, "problems": problems}
 
 
 def verify_audit():

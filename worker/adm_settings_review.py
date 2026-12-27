@@ -187,7 +187,12 @@ def propose(project, scope, kind, patch, revision, actor):
 
 
 def public(row):
-    return {**{k: v for k, v in row.items() if k != "actor"}, "chat_eligible": chat_eligible(row)}
+    ends = time.strftime("%b %d, %H:%M", time.localtime(row["expires"]))
+    wait = {"pending": (f"Nothing is applied yet. The owner approves it in ADM on the Mac, Settings, AI access, until {ends}. Do not send it again: ADM keeps this one."
+                        if not chat_eligible(row) else f"Nothing is applied yet. Call confirm_adm_settings_change, or the owner approves it in ADM until {ends}."),
+            "expired": "Nobody answered in time and nothing was applied. Read the settings again and ask again if it is still needed.",
+            "rejected": "The owner said no. Do not ask for the same change again."}.get(row["state"])
+    return {**{k: v for k, v in row.items() if k != "actor"}, "chat_eligible": chat_eligible(row), **({"next": wait} if wait else {})}
 
 
 def listing(project=None, actor=None, ident=None):

@@ -100,6 +100,14 @@ class PipeTests(unittest.IsolatedAsyncioTestCase):
         await pipe.write('{"id":2,"error":{}}\n')
         await anext(pipe)
         self.assertEqual(json.loads(moved[1])["id"], 3)
+        await pipe.write('{"id":3,"result":{}}\n')
+        for message in ({"id": 8, "method": "initialize"}, {"method": "notifications/initialized"}, {"id": 9, "method": "d"}):  # A tunnel's next session.
+            os.write(feed, json.dumps(message).encode() + b"\n")
+        await anext(pipe)
+        await pipe.write('{"id":8,"result":{}}\n')
+        await anext(pipe)
+        await anext(pipe)
+        self.assertEqual((json.loads(moved[2])["id"], json.loads(pipe.greeting[0])["id"], len(pipe.greeting)), (9, 8, 2))
 
 
 if __name__ == "__main__":

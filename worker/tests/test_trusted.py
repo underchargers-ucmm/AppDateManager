@@ -128,7 +128,13 @@ class CleanupTests(TrustedCase):
         (cache / "8.1").mkdir(parents=True)
         with patch.object(resources, "occupied", lambda db: "a queued build"):
             self.assertIn("a queued build", self.remove(cache / "8.1")["kept"][0]["why"])
-        self.assertTrue(self.remove(cache / "8.1", permanent=True)["removed"])
+            self.assertIn("a queued build", trusted.listing()["items"][0]["wait"])
+        idle = "123 01:00 java -cp gradle-daemon-main.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.1"
+        with patch.object(resources, "processes", lambda: idle):  # The next build of that project would fail without its files.
+            self.assertIn("Gradle daemon", self.remove(cache / "8.1")["kept"][0]["why"])
+            self.assertIn("Gradle daemon", trusted.listing()["items"][0]["wait"])
+        with patch.object(resources, "processes", lambda: ""):
+            self.assertTrue(self.remove(cache / "8.1", permanent=True)["removed"])
 
     def test_deleting_for_good_elsewhere_is_refused_and_the_trash_works(self):
         place = self.home / "Desktop"

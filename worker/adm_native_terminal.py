@@ -56,11 +56,13 @@ class AppleTerminal:
         result = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True, timeout=timeout)
         if result.returncode:
             error = result.stderr.strip()
+            # Accessibility first: "not allowed assistive access" and "not allowed to send keystrokes" are not about Automation.
+            if any(sign in error.lower() for sign in ("-1719", "-25211", "(1002)", "assistive", "keystroke")):
+                raise PermissionError("macOS Accessibility permission is not granted to the program that runs ADM's MCP server. Only a new tab needs it. "
+                                      "The owner allows it in System Settings → Privacy & Security → Accessibility.")
             if "-1743" in error or "not allowed" in error.lower():
                 raise PermissionError("macOS Automation permission for Terminal and System Events is not granted to ADM's MCP process. "
                                       "Allow it in System Settings → Privacy & Security → Automation.")
-            if "-1719" in error or "assistive" in error.lower():
-                raise PermissionError("macOS Accessibility permission is required for new Terminal tabs.")
             raise ValueError("Terminal did not accept the request: " + error[-300:])
         return result.stdout.strip()
 
@@ -92,8 +94,9 @@ class AppleTerminal:
     def new_tab(self, beside, command, title):
         """Open a tab next to a live tab, found by its tty: a window id can outlive its window. Nothing is typed unless the tab is really new."""
         out = self.osa(f'tell application "Terminal"\nactivate\n{self.tab(beside)}set index of win to 1\nset oldTabs to tty of every tab of win\nend tell\n'
-                       f'tell application "System Events"\nset frontmost of process "Terminal" to true\nkeystroke "t" using command down\nend tell\ndelay 0.5\n'
-                       f'tell application "Terminal"\nset fresh to selected tab of front window\n'
+                       f'tell application "System Events"\nset frontmost of process "Terminal" to true\nkeystroke "t" using command down\nend tell\n'
+                       f'tell application "Terminal"\nrepeat 20 times\ndelay 0.2\nset fresh to selected tab of front window\n'
+                       f'if (tty of fresh) is not in oldTabs then exit repeat\nend repeat\n'
                        f'if (tty of fresh) is in oldTabs then error "ADM could not open a new tab"\n'
                        f'set t to do script {self.quote(command)} in fresh\n'
                        f'set custom title of t to {self.quote(title)}\nset title displays custom title of t to true\n'

@@ -93,7 +93,12 @@ class DesktopUpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(adm_store, "ROOT", pathlib.Path(temp)), \
                 mock.patch.object(worker, "START_WORKER_VERSION", "0.4.0"), \
                 mock.patch.object(worker, "worker_active", return_value=True), \
+                mock.patch.object(worker, "launch_agent_path", return_value=pathlib.Path(temp) / "none.plist"), \
                 mock.patch.object(worker, "ensure_worker"):
+            with mock.patch.object(worker.sys, "platform", "darwin"), mock.patch.object(worker, "launchctl", side_effect=AssertionError("The owner's login service")):
+                for on in (True, False):  # A run with its own state never touches it.
+                    with self.assertRaisesRegex(ValueError, "isolated state"):
+                        worker.launch_agent(on)
             with adm_store.database() as db:
                 adm_store.put_setting(db, "worker", {"pid": 123, "updated": 0})
                 adm_store.put_setting(db, "paused", True)

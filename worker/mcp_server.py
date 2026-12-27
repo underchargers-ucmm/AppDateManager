@@ -105,7 +105,9 @@ def begin(name, arguments, chat, client):
 
 
 mcp = AdmServer("AppDateManager", instructions="Several chats use ADM at the same time. ADM gives this chat a code: send it as chat with every call. "
-                "When ADM says that another chat uses something, use what is free or wait. Free what you no longer need with free_things.")
+                "When ADM says that another chat uses something, use what is free or wait. Free what you no longer need with free_things. "
+                "After an update or restart the connection starts again: 409 'not initialized' means that ADM did not get the call. Connect again, call get_project_handoff, and repeat it. "
+                "When a call ended without an answer, repeat only reads. A change may have been done: look at its result first.")
 # Clients such as ChatGPT treat a tool without this hint as a write and ask before every call.
 # Use it only for tools that change nothing in a project, on the host or in ADM settings.
 read_tool = mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
@@ -446,7 +448,7 @@ def get_adm_capabilities(ctx: Context) -> dict:
 
 @read_tool
 def get_project_handoff(project: str) -> dict:
-    """Start here in a new or reconnected session: the saved handoff, the tasks shared with other AIs (team), running jobs and
+    """Start here in a new or reconnected session: the saved handoff and what finished since, the installed ADM, the tasks shared with other AIs (team), running jobs and
     commands, your open approval requests, open AI questions, and other sessions active in this project."""
     scoped(project)
     import adm_handoff
@@ -712,7 +714,9 @@ async def get_ai_supervisor(project: str, request_id: str | None = None, wait_se
 def ask_ai_supervisor(project: str, request_id: str, kind: str, question: str, requires_owner: bool,
                       evidence: str = "", sha: str | None = None, options: list[str] | None = None) -> dict:
     """Ask here instead of asking the owner in your chat, whenever you need a decision about the project; returns immediately. ChatGPT answers from the
-    owner's earlier decisions, and only what it cannot decide reaches the owner. An answer with response.reused is the owner's own earlier answer to the
+    owner's earlier decisions, and only what it cannot decide reaches the owner. Questions about production, money or security are answered as technical
+    advice (approval_note); one that asks to do such a thing goes to the owner. After "usage cap reached" or a question that was never sent, ask the same again later.
+    state busy: too many questions are open, wait for answers. An answer with response.reused is the owner's own earlier answer to the
     same question: if the situation differs, ask again and say what differs. Give options whenever the answer is a choice: 2 to 6 short ones,
     your recommendation first. ChatGPT or the owner picks one, and get_ai_supervisor returns it as response.choice. Owner-only questions can be routed
     as notifications to the locally authorized exact chat, never as AI approvals; otherwise deferred.
@@ -1693,7 +1697,8 @@ def get_dev_terminal(project: str) -> dict:
 @mcp.tool()
 def dev_run(project: str, command: str, cwd: str | None = None, timeout_seconds: int = 120) -> dict:
     """Run a development command inside the project's scoped terminal and wait for it. No owner approval needed.
-    Use this for tests, linters, package scripts and builds. macOS enforces the folders, commands and network."""
+    Use this for tests, linters, package scripts and builds. macOS enforces the folders, commands and network.
+    Unix sockets are closed here. Run a throwaway test database on 127.0.0.1 with a free port, in a temporary folder, not on a socket."""
     grant("scoped_terminal", project)
     import adm_scoped
     return adm_scoped.run(project, command, cwd, timeout_seconds)

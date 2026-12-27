@@ -117,6 +117,26 @@ class AfterAJobTests(StorageCase):
         with store.database() as db, self.assertRaisesRegex(ValueError, "already used"):
             worker.version_guard(db, {"android": {"version_floor": 0}}, "b" * 40, [{"version_code": 1, "package": "a", "sha256": "s"}])
 
+    def test_a_used_version_code_is_seen_before_compiling(self):
+        gradle = self.work / "android/app/build.gradle"
+        gradle.parent.mkdir(parents=True)
+        project = {"android": {"package": "a.b", "sha256": "s", "version_floor": 0}}
+        early = lambda text: (gradle.write_text(text), worker.early_version(self.work, self.work, project))[1]
+        self.assertEqual(early("defaultConfig {\n applicationId 'a.b'\n versionCode 1 // was 7\n}"), {"version_code": 1, "package": "a.b", "sha256": "s"})
+        for unclear in ("versionCode 1", "applicationId 'a.b'\nversionCode project.number", "applicationId 'a.c'\nversionCode 1", "applicationId 'a.b'\nversionCode 1\nversionCode 2"):
+            self.assertIsNone(early(unclear))
+        old = json.dumps({"version_code": 4, "package": "a.b", "sha256": "s"})
+        with store.database() as db:
+            job = db.execute("INSERT INTO jobs(project,kind,state,snapshot,request,queued,available,sha) VALUES(?,'build','success','{}','{}',0,0,?)", (self.a, "a" * 40)).lastrowid
+            db.execute("INSERT INTO artifacts(job,project,kind,path,sha256,metadata) VALUES(?,?,'apk','x','y',?)", (job, self.a, old))
+            at = lambda number, sha: worker.version_guard(db, project, sha, [{"version_code": number, "package": "a.b", "sha256": "s"}])
+            at(4, "a" * 40)
+            at(5, "b" * 40)
+            with self.assertRaisesRegex(ValueError, "4 was already used for another commit, aaaaaaaaaaaa. Set it to 5"):
+                at(4, "b" * 40)
+            with self.assertRaisesRegex(ValueError, "3 is too low. It must be at least 4"):
+                at(3, "b" * 40)
+
     def test_a_folder_that_is_not_the_jobs_own_is_never_touched(self):
         saved, _ = self.job()
         for wrong in (str(self.work), str(self.home / "ADM-Jobs"), str(self.home)):

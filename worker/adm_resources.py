@@ -86,7 +86,7 @@ def turn(db, needs=0):
     if reason:
         return f"{WAITING}{reason}. ADM runs one large build at a time. It starts by itself."
     free, needs = shutil.disk_usage(ROOT).free / GIB, max(needs, BUILD_GIB)
-    return f"{WAITING}disk space: {free:.1f} GiB free, needs {needs} GiB. It starts when space is available." if free < needs else None
+    return f"{WAITING}disk space: {free:.1f} GiB free, needs {needs} GiB, {needs - free:.1f} GiB short. It starts when space is available." if free < needs else None
 
 
 def shortage(db, job):
@@ -145,6 +145,13 @@ def memory():
     return None
 
 
+def forecast(free, needs, peak):
+    """What a build of this project meets now. Only the owner's minimum decides whether it starts; the rest is a warning."""
+    left = None if peak is None else round(free - peak, 1)
+    return {"starts_now": free >= needs, "short_gib": round(max(0, needs - free), 1), "free_at_its_peak_gib": left,
+            **({"warning": f"Earlier builds took up to {peak} GiB, so about {max(0, left)} GiB would be left. Free space first: clean_up lists what may go."} if left is not None and left < 2 else {})}
+
+
 def snapshot(projects=None):
     """projects limits job and estimate details to an agent's own scope; totals cover the whole Mac."""
     disk = None
@@ -159,8 +166,9 @@ def snapshot(projects=None):
         for project in known:
             history = setting(db, "build_usage:" + project, [])
             if projects is None or project in projects:
-                estimates.append({"project": project, "minimum_free_gib": minimum(project_row(db, project)), "builds": len(history),
-                                  "peak_disk_gib": round(max((h["peak"] for h in history), default=0) / GIB, 1) if history else None,
+                needs, peak = minimum(project_row(db, project)), round(max((h["peak"] for h in history), default=0) / GIB, 1) if history else None
+                estimates.append({"project": project, "minimum_free_gib": needs, "builds": len(history), "peak_disk_gib": peak,
+                                  **({"forecast": forecast(disk["free_gib"], needs, peak)} if disk else {}),
                                   "typical_minutes": round(sorted(h["seconds"] for h in history)[len(history) // 2] / 60, 1) if history else None})
     visible = [row for row in rows if projects is None or row["project"] in projects]
     load = os.getloadavg()[0]

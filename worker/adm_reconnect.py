@@ -60,7 +60,7 @@ class Pipe:
             message = None
         method, ident = (message.get("method"), message.get("id")) if isinstance(message, dict) else (None, None)
         if method in ("initialize", "notifications/initialized"):
-            self.greeting.append(line)
+            self.greeting = [line] if method == "initialize" else [*self.greeting[:1], line]  # A tunnel greets again for each new session.
         elif method and ident is not None and len(self.greeting) == 2 and not self.open and self.changed():
             self.hand_over(line)  # Only between two calls, so no work is cut off.
         if method and ident is not None:

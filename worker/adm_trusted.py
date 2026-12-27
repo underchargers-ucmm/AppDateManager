@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import time
 
@@ -90,7 +91,16 @@ def listing():
         if item["bytes"] is None and time.monotonic() < until:
             item["bytes"] = storage.size(pathlib.Path(item["path"]))
     found.sort(key=lambda item: -(item["bytes"] or 0))
-    return {"items": found, "not_shown": more, "bytes": sum(item["bytes"] or 0 for item in found), "free_bytes": shutil.disk_usage(host.HOME).free,
+    with database() as db:
+        busy = resources.occupied(db)
+    projects = {}
+    for item in found:
+        if item["why"] == "Can be downloaded or built again" and (wait := f"{busy} is running" if busy else held(pathlib.Path(item["path"]))):
+            item["wait"] = wait
+        if ": older build" in item["why"]:
+            name = item["why"].split(": older build")[0]
+            projects[name] = projects.get(name, 0) + (item["bytes"] or 0)
+    return {"older_builds_by_project": projects, "items": found, "not_shown": more, "bytes": sum(item["bytes"] or 0 for item in found), "free_bytes": shutil.disk_usage(host.HOME).free,
             "next": "Remove with the exact paths. Only what is in this list, or deeper in the same folders, can go."}
 
 
@@ -110,6 +120,21 @@ def private(path):
     return None
 
 
+# These wait for the next build with files of the cache open. Without those files that build fails, so the cache stays until they end by themselves.
+HOLDERS = ((".gradle", re.compile(r"org\.gradle\.launcher\.daemon"), "a Gradle daemon still uses it, maybe of another project. It ends by itself after 3 hours without a build"),
+           ("DerivedData", re.compile(r"(?:^|/)(?:Xcode|xcodebuild|XCBBuildService|SWBBuildService)\b"), "Xcode is open and uses it"))
+
+
+def held(path):
+    running = None
+    for folder, program, why in HOLDERS:
+        if folder in path.parts:
+            running = running or resources.processes().splitlines()
+            if any(program.search(line) for line in running):
+                return why
+    return None
+
+
 def check(value, known, busy):
     """The path when it may go now. Otherwise the reason."""
     import adm_full
@@ -121,6 +146,8 @@ def check(value, known, busy):
         raise ValueError("it is in no folder that the owner opened for cleaning up")
     if busy and cache:
         raise ValueError(f"{busy} is running and may use this cache. Try again when it is done")
+    if cache and (user := held(path)):
+        raise ValueError(user)
     if path.is_symlink():
         return path  # Only the link goes.
     if not cache:

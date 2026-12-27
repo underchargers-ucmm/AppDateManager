@@ -34,6 +34,7 @@ class SourceTests(unittest.TestCase):
             self.stack.enter_context(patch.object(module, "ROOT", self.state))
         self.stack.enter_context(patch.object(worker, "ensure_worker"))
         self.stack.enter_context(patch.object(resources, "processes", return_value=""))  # Other builds on this Mac.
+        self.stack.enter_context(patch.object(resources, "BUILD_GIB", 0))  # And its free space.
         self.source = self.root / "source"
         self.source.mkdir()
         self.write_source("initial")

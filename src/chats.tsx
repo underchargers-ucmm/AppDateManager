@@ -5,10 +5,11 @@ import {NavIcon} from './nav-icon';
 import {ApproveAll, ClearChats, choiceNames, decide, outcomes, results, type Choice, type Policy, type Request} from './permission-rules';
 
 type Config = {enabled: boolean; chat_send_enabled: boolean; review_mode: string; chat_url: string; browser_profile: string; daily_limit: number; rules: string; revision: number};
-type Question = {project: string; request_id: string; request_sha256: string; state: string; created: number; updated: number; policy_current: boolean; owner_approval_required: boolean;
+type Usage = {limit: number; used: number; remaining: number; next_place_at: number | null; all_free_at: number | null};
+type Question = {project: string; request_id: string; request_sha256: string; state: string; created: number; updated: number; policy_current: boolean; owner_approval_required: boolean; approval_note?: string;
   request: {question: string; evidence: string; options?: string[]}; dispatch: {result: string; explanation: string} | null;
   response: {recommendation: string; reason: string; next_safe_steps: string[]; choice?: string; reused?: number} | null};
-export type Chats = {projects: Record<string, {config: Config; requests: Question[]}>; policy: Policy};
+export type Chats = {projects: Record<string, {config: Config; usage: Usage; requests: Question[]}>; policy: Policy};
 type Item = {at: number; question?: Question; approval?: Request};
 
 const forOwner = ['deferred', 'failed', 'owner_notified'];
@@ -17,6 +18,7 @@ const open = (item: Item) => item.question ? [...forOwner, ...atChatGPT].include
 /** Waits for the owner, and not only for ChatGPT. An old question of a chat that is long gone does not count. */
 const needsYou = (item: Item) => item.question ? item.question.policy_current && (item.question.owner_approval_required || Date.now() / 1000 - item.at < 86400)
   && (forOwner.includes(item.question.state) || atChatGPT.includes(item.question.state) && item.question.owner_approval_required) : item.approval?.state === 'pending';
+const left = ({limit, remaining, next_place_at}: Usage) => `${remaining.toLocaleString()} of ${limit.toLocaleString()} questions left.` + (next_place_at ? ` The next place opens ${stamp(next_place_at)}.` : ' Each place opens again after 24 hours.');
 const text = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value);
 const agent = ({client, agent: connection, session}: Request) => /chatgpt|openai/i.test(client) ? 'ChatGPT' : session === 'claude-app' || /claude/i.test(client) ? 'Claude' : client || connection;
 
@@ -39,6 +41,7 @@ function QuestionBubble({row, answer, clear, busy}: {row: Question; answer: (row
       {row.request.evidence && <details><summary>Details</summary><p>{row.request.evidence}</p></details>}
       {live && row.request.options && <div className="bubble-choices" role="group" aria-label="Choose an answer">{row.request.options.map(option =>
         <button key={option} disabled={busy} onClick={event => {if (event.isTrusted) answer(row, {choice: option});}}>{option}</button>)}</div>}
+      {row.approval_note && <small>{row.approval_note}</small>}
       {!done && <small className="bubble-state">{waiting(row)}</small>}
       {live && row.state === 'awaiting_chat' && row.dispatch?.result === 'DRAFT_EXISTS' &&
         <button disabled={busy} onClick={event => {if (event.isTrusted) clear(row);}}>Clear the box and send</button>}
@@ -135,7 +138,7 @@ export function ProjectChats({projects, selected, choose, setup}: {projects: Pro
         <span className="avatar" aria-hidden="true">{row.name.slice(0, 1).toUpperCase()}</span><span className="chat-line"><b>{row.name}</b><small>{last(row.last)}</small></span>
         {row.waiting > 0 ? <span className="count" aria-label={`${row.waiting} waiting for you`}>{row.waiting}</span> : row.last && <small>{stamp(row.last.at).split(',')[0]}</small>}</button>)}</nav></div>
     {chat && <div className="chat">
-      <header><b>{chat.name}</b><small>{!chat.id ? 'Approvals outside a project' : config?.enabled && config.chat_send_enabled ? 'ChatGPT answers what it knows, you get the rest' : config?.enabled ? 'ChatGPT answers when Claude sends the question' : 'ChatGPT answers are off'}</small>
+      <header><b>{chat.name}</b><small>{!chat.id ? 'Approvals outside a project' : config?.enabled && config.chat_send_enabled ? 'ChatGPT answers what it knows, you get the rest' : config?.enabled ? 'ChatGPT answers when Claude sends the question' : 'ChatGPT answers are off'}{config?.enabled && ` · ${left(data.projects[chat.id].usage)}`}</small>
         {chat.id && <button onClick={setup}><NavIcon label="Settings" size={15}/> Set up</button>}</header>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="thread" ref={thread} role="log" aria-label={`Messages of ${chat.name}`} tabIndex={0}>
@@ -186,6 +189,7 @@ export function ChatGptAnswers({projects, selected}: {projects: Project[]; selec
   return <section className="panel" aria-label="ChatGPT answers">
     <div className="section-heading"><h2>ChatGPT answers for Claude</h2><button role="switch" aria-checked={on} aria-label="ChatGPT answers" disabled={busy || !on && (!value.chat_url || !value.browser_profile)} onClick={() => void save(!on)}>{on ? 'On' : 'Off'}</button></div>
     {error && <p className="error" role="alert">{error}</p>}
+    {saved.enabled && <p role="status">{left(data!.projects[id].usage)}</p>}
     <p className="muted">Claude asks in ADM. The same question gets your earlier answer. Otherwise ADM asks ChatGPT in a conversation that knows your decisions, and only the rest comes to you.</p>
     {projects.length > 1 && <label className="ai-field">Project<select value={id} onChange={event => {setId(event.target.value); setDraft({}); setChecks(undefined);}}>{projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>}
     <label className="ai-field">Link of the ChatGPT conversation<input type="url" maxLength={300} value={value.chat_url} placeholder="https://chatgpt.com/c/…" onChange={event => setDraft({...draft, chat_url: event.target.value.trim()})}/>
@@ -193,7 +197,7 @@ export function ChatGptAnswers({projects, selected}: {projects: Project[]; selec
     <label className="ai-field">Chrome profile that is signed in to ChatGPT<select value={value.browser_profile} onChange={event => setDraft({...draft, browser_profile: event.target.value})}><option value="">Choose a profile</option>
       {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
     <details><summary>More options</summary>
-      <label className="ai-field">Most questions in a day<input type="number" min={1} max={2000} value={value.daily_limit} onChange={event => setDraft({...draft, daily_limit: Number(event.target.value)})}/></label>
+      <label className="ai-field">Most questions in 24 hours, up to 2,000<input type="number" min={1} max={2000} value={value.daily_limit} onChange={event => setDraft({...draft, daily_limit: Number(event.target.value)})}/></label>
       <label className="ai-field">Rules that go with every question<textarea rows={3} maxLength={4000} value={value.rules} placeholder="None. Every word here costs ChatGPT tokens." onChange={event => setDraft({...draft, rules: event.target.value})}/></label></details>
     <div className="actions">{on && <button className="primary" disabled={busy || !Object.keys(draft).length} onClick={() => void save(true)}>Save changes</button>}
       <button disabled={busy || !!Object.keys(draft).length} onClick={() => void act(async () => setChecks(await adm('ai_bridge_check', {project: id})))}>Test the connection</button></div>

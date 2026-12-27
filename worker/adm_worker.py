@@ -37,7 +37,7 @@ import adm_toolchain as toolchain
 import adm_workflow as workflow
 from adm_preflight import Blocked as ConfigurationBlocked
 from adm_process import Cancelled, Failed, Runner
-from adm_store import (ACTIVE, APP_ID, ROOT, SHA, SCHEMA_VERSION, SEALED, MigrationError, seal, backup_database, check_integrity,
+from adm_store import (ACTIVE, APP_ID, DEFAULT_ROOT, ROOT, SHA, SCHEMA_VERSION, SEALED, MigrationError, seal, backup_database, check_integrity,
                        contained, database, digest_file, encode,
                        integer, project_row, put_setting, queue, save_project, setting, take_lock)
 
@@ -378,7 +378,7 @@ def version_guard(db, project, sha, records):
     for info in records:
         if not info.get("version_code"):
             continue
-        maximum = project["android"]["version_floor"]
+        maximum, used = project["android"]["version_floor"], None
         for row in db.execute("""SELECT a.metadata,j.sha FROM artifacts a JOIN jobs j ON a.job=j.id
                                 WHERE a.kind IN ('apk','aab','apk-deleted','aab-deleted') AND j.sha IS NOT NULL"""):
             old = json.loads(row["metadata"])
@@ -386,14 +386,29 @@ def version_guard(db, project, sha, records):
                 continue
             old_version = old["version_code"]
             if row["sha"] != sha and old_version == info["version_code"]:
-                raise ValueError("This version code was already used for another commit")
+                used = row["sha"]
             maximum = max(maximum, old_version)
         for row in db.execute("SELECT metadata FROM baselines"):
             installed = json.loads(row["metadata"])
             if installed.get("package") == info["package"] and installed.get("sha256") == info["sha256"]:
                 maximum = max(maximum, installed["version_code"] + 1)
+        if used:
+            raise ValueError(f"Android version code {info['version_code']} was already used for another commit, {used[:12]}. "
+                             f"Set it to {maximum + 1} or higher in the source, commit, and build that commit.")
         if info["version_code"] < maximum:
-            raise ValueError(f"Android version code must be at least {maximum}")
+            raise ValueError(f"Android version code {info['version_code']} is too low. It must be at least {maximum}. Set it in the source, commit, and build that commit.")
+
+def early_version(checkout, cwd, project):
+    """The version that this build will have, when the Android project states it plainly. Otherwise None, and only the finished file is checked."""
+    for name in ("build.gradle", "build.gradle.kts"):
+        path = cwd / "android/app" / name
+        if not path.is_file() or not path.resolve().is_relative_to(checkout.resolve()):
+            continue
+        text = re.sub(r"/\*.*?\*/|//[^\n]*", "", path.read_text(errors="replace"), flags=re.S)
+        codes, packages = re.findall(r"\bversionCode\b\s*=?\s*([^\n]*)", text), re.findall(r"""\bapplicationId\b\s*=?\s*["']([\w.]+)["']""", text)
+        if len(codes) == 1 and codes[0].strip().isdigit() and packages == [project["android"]["package"]]:
+            return {"version_code": int(codes[0]), "package": packages[0], "sha256": project["android"]["sha256"]}
+    return None
 
 def archive_tree(source, destination):
     blocked = {".git", ".env", "gradle.properties", "local.properties"}
@@ -447,6 +462,10 @@ def build(runner, checkout, cwd, project, job, kind, work, *, validate_only=Fals
             runner.env = {**previous, **secrets_for(runner, project, {"ADM_STORE_PASSWORD", "ADM_KEY_PASSWORD"})}
             if is_android:
                 prepare_android(runner, checkout, cwd, project, job["sha"])
+                if not validate_only and (info := early_version(checkout, cwd, project)):
+                    with database() as db:
+                        version_guard(db, project, job["sha"], [info])  # Now, and not after a long compilation.
+                    runner.log(f"Version code {info['version_code']} is free for this commit")
             output_dir, command, outputs = adapters.build_plan(runner, checkout, cwd, project, kind)
             paths = [checkout / output for output in outputs]
             for raw, path in zip(outputs, paths):
@@ -1096,6 +1115,8 @@ def launchctl(*args):
 def launch_agent(enable, *, remove=True):
     if sys.platform != "darwin":
         raise ValueError("Login automation requires macOS launchd")
+    if ROOT != DEFAULT_ROOT:
+        raise ValueError("Login automation belongs to the installed ADM. This run uses isolated state.")
     path = launch_agent_path()
     target = f"gui/{os.getuid()}"
     service = target + "/" + LABEL

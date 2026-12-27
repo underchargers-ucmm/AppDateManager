@@ -117,7 +117,8 @@ def iphones(env):
             return []
     return [{"id": row.get("hardwareProperties", {}).get("udid") or row.get("identifier"), "platform": "ios", "kind": "iphone", "name": row.get("deviceProperties", {}).get("name"),
              "runtime": "iOS " + str(row.get("deviceProperties", {}).get("osVersionNumber")), "connected": row.get("connectionProperties", {}).get("tunnelState") == "connected",
-             "screen_control": False} for row in found if row.get("hardwareProperties", {}).get("platform") == "iOS"]
+             "screen_control": False} for row in found if row.get("hardwareProperties", {}).get("platform") == "iOS"
+            and row["hardwareProperties"].get("reality") != "simulated"]  # Xcode 27 lists the simulators here too.
 
 
 def ours(db, device):

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.1 — Questions, builds and connections that recover (release candidate)
+
+- Questions to ChatGPT: the limit can be up to 2,000 in 24 hours for each project. ADM shows how many are left and when the next place opens. A new limit alone no longer closes open questions.
+- A technical question that only mentions production, billing or a migration now goes to ChatGPT, marked as advice that approves nothing. A question that asks to do such a thing still goes only to the owner.
+- A question that could not be sent, because ChatGPT was busy or the owner was writing there, is sent when the conversation is free, also after a restart. The owner's text is never touched. What was sent is never sent twice. A late answer still counts. At most 20 questions of a project are open at once.
+- After "usage cap reached", the same question can be asked again when there is a place.
+- Android: a version code that another commit already used stops the build before the long compilation, with the next free number.
+- Disk: ADM says how much space is short, and warns when earlier builds needed more than there is. Cleanup lists older builds by project and leaves Gradle caches alone while a Gradle daemon is still running.
+- Terminal: when a new tab is not possible, ADM names the permission that is really missing.
+- The handoff shows its age, what finished since, and the installed ADM. When a note names no source, ADM no longer says that it is up to date.
+- The audit check says in words that old gaps are not new damage. Settings requests say what happens next.
+- Fixed: a test run could replace the file of the login service of the installed ADM. A run with its own data now never touches it.
+- Fixed: simulators were also listed as real iPhones. A tunnel with several sessions could not continue after an update.
+
 ## 0.9.0 — Trusted Agent Mode (installed on the owner's Mac)
 
 - Approve all is now Trusted Agent Mode: the same one switch, only for the owner. It now also covers asking ChatGPT, opening ADM's own pages, registering a project and routine settings. Payments and more access for an agent still ask. What ran because of it is recorded as run by the agent, not as approved by the owner.

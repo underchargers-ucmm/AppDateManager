@@ -48,7 +48,23 @@ class HandoffTests(PolicyCase):
         self.assertEqual([row["tool"] for row in view["your_open_requests"]], ["run_tests"])
         self.assertEqual([job["id"] for job in view["jobs"]], [number])
         self.assertTrue(view["handoff_is_for_older_source"])
+        self.assertEqual((view["handoff_age_hours"], view["finished_since_handoff"]), (0, []))
+        with store.database() as db:
+            db.execute("UPDATE jobs SET state='success',finished=? WHERE id=?", (time.time() + 1, number))
+        handoff.save(self.a, self.actor, "Claude", 1, None, "No source named", EMPTY)
+        with store.database() as db:
+            db.execute("UPDATE jobs SET finished=finished+60 WHERE id=?", (number,))
+        view = handoff.read(self.a, self.actor, "new-session")
+        self.assertIsNone(view["handoff_is_for_older_source"])
+        self.assertEqual([job["id"] for job in view["finished_since_handoff"]], [number])
         self.assertEqual(handoff.read(self.a, {**self.actor, "profile": "homebrew-intel"}, "x")["your_open_requests"], [])
+
+    def test_the_installed_commit_is_named_only_when_it_is_known(self):
+        import adm_host
+        done = {"state": "succeeded", "target": "1.2.3", "sha": "c" * 40}
+        for last, version, commit in ((done, "1.2.3", "c" * 40), (done, "1.2.4", None), ({**done, "state": "rolled_back"}, "1.2.3", None), ({"state": "idle"}, "1.2.3", None)):
+            with patch.object(adm_host, "installed_version", return_value=version), patch.object(updater, "state", return_value=last):
+                self.assertEqual(handoff.installed_adm(), {"version": version, "commit": commit})
 
     def test_sessions_see_each_other_for_fifteen_minutes(self):
         with patch.dict(handoff._noted, clear=True):

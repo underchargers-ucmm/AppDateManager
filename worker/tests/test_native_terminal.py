@@ -263,6 +263,14 @@ class NativeTerminalIsolationTests(unittest.TestCase):
                 made = subprocess.run(["/usr/bin/osacompile", "-o", place + "/a.scpt", "-e", script], capture_output=True, text=True)
                 self.assertEqual((made.returncode, made.stderr), (0, ""), script)
 
+    def test_a_refusal_names_the_permission_that_is_missing(self):
+        for answer, name in (("execution error: Not authorized to send Apple events to Terminal. (-1743)", "Automation"),
+                             ("execution error: System Events got an error: osascript is not allowed assistive access. (-1719)", "Accessibility"),
+                             ("execution error: System Events got an error: osascript is not allowed to send keystrokes. (1002)", "Accessibility")):
+            with self.subTest(answer=answer), mock.patch.object(native.subprocess, "run", return_value=mock.Mock(returncode=1, stderr=answer)):
+                with self.assertRaisesRegex(PermissionError, name + " permission"):
+                    native.AppleTerminal().osa("x")
+
     def test_production_launch_uses_bsd_script_with_live_flush(self):
         command = native.AppleTerminal().launch_command(pathlib.Path("/tmp/s"), "abc", pathlib.Path("/tmp/w"))
         self.assertIn("/usr/bin/script -q -t 0 /tmp/s/session.log /usr/bin/sandbox-exec -f /tmp/s/profile.sb /bin/zsh -l -i", command)
