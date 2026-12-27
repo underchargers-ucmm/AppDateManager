@@ -57,7 +57,7 @@ class UiMailboxTests(unittest.TestCase):
                     self.call("capture", id=command["id"], redacted=False)
                 self.call("ack", id=command["id"], applied=False, page=page)
         for page in ("Accounts", "Terminal", "Files"):
-            with self.subTest(page), self.assertRaisesRegex(ValueError, "interaction"):
+            with self.subTest(page), self.assertRaisesRegex(ValueError, "stay with the owner"):
                 self.call("submit", operation="navigate", value=page)
         self.assertEqual(worker.ui_interaction("click", "", {"target": "tab-ai-access"}), {"target": "tab-ai-access"})
         for target in ("tab-", "tab-A", "approve", "project-archive", "tab-x;y"):

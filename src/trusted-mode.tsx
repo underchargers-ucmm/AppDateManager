@@ -39,7 +39,7 @@ export function TrustedMode() {
     <div className="section-heading"><ModuleTitle topic="Trusted Agent Mode" icon="Shield"/></div>
     <ApproveAll policy={data && {allow_all: data.on}} changed={load}/>
     {error && <p className="error" role="alert" data-adm-private>{error}</p>}
-    {data && (Object.keys(kinds) as Kind[]).map(kind => <div key={kind} role="group" aria-label={kinds[kind].title}>
+    {data && (Object.keys(kinds) as Kind[]).map(kind => <div key={kind} className="trusted-folders" role="group" aria-label={kinds[kind].title}>
       <h3>{kinds[kind].title}</h3><p className="muted">{kinds[kind].detail}</p>
       {data[kind].map(path => <div className="setting-row" key={path} data-adm-private><span className="mono">{path}</span>
         <button disabled={busy} aria-label={'Remove ' + path} onClick={() => void save(kind, data[kind].filter(item => item !== path), 'Folder removed.')}>Remove</button></div>)}
@@ -47,7 +47,7 @@ export function TrustedMode() {
         <input aria-label={kinds[kind].add} placeholder="/Users/me/folder" spellCheck={false} value={draft[kind]} onChange={event => setDraft({...draft, [kind]: event.target.value})}/>
         <button disabled={busy || !draft[kind].trim()}>Add folder</button></form>
     </div>)}
-    {data && <p className="muted">Tool caches, older builds and folders of ended chats can always be cleaned up, except while a build runs.</p>}
+    {data && <p className="muted trusted-folders">Tool caches, older builds and folders of ended chats can always be cleaned up, except while a build runs.</p>}
   </section>;
 }
 

@@ -1,5 +1,5 @@
-// Files, Terminal and Accounts stay local: agents have their own tools for the first two, and Accounts is where the owner signs in.
 export const remotePages = ['Dashboard', 'Projects', 'Builds', 'Testing', 'Browser', 'AI Workspace', 'Settings'];
+// Files, Terminal and Accounts stay local: agents have their own tools for the first two, and Accounts is where the owner signs in.
 export const visualPages = new Set(remotePages);
 const slug = (label: string) => label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 export const targetName = (page: string) => 'nav-' + slug(page);

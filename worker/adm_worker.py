@@ -1470,6 +1470,8 @@ def ui_interaction(operation, value, details):
         return {"value": value}
     if operation in ("screenshot", "hierarchy") and not details:
         return {}
+    if operation == "navigate":
+        raise ValueError("Choose one of these pages: " + ", ".join(UI_PAGES) + ". Files, Terminal and Accounts stay with the owner; Files and Terminal have their own tools.")
     if not isinstance(details, dict):
         raise ValueError("Provide explicit interaction parameters")
     if operation == "click" and set(details) == {"target"} and isinstance(details["target"], str) and UI_TARGET.fullmatch(details["target"]):

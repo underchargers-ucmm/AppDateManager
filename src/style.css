@@ -576,3 +576,7 @@ button.metric { width: 100%; margin-bottom: 14px; }
 .chrome-steps li { margin: 8px 0; }
 .bubble ol { margin: 6px 0; padding-left: 20px; }
 .step-text { white-space: pre-wrap; }
+.trusted-folders { margin-top: 18px; }
+.trusted-folders input { flex: 1; min-width: 0; }
+.trusted-folders .setting-row { justify-content: space-between; }
+.trusted-folders form { margin-top: 10px; }
