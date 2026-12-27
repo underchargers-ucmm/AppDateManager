@@ -203,7 +203,7 @@ def needs(tool, project, given, full=False):
         import adm_profiles
         with contextlib.suppress(ValueError):  # The tool itself explains what is wrong with the profile.
             chosen.append(("browser", adm_profiles.for_agent(project, adm_full.caller(), given.get("profile"))))
-    elif tool in ("control_device", "install_ios_app", "start_iphone_monitor", "qa_scenarios", "capture_ota_baseline"):
+    elif tool in ("control_device", "manage_devices", "install_ios_app", "start_iphone_monitor", "qa_scenarios", "capture_ota_baseline"):
         chosen += [("device", device(value)) for value in (given.get("device") or given.get("target") or given.get("serial"),) if isinstance(value, str)]
     elif tool == "run_physical_devices":
         takes += [("device", device(value)) for value in given.get("serials") or [] if isinstance(value, str)]

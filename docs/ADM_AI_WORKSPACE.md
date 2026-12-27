@@ -1,6 +1,6 @@
 # AI Workspace
 
-One chat for each project. Claude's questions, the answers of ChatGPT and of the owner, and approvals are in it, oldest first. Approve all is one switch above the chats.
+One chat for each project. Claude's questions, the answers of ChatGPT and of the owner, and approvals are in it, oldest first. Trusted Agent Mode is one switch above the chats.
 
 ## How a question is answered
 

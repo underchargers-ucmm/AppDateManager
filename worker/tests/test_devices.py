@@ -112,6 +112,92 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual([r["assigned"] for r in devices.status(self.shop, self.env)["devices"]], [True, False])
         self.assertEqual([r["assigned"] for r in devices.status(self.other, self.env)["devices"]], [False, False])
 
+    def test_an_agent_assigns_a_free_device_and_never_one_that_is_taken(self):
+        find = lambda project: {row["id"]: row["assigned_to"] for row in devices.survey(project, self.env)["devices"]}
+        self.assertEqual(find(self.shop), {ONE: None, TWO: None})
+        devices.change(self.shop, ONE, True, self.env, "claude")
+        self.assertEqual(find(self.other)[ONE], "Shop")
+        with self.assertRaisesRegex(ValueError, "belongs to Shop"):
+            devices.change(self.other, ONE, True, self.env, "gpt")
+        with self.assertRaisesRegex(ValueError, "exact id"):
+            devices.change(self.other, WATCH, True, self.env, "gpt")
+        with self.assertRaisesRegex(ValueError, "not assigned"):
+            devices.change(self.other, ONE, False, self.env, "gpt")
+        devices.change(self.shop, ONE, False, self.env, "claude")
+        devices.change(self.other, ONE, True, self.env, "gpt")
+        devices.set_agents(self.other, True)
+        devices.set_agents(self.other, False, owner=True)
+        for on, device in ((True, TWO), (False, ONE)):
+            with self.assertRaisesRegex(ValueError, "owner has control"):
+                devices.change(self.other, device, on, self.env, "gpt")
+
+    def test_the_older_device_lab_keeps_its_devices(self):
+        with store.database() as db:
+            store.put_setting(db, "device_lab:" + self.other, {"client": {"avd": None, "serial": ONE}, "tasker": {"avd": "Pair", "serial": "emulator-5560"}})
+            self.assertEqual((devices.owner_of(db, ONE), devices.owner_of(db, "avd:Pair"), devices.owner_of(db, "avd:Pair", but=self.other)), (self.other, self.other, None))
+        with self.assertRaisesRegex(ValueError, "belongs to Other"):
+            devices.change(self.shop, ONE, True, self.env, "claude")
+
+    def android(self, slow=False):
+        """An SDK of stand-ins. The emulator lives until it is told to stop, and remembers its port."""
+        tools, here = pathlib.Path(self.env["PATH"].split(":")[0]), self.root / "emu"
+        here.mkdir()
+        scripts = {"emulator": f"""#!/bin/sh
+[ "$1" = -list-avds ] && {{ echo Shop-QA; echo Pair; exit; }}
+echo "$2" > {here}/name; echo "$4" > {here}/port
+trap 'rm -f {here}/port; exit' TERM
+while [ -f {here}/port ]; do sleep .1; done
+""", "adb": f"""#!/bin/sh
+[ "$1" = devices ] && {{ echo 'List of devices attached'; [ -f {here}/port ] && echo "emulator-$(cat {here}/port) device"; exit 0; }}
+shift 2; echo "$@" >> {here}/calls
+case "$*" in "emu avd name") cat {here}/name; echo OK;; "emu kill") rm {here}/port;; *boot_completed*) echo {0 if slow else 1};; *getprop*) echo 16;;
+install*) [ -f {here}/foreign ] && exit 1; echo Success;; esac
+""", "apkanalyzer": "#!/bin/sh\ncase $3 in *own.apk) echo com.example.shop;; *) echo com.other;; esac\n"}
+        for name, text in scripts.items():
+            (tools / name).write_text(text)
+            (tools / name).chmod(0o755)
+        self.addCleanup(lambda: (here / "port").unlink(missing_ok=True))
+        with store.database() as db:
+            project = store.project_row(db, self.shop)
+            store.save_project(db, {**project, "android": {**project["android"], "package": "com.example.shop"}})
+        return here
+
+    def test_an_emulator_that_is_off_is_started_used_and_shut_down(self):
+        here, device = self.android(), "avd:Shop-QA"
+        with store.database() as db:
+            store.put_setting(db, "device_lab:" + self.other, {"client": {"avd": "Pair", "serial": "emulator-5554"}})
+        self.assertEqual({r["name"]: r["booted"] for r in devices.discover(self.env) if r["platform"] == "android"}, {"Shop-QA": False, "Pair": False})
+        devices.assign(self.shop, [device], self.env)
+        with self.assertRaisesRegex(ValueError, "Start the device"):
+            self.owner("install", device, path="x")
+        self.assertEqual(self.owner("boot", device), {"performed": "boot", "device": device})
+        self.assertEqual((here / "port").read_text().strip(), "5556")  # 5554 belongs to the pair of the other project.
+        own, other = self.root / "own.apk", self.root / "other.apk"
+        own.touch(); other.touch()
+        with self.assertRaisesRegex(ValueError, "com.other, not this"):
+            self.owner("install", device, path=str(other))
+        with self.assertRaisesRegex(ValueError, "Always allow"):
+            devices.set_agents(self.shop, True)
+            self.agent("install", device, path=str(own))
+        self.owner("install", device, path=str(own))
+        self.assertIn(f"install -r {own}", (here / "calls").read_text())
+        (here / "foreign").touch()
+        with self.assertRaisesRegex(ValueError, "does not remove it"):
+            self.owner("install", device, path=str(own))
+        self.owner("shutdown", device)
+        self.assertFalse((here / "port").exists())
+
+    def test_an_emulator_that_someone_else_started_stays_on_and_a_slow_one_says_so(self):
+        here, device = self.android(slow=True), "avd:Shop-QA"
+        devices.assign(self.shop, [device], self.env)
+        with patch.object(devices, "WAIT", 1):
+            self.assertFalse(self.owner("boot", device)["ready"])
+        with store.database() as db:
+            store.put_setting(db, devices.STARTED, {device: os.getpid()})  # A number that now belongs to another program.
+        with self.assertRaisesRegex(ValueError, "did not start"):
+            self.owner("shutdown", device)
+        self.assertTrue((here / "port").exists())
+
     def test_unassigned_simulators_cannot_be_controlled(self):
         for run in (self.owner, self.agent):
             with self.assertRaisesRegex(ValueError, "Assign this device"):
@@ -172,7 +258,7 @@ class SimulatorTests(unittest.TestCase):
 
     def test_only_the_projects_own_app_is_launched(self):
         devices.assign(self.shop, [ONE, TWO], self.env)
-        with self.assertRaisesRegex(ValueError, "Start the simulator"):
+        with self.assertRaisesRegex(ValueError, "Start the device"):
             self.owner("launch")
         self.owner("boot")
         self.owner("launch")

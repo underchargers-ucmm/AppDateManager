@@ -168,8 +168,11 @@ def mac():
         yield "developer", "macOS", "Developer Tools", "ok" if on else "extra", "" if on else "Needed only to attach a debugger.", "Open"
         xcode = output("/usr/bin/xcodebuild", "-version")
         yield "xcode", "Tools", "Xcode", "ok" if xcode and not xcode[0] else "todo", (xcode[1].splitlines() or [""])[0][:120] if xcode else "Not found.", "Open"
+    from adm_android import tool
+    from adm_worker import configured_env
+    android = configured_env()  # The Android SDK is in no PATH.
     for name, title, extra in (("git", "Git", False), ("node", "Node.js", False), ("adb", "Android tools", False), ("emulator", "Android emulator", False), ("gh", "GitHub command", True), ("supabase", "Supabase command", True)):
-        path = found(name)
+        path = tool(android, name, required=False) if name in ("adb", "emulator") else found(name)
         yield "tool_" + name, "Tools", title, "ok" if path else "extra" if extra else "todo", path or "Not found.", None
     free = shutil.disk_usage(ROOT).free / 1024 ** 3
     yield "space", "Mac", "Free disk space", "ok" if free >= 15 else "todo", f"{free:.0f} GB free. Builds need {autopilot.FREE_GIB} GB.", None

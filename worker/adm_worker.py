@@ -1458,11 +1458,10 @@ def diagnostics(project):
             result[name + " check"] = "Tool did not respond"
     return result
 
-UI_PAGES = ("Dashboard", "Projects", "Builds", "Testing")
-
-
-UI_VISUAL_PAGES = ("Dashboard", "Projects", "Builds")
-UI_TARGET = re.compile(r"(?:nav-(?:dashboard|projects|builds|testing)|job-[1-9][0-9]{0,15}|log-filter|source-type|project-(?:enroll|name|source-location|branch|adapter|environment))")
+UI_PAGES = ("Dashboard", "Projects", "Builds", "Testing", "Browser", "AI Workspace", "Settings")
+UI_VISUAL_PAGES = UI_PAGES
+UI_OPEN = ("Dashboard", "Builds")  # The others can show private values: their pictures need the privacy mask.
+UI_TARGET = re.compile(r"(?:nav-(?:dashboard|projects|builds|testing|browser|ai-workspace|settings)|tab-[a-z0-9-]{1,40}|job-[1-9][0-9]{0,15}|log-filter|source-type|project-(?:enroll|name|source-location|branch|adapter|environment))")
 
 
 def ui_interaction(operation, value, details):
@@ -1512,6 +1511,9 @@ def ui_control(action, data):
                 project = UI_ALL
         key = "ui_control:" + project
         state = setting(db, key, {})
+        if "enabled" not in state:  # Trusted Agent Mode includes this window. The owner's own switch on the page wins.
+            import adm_policy
+            state = {**state, "enabled": adm_policy.all_on(db)}
         now = time.time()
         command = state.get("command")
         if action == "ui_control_enable":
@@ -1539,8 +1541,8 @@ def ui_control(action, data):
             if capture:
                 if command["operation"] != "screenshot" or command["dispatched_page"] not in UI_VISUAL_PAGES:
                     raise ValueError("This ADM page cannot be captured")
-                if command["dispatched_page"] == "Projects" and data.get("redacted") is not True:
-                    raise ValueError("Projects evidence requires the desktop privacy mask")
+                if command["dispatched_page"] not in UI_OPEN and data.get("redacted") is not True:
+                    raise ValueError("A picture of this page requires the desktop privacy mask")
             else:
                 applied = data.get("applied") is True
                 result = data.get("result")

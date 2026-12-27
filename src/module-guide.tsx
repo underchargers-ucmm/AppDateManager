@@ -1,5 +1,6 @@
 import {useId, useRef, useState, type ReactNode} from 'react';
 import {NavIcon, type IconName} from './nav-icon';
+import {tabName} from './remote-ui';
 
 export const guides = {
   Dashboard: ['See your projects, where they are, and what is running.', 'Choose a project for its details, or a folder to open its files. Anything that waits for you is at the top.'],
@@ -8,9 +9,10 @@ export const guides = {
   Projects: ['Your projects and their main actions.', 'Use the buttons on a card, or choose its name to see the source, accounts, environment and AI access on one page.'],
   Files: ['The project’s own folder on this Mac.', 'Open a folder or a file, change text and save. Files that can hold passwords stay closed here. Deleted files go to the Trash. Protected features shows what must keep working.'],
   Browser: ['Browse any site in the profile you chose.', 'Type an address to start. Use Sign in or open in Chrome for passwords, CAPTCHAs, extensions and developer tools: ADM and agents disconnect while you do it. Agents can browse only the sites you name, for four hours, and you can take control back at any time.'],
-  'Your Chrome': ['One card for each profile of your Google Chrome.', 'Check the websites that Claude and ChatGPT may use there with your sign-in. Say the name of the card, for example: look at GitHub in Rodolfo. They read by themselves, ask you before a change unless Approve all is on, and never see sign-in pages or your passwords. Payments always ask.'],
+  'Your Chrome': ['One card for each profile of your Google Chrome.', 'Check the websites that Claude and ChatGPT may use there with your sign-in. Say the name of the card, for example: look at GitHub in Rodolfo. They read by themselves, ask you before a change unless Trusted Agent Mode is on, and never see sign-in pages or your passwords. Payments always ask.'],
   'Browser profiles': ['Keep sign-ins, cookies, extensions and downloads apart.', 'Add as many profiles as you like, for example one for each GitHub or Supabase account. Link a profile to a project and choose who can use it. The active accounts always show here.'],
-  'AI Workspace': ['One chat for each project, with Claude’s questions and what needs your approval.', 'Press an answer or write your own. Approve all is on or off, until you change it. In Setup, ChatGPT can answer for you what it already knows.'],
+  'AI Workspace': ['One chat for each project, with Claude’s questions and what needs your approval.', 'Press an answer or write your own. Trusted Agent Mode is on or off, until you change it. In Setup, ChatGPT can answer for you what it already knows.'],
+  'Trusted Agent Mode': ['Claude and ChatGPT work without asking you.', 'It stays as you set it. Payments and more access for an agent still wait for you. Name the folders they may clean up or add projects from. Turn it off to stop them at once.'],
   Terminal: ['The terminal of this Mac, with a tab for everything that runs.', 'Press + or ⌘T for a new tab and ⌘W to close one. Tabs of Claude and ChatGPT carry their name. Right-click for saved and recent commands. Settings, AI access, says whether they may use it.'],
   Builds: ['See running and finished jobs, their logs and files.', 'Open Logs on a job to see its output here. Files has the built apps, and App updates releases a compatible Expo update.'],
   'GitHub accounts': ['Use a different GitHub account for each project.', 'Add an account, enter the code on GitHub, then choose its projects. Fetches, builds, pushes and gh commands of a project use its account, also when Claude runs them. With another account behind the login ADM stops.'],
@@ -141,7 +143,7 @@ export function ModuleSections({label, sections, initial}: {label: string; secti
   return <>
     <div className="module-tabs" role="tablist" aria-label={label}>
       {sections.map((section, index) => <button key={section.label} type="button" ref={element => {tabs.current[index] = element;}}
-        id={id + '-tab-' + index} role="tab" aria-controls={id + '-section-' + index} aria-selected={active === section.label}
+        id={id + '-tab-' + index} role="tab" data-adm-target={tabName(section.label)} aria-controls={id + '-section-' + index} aria-selected={active === section.label}
         tabIndex={active === section.label ? 0 : -1} onClick={() => select(section.label)} onKeyDown={event => {
           const next = {ArrowLeft: (index + sections.length - 1) % sections.length,
             ArrowRight: (index + 1) % sections.length, Home: 0, End: sections.length - 1}[event.key];

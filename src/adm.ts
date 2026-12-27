@@ -42,7 +42,7 @@ export type Snapshot = {
   projects: Project[]; jobs: Job[]; artifacts: Artifact[]; releases: Release[];
   baselines: Record<string, {package: string; fingerprint: string; device_kind: string; version_code: number}>;
   credentials: {name: string; project: string}[];
-  settings: {paused: boolean; prevent_sleep: boolean}; worker: boolean; launch_agent: boolean;
+  settings: {paused: boolean; prevent_sleep: boolean}; worker: boolean; launch_agent: boolean; archived: string[];
 };
 export const sentence = (text: string) => (text[0]?.toUpperCase() ?? '') + text.slice(1).replaceAll('_', ' ').replaceAll('-', ' ');
 export const active = new Set(['queued', 'running', 'publishing']);

@@ -23,7 +23,9 @@ STARTED = "devices_started"  # {udid: boot time}. A later boot by someone else n
 ACTIONS = {"boot": (), "shutdown": (), "launch": (), "terminate": (), "screenshot": (), "appearance": ("style",), "install": ("path",)}
 RUNTIME = re.compile(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+-\d+)(?:-.+)?")
 BUNDLE = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
-IOS_ONLY = ("boot", "shutdown", "appearance", "install")  # Device Lab already starts, stops and installs verified APKs on Android.
+IOS_ONLY = ("appearance",)
+PORTS = range(5554, 5586, 2)  # ADB looks for emulators only here.
+WAIT = 50  # Seconds that a start waits for Android. A caller may give up after a minute; the emulator starts anyway.
 OFFLINE = 15  # Seconds to wait for a device that drops off ADB, which emulators do for a moment, most of all on ports above 5586.
 MAX_SCREEN = 16 * 1024 * 1024
 FAILED = {"launch": "The app did not start. Install the app on this device first, then launch it.",
@@ -75,6 +77,7 @@ def discover(env):
         version = RUNTIME.fullmatch(runtime)
         rows += [{"id": d["udid"], "platform": "ios", "kind": "simulator", "name": d["name"], "runtime": "iOS " + version[1].replace("-", "."),
                   "booted": d["state"] == "Booted", "state": d["state"], "boot": d.get("lastBootedAt"), "serial": d["udid"]} for d in devices if version]
+    running = set()
     for device in parse_devices(output([android, "devices", "-l"], env, "ADB did not answer", 15).decode(errors="replace")) if android else []:
         if device["state"] != "device":
             continue
@@ -84,24 +87,104 @@ def discover(env):
             if not AVD.fullmatch(name):
                 continue  # Still starting.
         release = adb(env, serial, "shell", "getprop", "ro.build.version.release").decode(errors="replace").strip()
+        running.add(name)
         rows.append({"id": "avd:" + name if name else serial, "platform": "android", "kind": "emulator" if name else "phone", "name": name or serial,
                      "runtime": "Android " + release[:20], "booted": True, "state": "Booted", "boot": None, "serial": serial})
+    rows += [{"id": "avd:" + name, "platform": "android", "kind": "emulator", "name": name, "runtime": "Android", "booted": False, "state": "Shutdown", "boot": None, "serial": None}
+             for name in avds(env) if name not in running]
     return rows
+
+
+def avds(env):
+    program = tool(env, "emulator", required=False)
+    if not program:
+        return []
+    return [line for line in output([program, "-list-avds"], env, "The Android emulator did not answer", 20).decode(errors="replace").splitlines() if AVD.fullmatch(line)]
+
+
+def iphones(env):
+    """iPhones that Xcode knows. ADM installs verified builds on the one in the project's iOS settings (install_ios_app); it cannot touch their screen."""
+    xcrun = shutil.which("xcrun", path=env.get("PATH"))
+    if not xcrun:
+        return []
+    with tempfile.TemporaryDirectory(prefix="adm-iphones-") as folder:
+        path = pathlib.Path(folder) / "devices.json"
+        try:
+            output([xcrun, "devicectl", "list", "devices", "--timeout", "10", "--json-output", str(path)], env, "Xcode could not list iPhones", 25)
+            found = json.loads(path.read_text())["result"]["devices"]
+        except (OSError, ValueError, KeyError):
+            return []
+    return [{"id": row.get("hardwareProperties", {}).get("udid") or row.get("identifier"), "platform": "ios", "kind": "iphone", "name": row.get("deviceProperties", {}).get("name"),
+             "runtime": "iOS " + str(row.get("deviceProperties", {}).get("osVersionNumber")), "connected": row.get("connectionProperties", {}).get("tunnelState") == "connected",
+             "screen_control": False} for row in found if row.get("hardwareProperties", {}).get("platform") == "iOS"]
 
 
 def ours(db, device):
     started = setting(db, STARTED, {})
+    if device["platform"] == "android":
+        return device["booted"] and device["kind"] == "emulator" and process(started.get(device["id"]), device["name"])
     return device["booted"] and device["id"] in started and started[device["id"]] == device["boot"]
 
 
+def process(pid, name):
+    """True while this number is still the emulator that ADM started. A number alone could be a newer program's."""
+    if type(pid) is not int:
+        return False
+    shown = subprocess.run(["/bin/ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.split()
+    return "-avd" in shown and shown[shown.index("-avd") + 1:][:1] == [name]
+
+
+def owner_of(db, identifier, but=None):
+    """The project that has this device, in the live screens or in the older Device Lab."""
+    for row in db.execute("SELECT id FROM projects ORDER BY rowid").fetchall():
+        pair = (setting(db, "device_lab:" + row["id"], None) or {}).values()
+        has = {*setting(db, KEY + row["id"], {}).get("devices", ()), *setting(db, "physical_devices:" + row["id"], ()), *("avd:" + role["avd"] if role["avd"] else role["serial"] for role in pair)}
+        if row["id"] != but and identifier in has:
+            return row["id"]
+    return None
+
+
+def survey(project, env):
+    """Every device with the project that has it, for an agent that looks for a free one."""
+    rows = discover(env)
+    with database() as db:
+        names = {row["id"]: project_row(db, row["id"])["name"] for row in db.execute("SELECT id FROM projects").fetchall()}
+        saved = setting(db, KEY + project, {})
+        result = [{**{key: value for key, value in row.items() if key not in ("boot", "serial")}, "assigned_to": names.get(owner_of(db, row["id"])), "started_by_adm": ours(db, row)} for row in rows]
+    return {"devices": result, "iphones": iphones(env), "assigned_here": saved.get("devices", []), "owner_took_control": bool(saved.get("taken"))}
+
+
+def change(project, identifier, on, env, by):
+    """An agent assigns a free device, or gives one of this project back. What the owner took over stays as it is."""
+    if on and identifier not in {row["id"] for row in discover(env)}:
+        raise ValueError("Choose an exact id from discover.")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        project_row(db, project)
+        saved = setting(db, KEY + project, {})
+        if saved.get("taken"):
+            raise ValueError("The owner has control of this project's devices. Ask the owner to hand them over in Testing.")
+        if on and (other := owner_of(db, identifier, but=project)):
+            raise ValueError(f"This device belongs to {project_row(db, other)['name']}. Choose a free one; the owner can move it in Testing.")
+        if not on and identifier not in saved.get("devices", ()):
+            raise ValueError("This device is not assigned to this project.")
+        devices = {*saved.get("devices", ()), identifier} if on else set(saved["devices"]) - {identifier}
+        put_setting(db, KEY + project, {**saved, "devices": sorted(devices), "agents": saved.get("agents", False)})
+    host.audit(project, "device_assign" if on else "device_unassign", device=identifier, by=by)
+    return survey(project, env)
+
+
 def status(project, env):
+    import adm_always
+    import adm_policy as policy
     devices = discover(env)
     with database() as db:
         project_row(db, project)
         saved = setting(db, KEY + project, {})
         rows = [{**{k: v for k, v in d.items() if k not in ("boot", "serial")}, "assigned": d["id"] in saved.get("devices", ()), "started_by_adm": ours(db, d)}
                 for d in devices]
-    return {"devices": rows, "agents": saved.get("agents", False)}
+        standing = policy.all_on(db) or adm_always.on(db, project)  # Agents then need no hand-over, until the owner takes control.
+    return {"devices": rows, "agents": bool(saved.get("agents") or standing and not saved.get("taken"))}
 
 
 def assign(project, identifiers, env):
@@ -113,10 +196,10 @@ def assign(project, identifiers, env):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         project_row(db, project)
-        for row in db.execute("SELECT id FROM projects WHERE id<>?", (project,)).fetchall():
-            if set(setting(db, KEY + row["id"], {}).get("devices", ())) & set(identifiers):
-                raise ValueError(f"A selected device is assigned to {project_row(db, row['id'])['name']}. Remove it there first.")
-        put_setting(db, KEY + project, {"devices": sorted(set(identifiers)), "agents": False})
+        for identifier in identifiers:
+            if other := owner_of(db, identifier, but=project):
+                raise ValueError(f"A selected device is assigned to {project_row(db, other)['name']}. Remove it there first.")
+        put_setting(db, KEY + project, {"devices": sorted(set(identifiers)), "agents": False, "taken": setting(db, KEY + project, {}).get("taken", False)})
     return status(project, env)
 
 
@@ -140,11 +223,10 @@ def allowed(project, identifier, agent, authorize):
         if authorize:
             authorize(db)
         saved = setting(db, KEY + project, {})
-    if agent == "always" and not saved.get("taken"):  # The switch "Always allow". A device that another project has stays with it.
+    if agent == "always" and not saved.get("taken"):  # Always allow, or Trusted Agent Mode. A device that another project has stays with it.
         with database() as db:
-            for other in db.execute("SELECT id FROM projects WHERE id<>?", (project,)).fetchall():
-                if identifier in setting(db, KEY + other["id"], {}).get("devices", ()):
-                    raise ValueError(f"This device belongs to {project_row(db, other['id'])['name']}.")
+            if other := owner_of(db, identifier, but=project):
+                raise ValueError(f"This device belongs to {project_row(db, other)['name']}.")
         return row
     if identifier not in saved.get("devices", ()):
         raise ValueError("Assign this device to the project in Testing first")
@@ -179,6 +261,44 @@ def simulator_app(value, bundle):
     return str(path.resolve())
 
 
+def apk(env, value, package):
+    """The file when it is this project's own app. Android keeps the app's data and sign-ins when the signature is the same, and refuses otherwise."""
+    path = pathlib.Path(value).expanduser() if isinstance(value, str) and value.strip() else None
+    if not path or path.suffix != ".apk" or not path.is_file():
+        raise ValueError("Choose the .apk file that was built for this project")
+    shown = output([tool(env, "apkanalyzer"), "manifest", "application-id", str(path)], env, "Android could not read this .apk", 60).decode(errors="replace").strip()
+    if shown != package:
+        raise ValueError(f"This .apk is {shown[:120]}, not this project's app {package}")
+    return str(path.resolve())
+
+
+def start_emulator(env, name):
+    """Start an emulator in its own window, with its data as it is. The Device Lab gives some a fixed port."""
+    busy = {row["serial"] for row in parse_devices(output([tool(env, "adb"), "devices"], env, "ADB did not answer", 15).decode(errors="replace"))}
+    with database() as db:
+        pairs = [role for row in db.execute("SELECT value FROM settings WHERE key LIKE 'device_lab:%'") for role in json.loads(row["value"]).values() if role["avd"]]
+    serial = next((role["serial"] for role in pairs if role["avd"] == name), None)
+    serial = serial or next((f"emulator-{port}" for port in PORTS if f"emulator-{port}" not in busy | {role["serial"] for role in pairs}), None)
+    if not serial or serial in busy:
+        raise ValueError("Its port is in use by another emulator. Shut that one down first.")
+    started = subprocess.Popen([tool(env, "emulator"), "-avd", name, "-port", serial.split("-")[1]], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, start_new_session=True)
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        put_setting(db, STARTED, {**setting(db, STARTED, {}), "avd:" + name: started.pid})
+    until = time.monotonic() + WAIT
+    while time.monotonic() < until:
+        if started.poll() is not None:
+            raise ValueError("The emulator ended while starting. It may already run elsewhere, or the Mac has too little memory or space.")
+        try:
+            if output([tool(env, "adb"), "-s", serial, "shell", "getprop", "sys.boot_completed"], env, "", 10).strip() == b"1":
+                return True
+        except ValueError:
+            pass
+        time.sleep(1)
+    return False
+
+
 def capture(env, device):
     if device["platform"] == "android":
         raw = adb(env, device["serial"], "exec-out", "screencap", "-p")
@@ -197,14 +317,17 @@ def operate(project, action, identifier, fields, env, agent=False, authorize=Non
     if action not in ACTIONS or not isinstance(fields, dict) or set(fields) != set(ACTIONS[action]) \
             or fields.get("style", "light") not in ("light", "dark"):
         raise ValueError("Choose a supported device action with exact fields")
-    if action == "install" and agent:
-        raise ValueError("The owner installs simulator apps in Testing")
+    if action == "install" and agent and agent != "always":
+        raise ValueError("Installing needs Trusted Agent Mode or Always allow. Otherwise the owner installs apps in Testing.")
     row = allowed(project, identifier, agent, authorize)
     device = find(env, identifier)
     if device["platform"] == "android" and action in IOS_ONLY:
-        raise ValueError("This action is only for iPhone simulators. Start and stop emulators under Emulators.")
+        raise ValueError("This action is only for iPhone simulators.")
+    if action in ("boot", "shutdown") and device["kind"] == "phone":
+        raise ValueError("ADM does not start or shut down a real phone.")
     if action != "boot" and not device["booted"]:
-        raise ValueError("Start the simulator first")
+        raise ValueError("Start the device first, with boot")
+    ready = True
     if agent or action != "screenshot":  # The owner's live view would fill the log.
         host.audit(project, "device_" + action, device=identifier, by="agent" if agent else "owner")
     if action == "screenshot":
@@ -224,11 +347,17 @@ def operate(project, action, identifier, fields, env, agent=False, authorize=Non
                 raise ValueError(FAILED["launch"])
             adb(env, device["serial"], "shell", "am", "start", "-n", shlex.quote(found[-1]), problem=FAILED["launch"])
     elif action == "install":
-        simctl(env, "install", identifier, simulator_app(fields["path"], app_id(row, "ios")), timeout=300)
+        if device["platform"] == "ios":
+            simctl(env, "install", identifier, simulator_app(fields["path"], app_id(row, "ios")), timeout=300)
+        else:
+            adb(env, device["serial"], "install", "-r", apk(env, fields["path"], app_id(row, "android")), timeout=300,
+                problem="Android did not accept this app. An app with another signature is already there; ADM does not remove it, because its data would go too.")
     elif action == "appearance":
         simctl(env, "ui", identifier, "appearance", fields["style"])
     elif action == "boot":
-        if not device["booted"]:
+        if device["platform"] == "android" and not device["booted"]:
+            ready = start_emulator(env, device["name"])
+        elif not device["booted"]:
             simctl(env, "boot", identifier, timeout=60)
             boot = next((d["boot"] for d in discover(env) if d["id"] == identifier), None)
             with database() as db:
@@ -237,6 +366,9 @@ def operate(project, action, identifier, fields, env, agent=False, authorize=Non
     else:
         with database() as db:
             if not ours(db, device):
-                raise ValueError("ADM did not start this simulator, so it will not shut it down. Close it in the Simulator app.")
-        simctl(env, "shutdown", identifier, timeout=60)
-    return {"performed": action, "device": identifier}
+                raise ValueError("ADM did not start this device, so it will not shut it down. Close it in its own window.")
+        if device["platform"] == "ios":
+            simctl(env, "shutdown", identifier, timeout=60)
+        else:
+            adb(env, device["serial"], "emu", "kill")
+    return {"performed": action, "device": identifier, **({} if ready else {"ready": False, "next": "Android is still starting. Look again with get_devices."})}

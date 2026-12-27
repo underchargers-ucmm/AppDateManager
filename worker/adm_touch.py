@@ -524,7 +524,7 @@ class Screens:
         validate(operation, fields)
         identifier, key = fields["device"], self.key(project, fields)
         row = devices.allowed(project, identifier, agent, None)
-        if agent and operation in OWNER_ONLY:
+        if agent and operation in OWNER_ONLY and not (operation == "record" and agent == "always"):
             raise ValueError(f"Only the owner can use {operation}.")
         with self.guard:
             screen = self.items.get(key)

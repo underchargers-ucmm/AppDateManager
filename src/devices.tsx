@@ -78,7 +78,7 @@ export function Devices({project}: {project: Project}) {
   useEffect(() => {void change(async () => undefined);}, [change]);
 
   const assigned = data?.devices.filter(device => device.assigned) ?? [];
-  const assign = (devices: string[]) => void change(() => adm('devices_assign', {project: project.id, devices}), 'Assignment saved. You have control.');
+  const assign = (devices: string[]) => void change(() => adm('devices_assign', {project: project.id, devices}), 'Assignment saved.');
   const run = (device: Device, operation: string, fields = {}) =>
     void change(() => adm('devices_control', {project: project.id, device: device.id, operation, fields}), `${device.name}: ${done[operation]}.`);
   const handOver = async () => {
@@ -92,7 +92,7 @@ export function Devices({project}: {project: Project}) {
     {error && <p className="error" role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {!data && !error && <p role="status">Looking for devices…</p>}
-    {data && !data.devices.length && <p className="muted">No devices found. Start an Android emulator, connect a phone, or add a simulator in Xcode.</p>}
+    {data && !data.devices.length && <p className="muted">No devices found. Connect a phone, or add an emulator in Android Studio or a simulator in Xcode.</p>}
     {assigned.length > 0 && <div className="actions">
       <button className={data?.agents ? 'primary' : undefined} disabled={busy} onClick={() => void handOver()}>{data?.agents ? 'Take control back' : 'Let agents control'}</button>
       <small>{data?.agents ? 'Agents can use the assigned devices.' : 'Only you can use the assigned devices.'}</small>
@@ -118,11 +118,11 @@ export function Devices({project}: {project: Project}) {
           {device.started_by_adm && <button disabled={busy} onClick={() => run(device, 'shutdown')}>Shut down</button>}
         </>}
       </div>}
-      {device.assigned && device.booted && device.kind === 'simulator' && <details><summary>Install an app build</summary>
+      {device.assigned && device.booted && <details><summary>Install an app build</summary>
         <form className="actions" onSubmit={event => {event.preventDefault(); run(device, 'install', {path: app});}}>
-          <input aria-label="Simulator app folder" placeholder="/path/to/MyApp.app" value={app} onChange={event => setApp(event.target.value)}/>
+          <input aria-label="App file" placeholder={device.platform === 'ios' ? '/path/to/MyApp.app' : '/path/to/app.apk'} value={app} onChange={event => setApp(event.target.value)}/>
           <button disabled={busy || !app}>Install</button></form>
-        <small>Use this project’s own app, built for the simulator. Its data and sign-ins stay.</small></details>}
+        <small>Use this project’s own app{device.platform === 'ios' ? ', built for the simulator' : ''}. Its data and sign-ins stay.</small></details>}
       {device.assigned && device.booted && viewing.includes(device.id) && <DeviceScreen project={project.id} device={device}/>}
     </article>)}
   </section>;

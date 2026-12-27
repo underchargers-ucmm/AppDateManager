@@ -18,7 +18,7 @@ type Channel = {state: 'off' | 'connected' | 'waiting_for_owner' | 'pairing_expi
 
 const modes: Record<Mode, string> = {allow: 'Allow', ask: 'Ask me', local: 'Ask me on this Mac', deny: 'Deny'};
 export const choiceNames: Record<Choice, string> = {once: 'Allow once', session: 'Allow for this session', project: 'Always allow in this project', window: 'Allow for 1 hour', reject: 'Reject', all: 'Approve all'};
-const channels: Record<string, string> = {local_owner: 'this Mac', telegram: 'Telegram', adm_cloud: 'your approval page'};
+const channels: Record<string, string> = {trusted_agent: 'Trusted Agent Mode, not you', local_owner: 'this Mac', telegram: 'Telegram', adm_cloud: 'your approval page'};
 export const outcomes: Record<string, string> = {approved: 'Approved, not used yet', allowed: 'Allowed by rule', executing: 'Started, result unknown',
   completed: 'Used', rejected: 'Rejected', expired: 'Expired', void: 'Withdrawn after an access change'};
 export const results: Record<string, string> = {returned: 'the call returned; check its job or output', error: 'the call failed'};
@@ -33,21 +33,21 @@ export async function decide(row: Request, choice: Choice) {
   return choice === 'reject' ? 'Rejected. The agent was told not to repeat it.' : `${choiceNames[choice]}. Saved.`;
 }
 
-export function ApproveAll({policy, changed}: {policy?: Policy; changed: () => Promise<void>}) {
+export function ApproveAll({policy, changed}: {policy?: Pick<Policy, 'allow_all'>; changed: () => Promise<void>}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const set = async (on: boolean) => {
-    if (on && !await confirmAction('Approve everything until you turn it off? Claude, ChatGPT and every other connected agent then work without asking, each in the projects it is connected to. '
+    if (on && !await confirmAction('Turn on Trusted Agent Mode? It stays on until you turn it off. Claude, ChatGPT and every other connected agent then work without asking, each in the projects it is connected to. '
       + 'That includes pushing to main, deploying, changing live databases and deleting files anywhere on this Mac. Some of that cannot be undone. '
-      + 'It also includes store releases and updates for your users, sudo (macOS may still ask for Touch ID), changes of ADM\'s settings, and updates of ADM itself. ADM still asks before a payment it recognizes. A rule that says Deny still holds.')) return;
+      + 'It also includes store releases and updates for your users, sudo (macOS may still ask for Touch ID), routine settings of ADM, and updates of ADM itself. ADM still asks before a payment it recognizes, and before an agent gets more access than it has. A rule that says Deny still holds. The activity record says what ran because of this mode, not that you approved it.')) return;
     setBusy(true); setError('');
     try {
       await adm('policy_allow_all', {on, confirmed: true}); await changed();
       actionFeedback(on ? 'Everything is approved until you turn it off.' : 'Agents ask you again. Background commands that ran because of it were stopped.');
     } catch (reason) {setError(String(reason));} finally {setBusy(false);}
   };
-  return <div className="approve-all"><div><b>Approve all</b><small>{policy?.allow_all ? 'On, until you turn it off' : 'Off: agents ask you'}</small></div>
-    <button role="switch" aria-checked={policy?.allow_all ?? false} aria-label="Approve all" disabled={busy || !policy} onClick={() => void set(!policy?.allow_all)}>{policy?.allow_all ? 'On' : 'Off'}</button>
+  return <div className="approve-all"><div><b>Trusted Agent Mode</b><small>{policy?.allow_all ? 'On, until you turn it off' : 'Off: agents ask you'}</small></div>
+    <button role="switch" aria-checked={policy?.allow_all ?? false} aria-label="Trusted Agent Mode" disabled={busy || !policy} onClick={() => void set(!policy?.allow_all)}>{policy?.allow_all ? 'On' : 'Off'}</button>
     {error && <p className="error" role="alert">{error}</p>}</div>;
 }
 
@@ -56,7 +56,7 @@ export function ClearChats({changed}: {changed: () => Promise<void>}) {
   const [error, setError] = useState('');
   const clear = async () => {
     if (!await confirmAction('Clear all chats? Every request that waits is cancelled and cannot be approved any more. Open questions end without an answer. '
-      + 'Your permissions and Approve all stay as they are. The activity record on this Mac keeps what was done.')) return;
+      + 'Your permissions and Trusted Agent Mode stay as they are. The activity record on this Mac keeps what was done.')) return;
     setBusy(true); setError('');
     try {await adm('policy_clear', {confirmed: true}); await changed(); actionFeedback('All chats are cleared.');}
     catch (reason) {setError(String(reason));} finally {setBusy(false);}

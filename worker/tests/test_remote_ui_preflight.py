@@ -46,6 +46,31 @@ class UiMailboxTests(unittest.TestCase):
         self.call("poll", page="Dashboard", ready=True)
         self.assertTrue(self.call("status")["connected"])
 
+    def test_every_shared_page_opens_and_private_ones_need_the_mask(self):
+        self.connect()
+        for page in ("Browser", "AI Workspace", "Settings", "Testing"):
+            with self.subTest(page):
+                self.call("poll", page=page, ready=True)
+                self.call("submit", operation="screenshot")
+                command = self.call("poll", page=page, ready=True)["command"]
+                with self.assertRaisesRegex(ValueError, "privacy mask"):
+                    self.call("capture", id=command["id"], redacted=False)
+                self.call("ack", id=command["id"], applied=False, page=page)
+        for page in ("Accounts", "Terminal", "Files"):
+            with self.subTest(page), self.assertRaisesRegex(ValueError, "interaction"):
+                self.call("submit", operation="navigate", value=page)
+        self.assertEqual(worker.ui_interaction("click", "", {"target": "tab-ai-access"}), {"target": "tab-ai-access"})
+        for target in ("tab-", "tab-A", "approve", "project-archive", "tab-x;y"):
+            with self.subTest(target), self.assertRaises(ValueError):
+                worker.ui_interaction("click", "", {"target": target})
+
+    def test_trusted_agent_mode_opens_the_window_until_the_owner_closes_it(self):
+        with patch("adm_policy.all_on", lambda db: True):
+            self.assertTrue(self.call("poll", page="Settings", ready=True)["enabled"])
+            self.assertTrue(self.call("submit", operation="hierarchy"))
+            self.call("enable", enabled=False)
+            self.assertFalse(self.call("poll", page="Settings", ready=True)["enabled"])
+
     def test_all_projects_mailbox_requires_every_project_grant(self):
         self.db.execute("CREATE TABLE projects(id TEXT PRIMARY KEY)")
         self.db.executemany("INSERT INTO projects VALUES(?)", [("p1",), ("p2",)])

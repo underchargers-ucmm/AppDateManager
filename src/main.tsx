@@ -10,9 +10,10 @@ import './style.css';
 import {DeviceLab} from './device-lab';
 import {NavIcon, type IconName} from './nav-icon';
 import {ModuleInfo, ModuleSections, ModuleTitle} from './module-guide';
-import {inspectUi, interact, modalOpen, redactProjectsEvidence, remotePages, targetName, visualPages, type UiCommand} from './remote-ui';
+import {inspectUi, interact, modalOpen, redactEvidence, remotePages, targetName, visualPages, type UiCommand} from './remote-ui';
 import {McpPermissions} from './mcp-permissions';
 import {PermissionRules} from './permission-rules';
+import {ProjectEnd, TrustedMode} from './trusted-mode';
 import {ResourceStatus} from './resources';
 import {AndroidSdk, NodeToolchain, ProjectEnvironment} from './toolchain';
 import {Finder} from './finder';
@@ -286,7 +287,9 @@ function App() {
   }, [refresh]);
   useEffect(() => {main.current?.scrollTo(0, 0);}, [page, editing]);
   const projects = snapshot?.projects ?? [];
-  const eligibleProjects = projects.filter(p => page !== 'Testing' || androidAdapters.has(p.adapter));
+  const shown = (p: Project) => p.id === projectId || !snapshot?.archived.includes(p.id);
+  const archivedProjects = projects.filter(p => !shown(p));
+  const eligibleProjects = projects.filter(p => shown(p) && (page !== 'Testing' || androidAdapters.has(p.adapter)));
   const selected = projectId ? eligibleProjects.find(p => p.id === projectId) : undefined;
   const artifactList = snapshot?.artifacts.filter(item => !projectId || item.project === projectId) ?? [];
   const allJobs = snapshot?.jobs ?? [];
@@ -383,7 +386,7 @@ function App() {
               captureVersion = remoteGeneration.current.version;
               try {
                 const capture = () => adm('ui_control_capture', {project: scope, id: cmd.id, redacted: true});
-                await redactProjectsEvidence(capture);
+                await redactEvidence(latest.page, capture);
                 verified = !disposed && captureVersion === remoteGeneration.current.version && remoteView.current.ready
                   && !document.querySelector('.module-guide[open]');
                 applied = verified;
@@ -518,7 +521,7 @@ function App() {
             <div key={name}><dt>{name}</dt><dd>{diagnostics[name] || 'Missing or not configured'}</dd></div>)}
           </dl>}
         </section>}
-        {projects.length > 0 && <Dashboard projects={projects.filter(p => !projectId || p.id === projectId)} jobs={allJobs}
+        {projects.length > 0 && <Dashboard projects={projects.filter(p => projectId ? p.id === projectId : shown(p))} jobs={allJobs}
           artifacts={artifactList.filter(item => ['apk', 'aab', 'file'].includes(item.kind)).length}
           openProject={project => {chooseProject(project); go('Projects');}} openFiles={project => {chooseProject(project); go('Files');}}
           openArtifacts={() => go('Builds', 'Files')} history={() => go('Builds')} recent={showJobs(last)}
@@ -554,7 +557,7 @@ function App() {
         : <>
           {selected && <div className="actions project-back"><button onClick={() => chooseProject('')}>All projects</button></div>}
           <div className="project-list" data-adm-project-state={enrolled ? 'enrolled' : 'projects'}>
-            {projects.filter(p => !projectId || p.id === projectId).map(p => <ProjectCard key={p.id} project={p} busy={busy} full={!!selected}
+            {projects.filter(p => projectId ? p.id === projectId : shown(p)).map(p => <ProjectCard key={p.id} project={p} busy={busy} full={!!selected}
               jobs={allJobs.filter(job => job.project === p.id)} saved={refresh} work={(kind, fields) => work(p, kind, fields)}
               edit={() => {setEnrolled(false); setEditing(p);}} open={(target, job) => {
                 if (job) return pick(job);
@@ -564,6 +567,8 @@ function App() {
               }}/>)}
             {snapshot && !projects.length && <section className="panel"><Empty>Enroll a source to configure its build pipeline.</Empty></section>}
           </div>
+          {!projectId && archivedProjects.length > 0 && <details className="panel" data-adm-private><summary>Archived projects ({archivedProjects.length})</summary>
+            <div className="actions">{archivedProjects.map(p => <button key={p.id} onClick={() => chooseProject(p.id)}>{p.name}</button>)}</div></details>}
           {selected && <div className="project-details" key={selected.id} data-adm-private>
             <h2>Accounts</h2>
             <Accounts service="github" project={selected.id}/><Accounts service="supabase" project={selected.id}/>
@@ -588,6 +593,8 @@ function App() {
             <AlwaysAllow project={selected}/>
             <DevelopmentAccess project={selected}/>
             <ProjectSetup project={selected}/>
+            <h2>Archive or remove</h2>
+            <ProjectEnd project={selected} archived={snapshot?.archived.includes(selected.id) ?? false} done={async () => {chooseProject(''); await refresh();}}/>
           </div>}
         </>)}
 
@@ -737,7 +744,7 @@ function App() {
           : <Empty>Check Git, Node, Java, Android SDK, connected devices, and available emulators.</Empty>}
         <p className="muted">Gradle wrapper validation runs in each project. Emulator results and physical-device acceptance are tracked separately.</p>
       </section></>},
-        {label: 'AI access', icon: 'Shield', content: <><TerminalAccess/><AlwaysAllow/><McpPermissions projects={projects}/>
+        {label: 'AI access', icon: 'Shield', content: <><TrustedMode/><TerminalAccess/><AlwaysAllow/><McpPermissions projects={projects}/>
           <AllDevelopmentAccess key={'all:' + projects.map(p => p.id).join(',')} projects={projects}/></>},
         {label: 'Cloud', icon: 'Cloud', content: <CloudSync projects={projects}/>},
         {label: 'Templates', icon: 'Projects', content:

@@ -1,6 +1,9 @@
-export const remotePages = ['Dashboard', 'Projects', 'Builds', 'Testing'];
-export const visualPages = new Set(['Dashboard', 'Projects', 'Builds']);
-export const targetName = (page: string) => 'nav-' + page.toLowerCase().replaceAll(' ', '-');
+// Files, Terminal and Accounts stay local: agents have their own tools for the first two, and Accounts is where the owner signs in.
+export const remotePages = ['Dashboard', 'Projects', 'Builds', 'Testing', 'Browser', 'AI Workspace', 'Settings'];
+export const visualPages = new Set(remotePages);
+const slug = (label: string) => label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+export const targetName = (page: string) => 'nav-' + slug(page);
+export const tabName = (label: string) => 'tab-' + slug(label);
 
 export type UiCommand = {
   id: string; operation: string; value?: string; target?: string; text?: string;
@@ -19,7 +22,7 @@ export function inspectUi() {
     sourceType: panel?.dataset.admSourceType, controls: [...elements(), ...hierarchyOnly].slice(0, 120).flatMap(el => {
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height || r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) return [];
-    return [{target: el.dataset.admTarget ?? el.dataset.admHierarchy, role: el.tagName.toLowerCase(),
+    return [{target: el.dataset.admTarget ?? el.dataset.admHierarchy, role: el.getAttribute('role') ?? el.tagName.toLowerCase(), selected: el.ariaSelected === 'true' || el.ariaCurrent === 'page',
       localOnly: !!el.dataset.admHierarchy,
       bounds: [r.x, r.y, r.width, r.height].map(Math.round), enabled: !el.matches(':disabled')}];
   })};
@@ -64,12 +67,13 @@ export function interact(cmd: UiCommand, pickJob: (id: number) => boolean) {
   return false;
 }
 
-export async function redactProjectsEvidence(capture: () => Promise<unknown>) {
+export async function redactEvidence(page: string, capture: () => Promise<unknown>) {
   const root = document.documentElement;
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   root.classList.add('adm-project-evidence');
+  root.classList.toggle('adm-page-evidence', ['Testing', 'Browser', 'AI Workspace', 'Settings'].includes(page));
   try {
     await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
     return await capture();
-  } finally {root.classList.remove('adm-project-evidence');}
+  } finally {root.classList.remove('adm-project-evidence', 'adm-page-evidence');}
 }

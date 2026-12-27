@@ -27,7 +27,7 @@ function Card({profile, windows, project, changed}: {profile: Chrome; windows: W
   }, [profile.id, profile.connected, sites]);
   const allow = async (site: string, on: boolean) => {
     if (on && !await confirmAction(`Let Claude and ChatGPT use ${known[site] ?? site} in your Chrome profile ${profile.name}? They can open and read its pages with your sign-in there. `
-      + 'Before they change something, ADM asks you with the exact steps, unless Approve all is on.')) return;
+      + 'Before they change something, ADM asks you with the exact steps, unless Trusted Agent Mode is on.')) return;
     await act(async () => {
       changed(await adm<Windows>('chrome_allow', {profile: profile.id, sites: on ? [...profile.sites, site] : profile.sites.filter(item => item !== site), confirmed: true}));
       setAdding(undefined);

@@ -193,19 +193,22 @@ def control(key):
 
 
 def given(key, agent=None):
-    """What holds for the browser now. With "Always allow" Claude may use every site. Changes on sites that manage live things wait for the owner, and so do
+    """What holds for the browser now. In Trusted Agent Mode only changes on sites that manage live things wait for the owner. With "Always allow" Claude may use every site. Changes on sites that manage live things wait for the owner, and so do
     all changes until he said that the project has a test backend. Another AI has only what he handed over by name."""
     named = control(key)
     if named["sites"] or agent and agent != "always":
         return named
     import adm_always
+    import adm_policy
     import adm_setup
     with database() as db:
         profile, taken = profiles.row(db, key), setting(db, KEY + key + ":taken", False)
         since = setting(db, adm_always.KEY, {}).get(profile["project"], {}).get("since")
+        trusted = adm_policy.all_on(db) and setting(db, adm_policy.ALL, {})["since"]
+    since = since or trusted
     if not since or taken or profile["who"] == "owner":
         return named
-    return {"sites": [ANY], "until": since, "changes": "consoles" if adm_setup.answers(profile["project"]).get("backend") == "test" else "ask"}
+    return {"sites": [ANY], "until": since, "changes": "consoles" if trusted or adm_setup.answers(profile["project"]).get("backend") == "test" else "ask"}
 
 
 def listed(url, sites):

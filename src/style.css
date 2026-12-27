@@ -399,6 +399,8 @@ dialog.panel { max-height: 85vh; overflow-y: auto; }
   .editor input[type="checkbox"], .project-source input, .project-source select, #adm-action-feedback) {
   visibility: hidden !important;
 }
+/* These pages can show addresses, keys' names, chats and live screens, so a remote picture keeps only their layout. */
+.adm-page-evidence .workspace-main :is(input:not([type="checkbox"]), textarea, select, pre, code, .mono, canvas, video, img) { visibility: hidden !important; }
 .grant-group { min-width: 0; border: 1px solid var(--border); border-radius: 9px; margin: 10px 0; padding: 8px 12px 12px; }
 .grant-group legend { font-weight: 600; padding: 0 4px; }
 .grant-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 6px 14px; margin-top: 8px; }
