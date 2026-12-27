@@ -307,6 +307,19 @@ class DevelopmentTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 os.fstat(fd)
 
+    @unittest.skipUnless(shell.enabled(), "requires macOS sandbox runtime")
+    def test_the_real_sandboxed_shell_runs_its_first_command(self):
+        files.directory(self.a).mkdir(parents=True)
+        with store.database() as db:
+            project = store.project_row(db, self.a)
+            store.put_setting(db, "development_source:" + self.a, {"repo": project["repo"], "sha": "a" * 40})
+        item = shell.Session(project, {"source": "local"}, 1, {"seconds": 60}, {"PATH": "/bin:/usr/bin"})
+        self.addCleanup(item.close, "cancelled")
+        with selectors.DefaultSelector() as watcher:
+            watcher.register(item.master, selectors.EVENT_READ)
+            shell.write(item.master, "echo shell-$((6*7))\n")
+            self.wait_output(item, watcher, "shell-42")
+
     def wait_output(self, item, watcher, text):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:

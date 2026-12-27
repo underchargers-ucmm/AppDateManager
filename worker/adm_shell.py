@@ -211,6 +211,8 @@ class Session:
         read, self.latch = os.pipe()
         try:
             resize(slave, data.get("rows", 24), data.get("columns", 100))
+            # Without control of its own terminal, and only that one, zsh takes a command and never runs it.
+            sandbox += f'(allow file-ioctl (literal "{os.ttyname(slave)}"))\n'
             self.process = subprocess.Popen(
                 [sys.executable, str(HERE), "guard", str(read), str(self.lifetime),
                  SANDBOX, "-p", sandbox, SHELL, "-d", "-i"],

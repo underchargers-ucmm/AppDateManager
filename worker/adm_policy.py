@@ -145,6 +145,10 @@ def match(active, agent, project, operation, session, resources=None):
 
 # ---- everything ----
 
+# Beside the normal development of "Always allow". Releases and release settings still need the project's own grant, and only ChatGPT's own chat decides for ChatGPT.
+ROUTINE_TOO = {"ask_ai_supervisor", "send_ai_chat_prompt", "control_adm_ui", "register_project", "maintain_adm", "update_project_environment"}
+
+
 def all_on(db):
     return setting(db, ALL, {}).get("on") is True
 
@@ -242,7 +246,7 @@ def adjust(db, project, actor, granted):
     active = active_rules(db, project)
     if all_on(db):
         import adm_always
-        granted = set(granted) | adm_always.operations()
+        granted = set(granted) | adm_always.operations() | ROUTINE_TOO
     if not active[1]:
         return set(granted)
     agent, session = agent_of(actor), actor.get("session") or SESSION
@@ -415,7 +419,7 @@ def gate(actor, project, operation, tool, arguments, session, client, reads=Fals
         db.execute("BEGIN IMMEDIATE")
         everything = opened(db, tool, operation, arguments)
         granted = operation in permissions.mcp_grants(db, project, actor, adjusted=False)
-        lent = not granted and all_on(db) and operation in adm_always.operations()
+        lent = not granted and all_on(db) and operation in adm_always.operations() | ROUTINE_TOO
         granted = granted or lent or full  # The owner opened the terminal itself, so a separate grant is not needed.
         rule = match(active_rules(db, project), agent, project, operation, session, resources)
         mode = rule["mode"] if rule else "allow" if granted else None

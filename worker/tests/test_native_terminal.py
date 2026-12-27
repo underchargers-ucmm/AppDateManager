@@ -70,7 +70,8 @@ class FakeTerminal:
 
     focus = bounds = lambda self, *args: None
 
-    def close(self, tty):
+    def close(self, window):
+        tty = next(tty for tty, tab in self.tabs.items() if tab[2] == window)
         master, process, _ = self.tabs.pop(tty)
         with contextlib.suppress(ProcessLookupError):
             process.kill()
@@ -106,7 +107,7 @@ class NativeTerminalTests(unittest.TestCase):
         stack.enter_context(mock.patch.dict(os.environ, {"HOME": str(self.home), "ADM_DATA_DIR": str(root)}))
         self.fake = FakeTerminal()
         stack.enter_context(mock.patch.object(native, "BACKEND", self.fake))
-        self.addCleanup(lambda: [self.fake.close(t) for t in list(self.fake.tabs)])
+        self.addCleanup(lambda: [self.fake.close(tab[2]) for tab in list(self.fake.tabs.values())])
         with store.database() as db:
             self.project = store.save_project(db, {"name": "Native", "repo": str(base)})["id"]
         host.configure(True, True, 0)
@@ -171,7 +172,7 @@ class NativeTerminalTests(unittest.TestCase):
 
     def test_a_tab_never_opens_beside_a_session_that_ended(self):
         first = native.open_session(self.project, "First")
-        self.fake.close(first["tty"])  # The owner closed the window, so ADM was not told.
+        self.fake.close(first["window"])  # The owner closed the window, so ADM was not told.
         self.wait(lambda: not native.state(native.meta(first["id"]))["alive"])
         second = native.open_session(self.project, "Second", tab=True)
         self.assertTrue(second["alive"])
@@ -196,8 +197,32 @@ class NativeTerminalTests(unittest.TestCase):
         self.assertIn(str(self.home), first["output"])
         self.assertEqual(second["output"].strip(), "scoped")
         self.assertEqual(host.terminal_mode(), "visible")
+        left = native.run(self.project, "echo bye; exit 3", timeout=10)
+        self.assertEqual((left["exit_code"], left["output"].strip(), left["session"]), (3, "bye", first["session"]))
         host.set_terminal_mode("background")
         self.assertEqual(host.status()["terminal_mode"], "background")
+
+
+    def test_commands_right_after_each_other_all_run(self):
+        sid = native.open_session(self.project, "Slow")["id"]
+        for number in range(8):
+            done = native.command(self.project, sid, f"echo n-{number}", wait=10)
+            self.assertEqual((done["exit_code"], done["output"].strip()), (0, f"n-{number}"))
+
+    def test_two_agents_never_type_into_one_tab(self):
+        native.open_session(self.project, "Shared")
+        found = {}
+        agents = [threading.Thread(target=lambda n=n: found.update({n: native.run(self.project, f"sleep 1; echo agent-{n}", timeout=15)})) for n in range(3)]
+        for step in (threading.Thread.start, threading.Thread.join):
+            for agent in agents:
+                step(agent)
+        self.assertEqual([found[n]["output"].strip() for n in range(3)], [f"agent-{n}" for n in range(3)])
+
+    def test_a_command_that_ends_the_shell_does_not_wait_for_the_timeout(self):
+        sid = native.open_session(self.project, "Ends")["id"]
+        started = time.monotonic()
+        self.assertFalse(native.command(self.project, sid, "exit", wait=30)["completed"])
+        self.assertLess(time.monotonic() - started, 12)
 
 
 class NativeTerminalIsolationTests(unittest.TestCase):
@@ -218,6 +243,25 @@ class NativeTerminalIsolationTests(unittest.TestCase):
                 self.assertIsNone(native.available())  # the installed ADM keeps visible Terminal
                 with mock.patch.dict(os.environ, {"ADM_NATIVE_TERMINAL": "off"}):
                     self.assertIn("isolated state", native.available())
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs AppleScript")
+    def test_every_script_is_valid_applescript(self):
+        real, scripts = native.AppleTerminal(), []
+
+        def note(script, timeout=30):
+            scripts.append(script)
+            return "/dev/ttys001|1"
+        with mock.patch.object(real, "osa", note):
+            real.new_window("true", "A")
+            real.new_tab("/dev/ttys001", "true", "A")
+            for name, more in (("send", ["x"]), ("rename", ["x"]), ("focus", []), ("bounds", [[1, 2, 3, 4]])):
+                getattr(real, name)("/dev/ttys001", *more)
+                self.assertIn("processes of t", scripts[-1])  # Never a window that only kept the number.
+            real.close(1)
+        with tempfile.TemporaryDirectory() as place:
+            for script in scripts:
+                made = subprocess.run(["/usr/bin/osacompile", "-o", place + "/a.scpt", "-e", script], capture_output=True, text=True)
+                self.assertEqual((made.returncode, made.stderr), (0, ""), script)
 
     def test_production_launch_uses_bsd_script_with_live_flush(self):
         command = native.AppleTerminal().launch_command(pathlib.Path("/tmp/s"), "abc", pathlib.Path("/tmp/w"))

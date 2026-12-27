@@ -5,6 +5,7 @@ ADM reads the same output from the recording. zsh hooks emit invisible OSC 697 m
 and exit status. A command the owner types (anything ADM did not send) switches the session to owner control and
 pauses AI input until the owner releases it."""
 import contextlib
+import fcntl
 import json
 import os
 import pathlib
@@ -30,6 +31,7 @@ KEEP = 14 * 86400  # Seconds that the log of an ended session stays.
 
 ZSHRC = r'''[[ -f "$HOME/.zshrc" ]] && ZDOTDIR="$HOME" source "$HOME/.zshrc"
 _adm_n=0
+unset HISTFILE  # it would be in the session folder, which this shell cannot write
 unsetopt PROMPT_SP  # its partial-line marker would land inside captured command output
 _adm_precmd() { local c=$?; _adm_n=$((_adm_n+1)); printf '\e]697;%s;done;%d;%d\a' "$ADM_SESSION" $_adm_n $c; }
 _adm_preexec() {
@@ -55,7 +57,7 @@ class AppleTerminal:
         if result.returncode:
             error = result.stderr.strip()
             if "-1743" in error or "not allowed" in error.lower():
-                raise PermissionError("macOS Automation permission for Terminal is not granted to ADM's MCP process. "
+                raise PermissionError("macOS Automation permission for Terminal and System Events is not granted to ADM's MCP process. "
                                       "Allow it in System Settings → Privacy & Security → Automation.")
             if "-1719" in error or "assistive" in error.lower():
                 raise PermissionError("macOS Accessibility permission is required for new Terminal tabs.")
@@ -67,15 +69,17 @@ class AppleTerminal:
         return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
     def launch_command(self, folder, session, cwd):
-        env = f"ZDOTDIR={shlex.quote(str(folder))} ADM_SESSION={session} ADM_DIR={shlex.quote(str(folder))}"
+        # Apple's own session files would go to the session folder, which the shell cannot write, and their errors into the output.
+        env = f"ZDOTDIR={shlex.quote(str(folder))} SHELL_SESSIONS_DISABLE=1 ADM_SESSION={session} ADM_DIR={shlex.quote(str(folder))}"
         return (f"cd -- {shlex.quote(str(cwd))} && exec /usr/bin/env {env} "
                 # BSD script flushes its log only every 30 s by default; -t 0 writes each event so readiness and output are live.
                 f"/usr/bin/script -q -t 0 {shlex.quote(str(folder / 'session.log'))} "
                 f"{SANDBOX} -f {shlex.quote(str(folder / 'profile.sb'))} /bin/zsh -l -i")
 
     def tab(self, tty):
+        """The live tab. A window whose program ended keeps its old tty, and macOS gives that number to a new tab."""
         return (f'set found to missing value\nrepeat with w in windows\nrepeat with t in tabs of w\n'
-                f'if tty of t is {self.quote(tty)} then\nset found to t\nset win to w\nend if\nend repeat\nend repeat\n'
+                f'if tty of t is {self.quote(tty)} and (count (get processes of t)) > 0 then\nset found to t\nset win to w\nend if\nend repeat\nend repeat\n'
                 f'if found is missing value then error "ADM session tab is closed"\n')
 
     def new_window(self, command, title):
@@ -87,10 +91,10 @@ class AppleTerminal:
 
     def new_tab(self, beside, command, title):
         """Open a tab next to a live tab, found by its tty: a window id can outlive its window. Nothing is typed unless the tab is really new."""
-        out = self.osa(f'tell application "Terminal"\nactivate\n{self.tab(beside)}set index of win to 1\nset before to tty of every tab of win\nend tell\n'
+        out = self.osa(f'tell application "Terminal"\nactivate\n{self.tab(beside)}set index of win to 1\nset oldTabs to tty of every tab of win\nend tell\n'
                        f'tell application "System Events"\nset frontmost of process "Terminal" to true\nkeystroke "t" using command down\nend tell\ndelay 0.5\n'
                        f'tell application "Terminal"\nset fresh to selected tab of front window\n'
-                       f'if (tty of fresh) is in before then error "ADM could not open a new tab"\n'
+                       f'if (tty of fresh) is in oldTabs then error "ADM could not open a new tab"\n'
                        f'set t to do script {self.quote(command)} in fresh\n'
                        f'set custom title of t to {self.quote(title)}\nset title displays custom title of t to true\n'
                        f'return (tty of t) & "|" & (id of front window)\nend tell')
@@ -110,17 +114,19 @@ class AppleTerminal:
         values = ",".join(str(int(v)) for v in bounds)
         self.osa(f'tell application "Terminal"\n{self.tab(tty)}set bounds of win to {{{values}}}\nend tell')
 
-    def close(self, tty):
+    def close(self, window):
         """Close the window only when this ADM tab is its only tab; never touches other tabs or windows."""
-        return self.osa(f'tell application "Terminal"\n{self.tab(tty)}if (count tabs of win) is 1 then\n'
+        return self.osa(f'tell application "Terminal"\nset win to window id {int(window)}\nif (count tabs of win) is 1 then\n'
                         f'close win saving no\nreturn "closed"\nend if\nreturn "tab_left"\nend tell')
 
     def window_id(self, tty):
         return int(self.osa(f'tell application "Terminal"\n{self.tab(tty)}return id of win\nend tell'))
 
     def capture(self, window, path):
-        subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(int(window)), str(path)],
-                       capture_output=True, timeout=20, check=True)
+        shot = subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(int(window)), str(path)], capture_output=True, timeout=20)
+        if shot.returncode:
+            raise ValueError("macOS did not give a picture of the window. The owner allows it in System Settings → Privacy & Security → "
+                             "Screen Recording. Reading the Terminal's text works without it.")
 
     def diagnostics(self):
         result = {"platform": sys.platform, "terminal_app": TERMINAL_APP.is_dir(), "automation": "unknown",
@@ -319,12 +325,17 @@ def command(project, session, text, wait=0, remote=True):
     import adm_host
     if not isinstance(text, str) or not 1 <= len(text) <= 8000 or any(c in text for c in "\r\n\0"):
         raise ValueError("Send one command line; use a script file for multi-line work")
-    record, current = usable(project, session, remote)
-    if current["busy"]:
-        raise ValueError("A command is still running in this Terminal. Use input, interrupt or wait.")
-    target = current["prompts"] + 1
-    (folder(session) / "expect").write_text(text)
-    BACKEND.send(record["tty"], text)
+    with (folder(session) / "typing").open("w") as turn:
+        fcntl.flock(turn, fcntl.LOCK_EX)  # Two agents never type into one tab together.
+        record, current = usable(project, session, remote)
+        if current["busy"]:
+            raise ValueError("A command is still running in this Terminal. Use input, interrupt or wait.")
+        target = current["prompts"] + 1
+        (folder(session) / "expect").write_text(text)
+        BACKEND.send(record["tty"], text)
+        until = time.monotonic() + 3
+        while time.monotonic() < until and state(record)["prompts"] < target and not state(record)["busy"]:
+            time.sleep(.05)
     adm_host.audit(project, "native_terminal_command", session=session, command=text)
     receipt = {"session": session, "sequence": target, "mode": "visible", "command": adm_host.redact(text)}
     return {**receipt, **result(record, target, wait)} if wait else {**receipt, "completed": False}
@@ -337,7 +348,7 @@ def result(record, sequence, wait=0):
         data, found = markers(record)
         start = next((m for m in found if m[2] == "start" and m[3] == sequence - 1), None)
         done = next((m for m in found if m[2] == "done" and m[3] == sequence), None)
-        if done or time.monotonic() >= deadline:
+        if done or time.monotonic() >= deadline or not state(record)["alive"]:
             break
         time.sleep(.1)
     if start is None:
@@ -351,17 +362,23 @@ def result(record, sequence, wait=0):
 def run(project, text, cwd=None, timeout=120, env=None):
     """host_run in visible mode: reuse the project's managed session, open one when needed."""
     import adm_host
-    session = next((r["id"] for r in records(project) if not r.get("closed") and not r.get("revoked")
-                    and state(r)["alive"] and not state(r)["busy"] and not state(r)["owner_control"]), None)
-    if session is None:
-        session = open_session(project, "Commands")["id"]
     line = text
     if env:
         line = " ".join(f"export {k}={shlex.quote(v)};" for k, v in adm_host.environment(env).items() if k in env) + " " + line
-        line = f"( {line} )"
     if cwd:
-        line = f"cd -- {shlex.quote(str(adm_host.directory(cwd)))} && {line}"
-    receipt = command(project, session, line, wait=timeout)
+        line = f"cd -- {shlex.quote(str(adm_host.directory(cwd)))} || exit; {line}"
+    line = f"( {line} )"  # So that an exit in it ends the command, not the tab.
+    receipt = None
+    for row in records(project):
+        now = state(row)
+        if row.get("closed") or row.get("revoked") or not now["alive"] or now["busy"] or now["owner_control"]:
+            continue
+        with contextlib.suppress(ValueError):  # Someone else was faster.
+            receipt = command(project, row["id"], line)
+            break
+    if receipt is None:
+        receipt = command(project, open_session(project, "Commands")["id"], line)
+    receipt.update(result(meta(receipt["session"]), receipt["sequence"], timeout))
     receipt["timed_out"] = not receipt["completed"]
     return receipt
 
@@ -423,11 +440,15 @@ def manage(project, session, operation, value=None, remote=True):
             raise ValueError("Give bounds as [left, top, right, bottom]")
         BACKEND.bounds(record["tty"], value)
     elif operation == "close":
+        window = None
+        with contextlib.suppress(ValueError, PermissionError):
+            window = BACKEND.window_id(record["tty"])  # Before the shell ends: afterwards the tty no longer says whose it was.
         with contextlib.suppress(ProcessLookupError, ValueError, TypeError):
             os.kill(int(shell_info(session)[0]), signal.SIGHUP)
         time.sleep(.3)
-        with contextlib.suppress(ValueError, PermissionError):
-            record["window_closed"] = BACKEND.close(record["tty"]) == "closed"
+        if window is not None:
+            with contextlib.suppress(ValueError, PermissionError):
+                record["window_closed"] = BACKEND.close(window) == "closed"
         record["closed"] = time.time()
         save(record)
     elif operation == "screenshot":

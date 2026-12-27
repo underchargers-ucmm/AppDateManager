@@ -43,6 +43,23 @@ class TrustedCase(AlwaysCase):
         return place
 
 
+class GrantTests(TrustedCase):
+    def test_the_mode_covers_routine_work_and_never_releases(self):
+        actor = {"source": "mcp", "profile": "work", "session": "s"}
+        with store.database() as db:
+            granted = policy.adjust(db, self.a, actor, set())
+            self.assertLessEqual(policy.ROUTINE_TOO, granted)
+            self.assertFalse(granted & {"publish_ota", "rollback_release", "rollout_release", "distribute_artifact", "reconcile_release",
+                                        "update_project_release_config", "submit_ai_decision"})
+        with patch.object(mcp.permissions, "routine_access", return_value=False):
+            self.assertTrue(mcp.routine_approval(self.a, False))
+        policy.allow_all(False, True)
+        with store.database() as db:
+            self.assertFalse(policy.ROUTINE_TOO & policy.adjust(db, self.a, actor, set()))
+        with patch.object(mcp.permissions, "routine_access", return_value=False):
+            self.assertFalse(mcp.routine_approval(self.a, False))
+
+
 class FolderTests(TrustedCase):
     def test_only_the_owner_opens_folders_and_never_a_wide_one(self):
         for bad in ((self.home, True), (self.home.parent, True), (self.junk, False)):
