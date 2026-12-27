@@ -1,12 +1,14 @@
 # Repository Session State
 
-## 0.9.0 release candidate, Trusted Agent Mode · 2026-12-27
+## 0.9.0 installed, Trusted Agent Mode · 2026-12-27
 
-- Local commits on feat/0.8.0 after 646c796. **Not pushed, not installed.** Installed is 0.8.7 (53b998e). Pushing and installing need the owner's word.
+- Installed on the owner's Mac on 2026-12-27 as 0.9.0 (5ca9937), pushed to feat/control-center-phase1. Native check 61 of 61 with Touch ID, 753 worker tests. After the install: signature valid, worker files equal to the commit, projects, keys and permissions unchanged, Claude moved to the new version without a restart. Backup: ~/ADM-backup-0.8.7-20261227-143149.
+- Seen in the installed ADM: the project shell runs commands and leaves the signature valid, 11 ended Terminal sessions were cleaned up (also window 2072), clean_up lists 10 GB and removed nothing. Terminal.app waits for the macOS question whether ADM may control Terminal.
+- Small defect: manage_devices also lists simulators under iphones, because Xcode 27 reports them there.
 - Asked for in the owner's message "Trusted Agent Mode and comprehensive autonomous development control". Plan: docs/superpowers/plans/2026-12-27-trusted-agent-mode.md. Results, the table of every tool, findings and the rollback check: docs/ACCEPTANCE_0_9_0.md. Rules: docs/SMART_PERMISSIONS.md, Trusted Agent Mode.
 - New: worker/adm_trusted.py (folders, clean_up), worker/adm_projects.py (manage_project), manage_devices in adm_devices.py, src/trusted-mode.tsx, scripts/qa-tools.py (calls every tool in a throwaway ADM).
 - The mode is the old setting allow_all. ROUTINE_TOO in adm_policy.py lists what it adds. Releases are never added, payments and more access for an agent always ask.
-- After the install: iPhone Air to TSKR, iPhone 17e to TRIF, with manage_devices or on the Testing page, never in the database. Their Android mappings stay.
+- iPhone Air belongs to TSKR Android and iPhone 17e to TRIF since the install, set with manage_devices. Their Android mappings did not change.
 - Still open: a real tab in Terminal.app needs Accessibility for ADM, its picture needs Screen Recording. Physical phones were not tested.
 
 ## New layout, all ten pages · 2026-12-26

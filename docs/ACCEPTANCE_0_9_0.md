@@ -1,6 +1,6 @@
-# ADM 0.9.0 release candidate: acceptance
+# ADM 0.9.0: acceptance
 
-2026-12-27. Compared with the installed 0.8.7 (`53b998e`). The candidate is local commits only: **not pushed, not installed**.
+2026-12-27. Compared with the installed 0.8.7 (`53b998e`). Installed on the owner's Mac the same day as `5ca9937`, after the native check passed 61 of 61.
 
 ## Summary
 
@@ -49,7 +49,7 @@ Repeat it with `~/.adm-mcp/bin/python scripts/qa-tools.py REPORT.json`. It uses 
 | iPhone Air and iPhone 17e simulators: touch and picture | Works |
 | Android emulator | Starts, opens the app, picture, shuts down |
 | Physical iPhone and Android phones | Not tested: none was used |
-| Installed ADM 0.9.0 | Not tested: it is not installed |
+| Installed ADM 0.9.0 | Update from 0.8.7, project shell, device list and assignment, cleanup list: work. Projects, keys and permissions unchanged. Terminal.app: waits for a macOS permission |
 
 ## ADM's window
 
@@ -77,16 +77,16 @@ One throwaway data folder, made by 0.8.7, opened by 0.9.0, opened by 0.8.7 again
 | Limits written for a version without permission rules (before 0.5.22): switch off, host access off | Pass |
 | Back on 0.9.0, the owner restores access in one step; the switch itself stays off until turned on | Pass |
 
-Not run: the updater with the real signed app. That happens at the installation, which first makes a backup of the app and its data.
+The real updater installed 0.9.0 over 0.8.7 and kept a backup. A rollback of the installed app was not run.
 After going back to 0.8.7, archived projects show up in the lists again, because 0.8.7 does not know archiving.
 
 ## Automated checks
 
-On this source: 752 worker tests in 74 files, of which `test_diagnostics` and `test_lab_upgrade` run only with pytest (42 passed there). TypeScript, Vite build, `cargo check`, the Cargo lock file and `scripts/qa-chrome-extension.py` pass. Not run: `check-0.8.0.sh`, the native check with Touch ID and the signed build, because it also pushes to GitHub.
+On this source: 752 worker tests in 74 files, of which `test_diagnostics` and `test_lab_upgrade` run only with pytest (42 passed there). TypeScript, Vite build, `cargo check`, the Cargo lock file and `scripts/qa-chrome-extension.py` pass. The native check with Touch ID passed 61 of 61 on `5ca9937`.
 
 ## Devices for TSKR and TRIF
 
-Read only, nothing changed. TSKR Android has an emulator pair and two physical phones; TRIF has an emulator pair. No simulator is assigned yet. After the installation: iPhone Air to TSKR, iPhone 17e to TRIF, with `manage_devices` or on the Testing page. The Android mappings stay.
+TSKR Android has an emulator pair and two physical phones; TRIF has an emulator pair. Since the installation iPhone Air belongs to TSKR Android and iPhone 17e to TRIF. The Android mappings stay.
 
 No source and no live database of TSKR or TRIF was touched.
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0 — Trusted Agent Mode (release candidate, not installed)
+## 0.9.0 — Trusted Agent Mode (installed on the owner's Mac)
 
 - Approve all is now Trusted Agent Mode: the same one switch, only for the owner. It now also covers asking ChatGPT, opening ADM's own pages, registering a project and routine settings. Payments and more access for an agent still ask. What ran because of it is recorded as run by the agent, not as approved by the owner.
 - Terminal: a new tab no longer looks for a window that is gone ("Can't set window id 2072 to 1"). Ended sessions are cleaned up. ADM no longer types into a finished tab whose number macOS gave to a new one. Claude and ChatGPT follow the same rules, and two agents typing at once wait for each other. `exit` in a command no longer ends the tab.
