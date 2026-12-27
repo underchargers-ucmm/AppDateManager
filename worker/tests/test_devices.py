@@ -46,7 +46,9 @@ elif command == "ui":
     device["appearance"] = rest[2]
 elif command != "terminate":
     sys.exit("unexpected " + command)
-home.write_text(json.dumps(state))
+new = home.with_name(f"{home.name}.{os.getpid()}")
+new.write_text(json.dumps(state))
+new.replace(home)  # In one step, so a test or a second command never reads half a file.
 '''
 PNG = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 1206, 2622) + b"\x08\x06\x00\x00\x00"
 
