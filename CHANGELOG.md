@@ -1,6 +1,6 @@
 # Changelog
 
-## Next version (not installed)
+## 0.8.6 — Questions to ChatGPT are sent, not only typed
 
 - A question to ChatGPT was typed but not sent, because ADM gave up 250 ms after typing when ChatGPT redrew its message box. ADM now waits up to 5 seconds until the box holds exactly the question and Send is ready.
 
