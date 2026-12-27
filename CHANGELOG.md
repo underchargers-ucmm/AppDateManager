@@ -1,6 +1,6 @@
 # Changelog
 
-## Next version (not installed)
+## 0.8.5 — Approve all asks before a payment
 
 - Approve all asks before a payment again, by the owner's decision of 2026-12-27: websites in Chrome with words such as buy, upgrade, billing or checkout, and Stripe commands. Everything else still runs without asking.
 
