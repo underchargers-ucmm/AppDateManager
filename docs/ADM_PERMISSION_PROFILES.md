@@ -19,7 +19,7 @@ The FastMCP declarations in worker/mcp_server.py are the discovery source. The n
 
 ### Streaming and device probes
 
-FastMCP generates tool discovery and input schemas from worker/mcp_server.py. Reconnect the existing configured client after the Owner updates the local bundle. No new tunnel, automatically granted operations or changes to signing are needed.
+FastMCP generates tool discovery and input schemas from worker/mcp_server.py. After the Owner updates the local bundle, a connected client moves to the new version by itself (worker/adm_reconnect.py); reconnect it only when it does not. No new tunnel, automatically granted operations or changes to signing are needed.
 
 - run_device_diagnostic, get_diagnostic_timeline, get_diagnostic_history and compare_device_network require run_device_lab and existing local authorization. Review the scope before use. Probes can send a fixed 1 MB zero payload to Cloudflare and ten ICMP echo requests to 1.1.1.1.
 - start_iphone_monitor and read_iphone_monitor require run_assigned_device. Starting also requires explicit approval, exact configured UDID and the recorded project iOS artifact. ios_runtime is non-replayable.

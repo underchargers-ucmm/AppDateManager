@@ -1848,6 +1848,10 @@ def call(action, data):
         if action == "ai_bridge_chat_send":
             return bridge.send_chat_prompt(project, data["request_id"], data["request_sha256"],
                                            data["policy_revision"], data.get("_actor"))
+        if action == "ai_bridge_clear_send":
+            if data.get("_actor"):
+                raise ValueError("Only the owner deletes unsent text, in ADM.")
+            return bridge.clear_and_send(project, data["request_id"], data["request_sha256"], data.get("confirmed"))
         if action == "ai_bridge_chat_decision":
             return bridge.submit_chat_decision(project, data["request_id"], data["request_sha256"],
                                                data["policy_revision"], data["response"], data.get("_actor"))

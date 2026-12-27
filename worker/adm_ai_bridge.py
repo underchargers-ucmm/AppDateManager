@@ -631,9 +631,7 @@ def submit(project, ident, kind, question, evidence, requires_owner, sha=None, a
     if (state == "running" or state == "awaiting_chat" and sends) and spawn:
         # A detached bounded call; no daemon, no polling, no model requests while idle.
         try:
-            subprocess.Popen([sys.executable, str(pathlib.Path(__file__).resolve()), "--review" if state == "running" else "--deliver", project, ident],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True, close_fds=True)
+            start("--review" if state == "running" else "--deliver", project, ident)
         except OSError:
             finish(project, ident, "failed", defer("Reviewer could not start."))
     result = status(project, ident)
@@ -641,6 +639,11 @@ def submit(project, ident, kind, question, evidence, requires_owner, sha=None, a
         result.pop("chat_prompt", None)  # Claude has nothing to send or read here.
         result["next"] = "ADM sends this to ChatGPT itself. Continue other work, then call get_ai_supervisor with this request_id and wait_seconds."
     return result
+
+
+def start(what, project, ident):
+    subprocess.Popen([sys.executable, str(pathlib.Path(__file__).resolve()), what, project, ident],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
 
 
 def deliver(project, ident, pause=time.sleep):
@@ -761,9 +764,22 @@ CHROME_SEND = r'''on run argv
 end run'''
 
 
-def chrome_send(url, prompt):
+def left_behind():
+    """Questions ADM typed without being sure that they were sent. If ChatGPT's box holds exactly one of these, it is ADM's own text."""
+    with ledger() as db:
+        rows = db.execute("SELECT requests.* FROM requests JOIN dispatches USING(project,id) WHERE result='UNCERTAIN' ORDER BY created DESC LIMIT 20").fetchall()
+    found = []
+    for row in rows:
+        try:
+            found.append(chat_prompt(receipt(row), _config(row["project"])["rules"]))
+        except ValueError:  # A project that is gone.
+            continue
+    return found
+
+
+def chrome_send(url, prompt, clear=False):
     import adm_chrome
-    if code := adm_chrome.send(url, prompt):  # ADM's own extension. Without it, AppleScript as before.
+    if code := adm_chrome.send(url, prompt, left_behind() if prompt else (), clear):  # ADM's own extension. Without it, AppleScript as before.
         return code
     if sys.platform != "darwin" or not pathlib.Path("/Applications/Google Chrome.app").is_dir():
         return "NOT_AVAILABLE"
@@ -842,7 +858,7 @@ def check_connection(project):
     return {"project": project, "ready": all(item["ok"] for item in checks), "checks": checks, "tested": time.time()}
 
 
-def send_chat_prompt(project, ident, digest, policy_revision, actor):
+def send_chat_prompt(project, ident, digest, policy_revision, actor, clear=False):
     project_key(project)
     ident = request_id(ident)
     authorize_actor(project, actor, "send_ai_chat_prompt")
@@ -872,7 +888,7 @@ def send_chat_prompt(project, ident, digest, policy_revision, actor):
         authorize_actor(project, actor, "send_ai_chat_prompt")
         if _config(project) != cfg:
             raise ValueError("Policy changed.")
-        result = chrome_send(url, prompt)
+        result = chrome_send(url, prompt, clear)
     except Exception:
         result = "UNCERTAIN"
     new_state = (("owner_notified" if owner_only else "chat_sent") if result == "CLICKED" else
@@ -893,6 +909,24 @@ def send_chat_prompt(project, ident, digest, policy_revision, actor):
                                    if owner_only else "Send clicked; wait for the answer in ADM, not browser text.")
     else:
         answer["dispatch_note"] = explain(result) + ("" if result in UNSENT else " Never automatically retry an uncertain send.")
+    return answer
+
+
+def clear_and_send(project, ident, digest, confirmed):
+    """The owner's button: delete the unsent text in the conversation, whatever it is, and send this question. Then the others it held back."""
+    if confirmed is not True:
+        raise ValueError("Confirm in ADM that the unsent text may be deleted.")
+    project_key(project)
+    with ledger() as db:
+        row = db.execute("SELECT * FROM requests WHERE project=? AND id=?", (project, request_id(ident))).fetchone()
+    if not row or row["digest"] != digest or row["state"] != "awaiting_chat" or not row["actor"]:
+        raise ValueError("This question no longer waits to be sent.")
+    answer = send_chat_prompt(project, ident, digest, row["policy_revision"], json.loads(row["actor"]), True)
+    if answer.get("dispatch_result") == "CLICKED":
+        with ledger() as db:
+            held = db.execute("SELECT id FROM requests JOIN dispatches USING(project,id) WHERE project=? AND state='awaiting_chat' AND result='DRAFT_EXISTS' ORDER BY created", (project,)).fetchall()
+        for other in held:
+            start("--deliver", project, other["id"])
     return answer
 
 

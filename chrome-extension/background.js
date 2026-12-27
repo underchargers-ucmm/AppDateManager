@@ -20,7 +20,7 @@ function connect() {
 }
 
 async function answer(message) {
-  if ('prompt' in message) return send(message.url, message.prompt, message.find);
+  if ('prompt' in message) return send(message);
   try {
     return Object.hasOwn(work, message.do) ? await work[message.do](message) : {problem: 'UPDATE'};
   } catch (error) {
@@ -28,13 +28,13 @@ async function answer(message) {
   }
 }
 
-async function send(url, prompt, find) {
+async function send({url, prompt, find, mine = [], clear = false}) {
   const tabs = (await chrome.tabs.query({url: 'https://chatgpt.com/*'})).filter(tab => tab.url === url);
   if (!tabs.length) return 'NO_TAB';
   if (tabs.length > 1) return 'DUPLICATE_TABS';
   if (tabs[0].discarded) return 'NO_COMPOSER';
   try {
-    const [done] = await chrome.scripting.executeScript({target: {tabId: tabs[0].id}, func: type, args: [url, prompt, find]});
+    const [done] = await chrome.scripting.executeScript({target: {tabId: tabs[0].id}, func: type, args: [url, prompt, find, mine, clear]});
     return done?.result ?? 'UNCERTAIN';
   } catch {
     return 'UNCERTAIN';

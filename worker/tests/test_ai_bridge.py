@@ -427,7 +427,7 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(receipt["response"]["recommendation"], "defer_owner")
             self.assertNotIn("chat_prompt", receipt)
             self.assertEqual(bridge.send_chat_prompt(**args)["state"], "owner_notified")
-            click.assert_called_once_with(item["chat_url"], item["chat_prompt"])
+            click.assert_called_once_with(item["chat_url"], item["chat_prompt"], False)
         self.assertEqual(self.ask(self.a, "Approve US$1 Expo overage for one Internal Testing build?",
                                   "qa_build", owner=True)["state"], "owner_notified")
         with self.assertRaises(ValueError):
@@ -488,7 +488,7 @@ class BridgeTests(unittest.TestCase):
                 send(item,actor=self.actor(self.a,"ask_ai_supervisor"))
             self.assertEqual(send(item)["state"],"chat_sent")
             self.assertEqual(send(item)["state"],"chat_sent")
-            click.assert_called_once_with(item["chat_url"],item["chat_prompt"])
+            click.assert_called_once_with(item["chat_url"],item["chat_prompt"],False)
         self.reply(self.a,item)
         item=self.ask(self.a,"Another question")
         with patch.object(bridge,"existing_chrome_profile",return_value="Profile 3"), patch.object(bridge,"chrome_send",side_effect=["NO_TAB","UNCERTAIN"]) as click:
@@ -568,6 +568,32 @@ class BridgeTests(unittest.TestCase):
         permissions.set_development(self.b,"read_only",0,True)
         with self.assertRaises(ValueError):
             self.reply(self.b,item,actor=actor)
+
+    def test_unsent_text_goes_only_when_it_is_adms_own_or_the_owner_says_so(self):
+        import adm_chrome
+        import adm_worker
+        with patch.object(bridge.subprocess, "Popen") as start, patch.object(bridge, "existing_chrome_profile", return_value="Profile 3"), \
+                patch.object(adm_chrome, "send", side_effect=["UNCERTAIN", "DRAFT_EXISTS", "DRAFT_EXISTS", "CLICKED"]) as send:
+            self.enable_chat(self.a, send=True)
+            rows = [self.question(f"Which of the two layouts should page {name} use?") for name in ("one", "two", "three")]
+            for row in rows:
+                bridge.deliver(self.a, row["request_id"], pause=lambda seconds: None)
+            first, second, third = (call.args for call in send.call_args_list)
+            self.assertEqual((first[2], first[3]), ([], False))
+            self.assertEqual((second[2], third[2]), ([first[1]], [first[1]]))  # Word for word what ADM typed, and nothing it did not type.
+            start.reset_mock()
+            row = rows[1]
+            for confirmed, digest in ((None, row["request_sha256"]), (True, "0" * 64)):
+                with self.assertRaises(ValueError):
+                    bridge.clear_and_send(self.a, row["request_id"], digest, confirmed)
+            with self.assertRaises(ValueError):  # An AI cannot press the owner's button.
+                adm_worker.call("ai_bridge_clear_send", {"project": self.a, "request_id": row["request_id"], "request_sha256": row["request_sha256"], "confirmed": True, "_actor": {"source": "mcp"}})
+            self.assertEqual(send.call_count, 3)
+            self.assertEqual(bridge.clear_and_send(self.a, row["request_id"], row["request_sha256"], True)["state"], "chat_sent")
+            self.assertIs(send.call_args.args[3], True)
+            self.assertEqual([call.args[0][2:] for call in start.call_args_list], [["--deliver", self.a, rows[2]["request_id"]]])  # The one behind it follows.
+            with self.assertRaises(ValueError):
+                bridge.clear_and_send(self.a, row["request_id"], row["request_sha256"], True)  # Never twice.
 
     def test_chrome_script_fixed_composer_and_exact_url(self):
         import shutil

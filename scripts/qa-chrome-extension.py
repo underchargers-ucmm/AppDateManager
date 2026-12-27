@@ -53,6 +53,8 @@ PAGE = """<!doctype html><title>Stand-in</title><div id="prompt-textarea" conten
 const box = document.querySelector('#prompt-textarea'), send = document.querySelector('button');
 if (location.pathname.startsWith('/c/b')) document.body.insertAdjacentHTML('beforeend', '<button data-testid="stop-button">Stop</button>');
 if (location.pathname.startsWith('/c/d')) box.textContent = 'My own draft';
+if (/^\/c\/[1-4]/.test(location.pathname)) box.textContent = 'ADM question 7 from  Claude' + (location.pathname[3] === '1' ? '' : '2');
+if (location.pathname.startsWith('/c/4')) document.body.insertAdjacentHTML('beforeend', '<button data-testid="remove-attachment">x</button>');
 if (location.pathname.startsWith('/c/e')) box.remove();
 box.addEventListener('input', () => setTimeout(() => send.disabled = !box.innerText.trim(), 300));
 send.addEventListener('click', () => {fetch('/sent', {method: 'POST', body: location.pathname + ' ' + box.innerText}); box.textContent = ''; send.disabled = true;});
@@ -129,6 +131,15 @@ try:
     time.sleep(1)
     check("the new page got it once", [text.split(" ", 1)[1] for text in sent[1:]], ["Hello there"])
     check("the new page while ChatGPT answers", chrome.send(CHAT % "g", "x"), "BUSY")
+    del sent[1:]
+    mine = ["Another question", "ADM question 7\nfrom Claude"]
+    for kind, name, clear, wanted in (("1", "ADM's own unsent question makes place", False, "CLICKED"), ("2", "with one more character it is not ADM's own", False, "DRAFT_EXISTS"),
+                                      ("3", "the owner's button clears any text", True, "CLICKED"), ("4", "but never a file", True, "DRAFT_EXISTS")):
+        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port.read_text().split()[0]}/json/new?{CHAT % kind}", method="PUT")).close()
+        time.sleep(1)
+        check("unsent text: " + name, chrome.send(CHAT % kind, "Next question", mine, clear), wanted)
+    time.sleep(1)
+    check("only the new question was sent", sent[1:], [("/c/" + CHAT.rsplit("/", 1)[1]) % kind + " Next question" for kind in "13"])
     del sent[1:]
 
     def do(**message):

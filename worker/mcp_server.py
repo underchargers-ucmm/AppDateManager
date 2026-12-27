@@ -118,7 +118,8 @@ PROFILE = None
 
 def access():
     if bundle_version() != START_VERSION:
-        raise ValueError("ADM was updated. Reconnect the managed tunnel or restart the external MCP client and its stdio server.")
+        raise ValueError("ADM was updated. This connection moves to the new version by itself as soon as no other call is running: repeat the call in a moment. "
+                         "If it stays like this, reconnect the managed tunnel or restart the external MCP client.")
     if job := autopilot.mine():
         return {job["project"]: autopilot.operations()}
     with database() as db:
@@ -2102,7 +2103,9 @@ def main():
     for project in args.project:
         current(project)
         PROJECTS.add(project)
-    mcp.run(transport="stdio")
+    import anyio
+    import adm_reconnect
+    anyio.run(adm_reconnect.serve, mcp, START_VERSION, os.path.abspath(__file__))
 
 if __name__ == "__main__":
     main()

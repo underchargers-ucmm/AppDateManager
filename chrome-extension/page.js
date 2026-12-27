@@ -1,7 +1,7 @@
 // These functions run inside a page, so each one must be complete in itself.
 
 // Runs in the page. Until something is typed every problem has its own code. After that any doubt is UNCERTAIN, so ADM never sends twice.
-export async function type(url, prompt, find) {
+export async function type(url, prompt, find, mine, clear) {
   const one = selector => document.querySelector(selector);
   const flat = text => text.replace(/\s+/g, ' ').trim();
   if (location.href !== url) return 'WRONG_TAB';
@@ -12,7 +12,17 @@ export async function type(url, prompt, find) {
   if (location.href !== url) return 'WRONG_TAB';
   if (!box || !(box.isContentEditable || box.tagName === 'TEXTAREA')) return 'NO_COMPOSER';
   if (one(find.stop)) return 'BUSY';
-  if (value() || one(find.attachment) || [...document.querySelectorAll('input[type="file"]')].some(input => input.files?.length)) return 'DRAFT_EXISTS';
+  if (one(find.attachment) || [...document.querySelectorAll('input[type="file"]')].some(input => input.files?.length)) return 'DRAFT_EXISTS';
+  if (value()) {
+    if (!prompt || !clear && !mine.some(text => flat(text) === value())) return 'DRAFT_EXISTS';
+    box.focus();  // ADM's own unsent question, unchanged, or the owner pressed the button in ADM.
+    if (box.isContentEditable) getSelection().selectAllChildren(box); else box.select();
+    document.execCommand('delete');
+    until = Date.now() + 2000;
+    do {await pause(); box = one(find.box) ?? box;} while (value() && Date.now() < until);
+    if (location.href !== url) return 'WRONG_TAB';
+    if (value()) return 'DRAFT_EXISTS';
+  }
   if (!prompt) return 'OPEN';
   const message = flat(prompt);
   box.focus();

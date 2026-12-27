@@ -336,20 +336,20 @@ def use(project, name, operation, fields):
     return result
 
 
-def ask(path, url, prompt):
+def ask(path, url, prompt, **more):
     try:
-        code = talk(path, {"url": url, "prompt": prompt})
+        code = talk(path, {"url": url, "prompt": prompt, **more})
     except ValueError:
         return "UNCERTAIN"
     return code if isinstance(code, str) and code in CODES else "UNCERTAIN"
 
 
-def send(url, prompt):
-    """A code of CODES or UNCERTAIN, or None when no Chrome with the extension is open."""
+def send(url, prompt, mine=(), clear=False):
+    """A code of CODES or UNCERTAIN, or None when no Chrome with the extension is open. Unsent text stays, unless it is exactly one of mine or the owner said clear."""
     result = None
     for path in sorted(ROOT.glob("chrome-*.sock")):
         try:
-            code = ask(path, url, prompt)
+            code = ask(path, url, prompt, mine=list(mine), clear=clear)
         except (ConnectionRefusedError, FileNotFoundError):  # Left behind by a Chrome that is gone.
             path.unlink(missing_ok=True)
             continue

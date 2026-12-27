@@ -3,6 +3,8 @@
 ## Next version (not installed)
 
 - ChatGPT also writes its answer in its own chat, in one short line, so the owner does not think it stopped.
+- ADM removes its own unsent question from ChatGPT's box before it types the next one, only when the text is exactly what ADM typed. Any other text stays, and the question in AI Workspace gets the button **Clear the box and send**.
+- Claude and ChatGPT stay connected through an update of ADM. The connection moves to the new version by itself between two calls. The first update after this version is the first one that needs no restart of Claude.
 
 ## 0.8.6 — Questions to ChatGPT are sent, not only typed
 

@@ -29,7 +29,7 @@ function waiting(row: Question) {
   return row.response?.reason && row.response.recommendation === 'defer_owner' ? row.response.reason : 'Waiting for you.';
 }
 
-function QuestionBubble({row, answer, busy}: {row: Question; answer: (row: Question, fields: Record<string, unknown>) => void; busy: boolean}) {
+function QuestionBubble({row, answer, clear, busy}: {row: Question; answer: (row: Question, fields: Record<string, unknown>) => void; clear: (row: Question) => void; busy: boolean}) {
   const live = open({at: 0, question: row}) && row.policy_current;
   const done = ['answered', 'owner_reviewed'].includes(row.state) && row.response;
   const mine = row.state === 'owner_reviewed';
@@ -40,6 +40,8 @@ function QuestionBubble({row, answer, busy}: {row: Question; answer: (row: Quest
       {live && row.request.options && <div className="bubble-choices" role="group" aria-label="Choose an answer">{row.request.options.map(option =>
         <button key={option} disabled={busy} onClick={event => {if (event.isTrusted) answer(row, {choice: option});}}>{option}</button>)}</div>}
       {!done && <small className="bubble-state">{waiting(row)}</small>}
+      {live && row.state === 'awaiting_chat' && row.dispatch?.result === 'DRAFT_EXISTS' &&
+        <button disabled={busy} onClick={event => {if (event.isTrusted) clear(row);}}>Clear the box and send</button>}
     </article>
     {done && <article className="bubble mine" aria-label={mine ? 'Your answer' : 'Answer from ChatGPT'}>
       <small>{mine ? row.response!.reused ? `You, on ${stamp(row.response!.reused)}` : 'You' : 'ChatGPT'} · {stamp(row.updated)}</small>
@@ -119,6 +121,12 @@ export function ProjectChats({projects, selected, choose, setup}: {projects: Pro
     setWords('');
     return 'Answered.';
   });
+  const clear = (row: Question) => act(async () => {
+    if (!await confirmAction('Delete the unsent text in this ChatGPT conversation and send this question? If you were writing something there, copy it first.')) return null;
+    const sent = await adm<{dispatch_result?: string; dispatch_note?: string}>('ai_bridge_clear_send', {project: row.project, request_id: row.request_id, request_sha256: row.request_sha256, confirmed: true});
+    if (sent.dispatch_result !== 'CLICKED') throw new Error(sent.dispatch_note);
+    return 'Sent to ChatGPT.';
+  });
   const last = (item?: Item) => item?.question ? item.question.response?.choice ?? item.question.request.question : item?.approval ? sentence(item.approval.operation) : 'No messages yet';
   if (!data) return <section className="panel"><p role="status">{error || 'Loading chats…'}</p></section>;
   return <section className="chats" aria-label="Chats" data-adm-private>
@@ -132,7 +140,7 @@ export function ProjectChats({projects, selected, choose, setup}: {projects: Pro
       {error && <p className="error" role="alert">{error}</p>}
       <div className="thread" ref={thread} role="log" aria-label={`Messages of ${chat.name}`} tabIndex={0}>
         {!count && <p className="muted">Questions of Claude and approvals for {chat.name} appear here.{chat.id && !config?.enabled && ' Press Set up to let Claude ask.'}</p>}
-        {chat.items.map(item => item.question ? <QuestionBubble key={item.question.request_id} row={item.question} busy={busy} answer={(row, fields) => void answer(row, fields)}/>
+        {chat.items.map(item => item.question ? <QuestionBubble key={item.question.request_id} row={item.question} busy={busy} answer={(row, fields) => void answer(row, fields)} clear={row => void clear(row)}/>
           : <ApprovalBubble key={item.approval!.id} row={item.approval!} busy={busy} choose={(row, choice) => void act(() => decide(row, choice))}/>)}</div>
       <form className="chat-write" onSubmit={event => {event.preventDefault(); if (asked && words.trim()) void answer(asked, {instruction: words.trim()});}}>
         {asked && <small>Answer to: {asked.request.question}</small>}
