@@ -216,6 +216,15 @@ class ProjectTests(TrustedCase):
             self.assertEqual((left, db.execute("SELECT count(*) FROM projects WHERE id=?", (new,)).fetchone()[0], db.execute("PRAGMA foreign_key_check").fetchall()), ([], 0, []))
         self.assertTrue(self.register(name="Temporary", repo=str(place), source_type="local_git"))
 
+    def test_a_tunnel_that_still_names_a_removed_project_breaks_nothing(self):
+        import adm_permissions as permissions
+        gone = "f" * 32
+        with patch.object(permissions, "read_config", return_value=("", None)), \
+                patch.object(permissions, "edit_config", return_value=("", [self.a, gone], ["fetch_repository"], False)):
+            self.assertEqual(list(permissions.status("homebrew-arm")["project_diagnostics"]), [self.a])
+        with store.database() as db:
+            self.assertEqual(permissions.legacy_projects(db, [self.a, gone]), {self.a})
+
     def test_credentials_and_unsaved_work_stand_in_the_way(self):
         with store.database() as db:
             db.execute("INSERT INTO credentials VALUES(?,?,?)", (self.a, "X", 1))

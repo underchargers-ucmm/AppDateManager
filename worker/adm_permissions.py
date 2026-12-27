@@ -314,6 +314,8 @@ def status(name):
     configured = policy.get("projects", {p: attach["legacy_operations"] for p in attach["legacy_projects"]})
     known = policy.get("known_operations", attach["legacy_operations"])
     with database() as db:
+        known_projects = existing(db)  # A tunnel's command line can still name a project that was removed from ADM.
+        configured = {project: ops for project, ops in configured.items() if project in known_projects}
         actual = {project: effective(db, project, ops) for project, ops in configured.items()}
     import adm_host
     work_agent = adm_host.launchd("com.adm.tunnel-work")
@@ -522,10 +524,14 @@ def withdraw_rules(db, name, before, after):
     adm_policy.withdraw(db, name, before.get("projects", {}), after.get("projects", {}))
 
 
+def existing(db):
+    return {row["id"] for row in db.execute("SELECT id FROM projects")}
+
+
 def legacy_projects(db, legacy):
     """Explicit --project scopes plus projects those scopes registered remotely (owner-revocable, see adm_host)."""
     registered = setting(db, "mcp_registered", {})
-    return set(legacy) | {project for project, record in registered.items() if record.get("caller") in legacy}
+    return (set(legacy) | {project for project, record in registered.items() if record.get("caller") in legacy}) & existing(db)
 
 
 def authorize_job(db, project, actor, operation):
