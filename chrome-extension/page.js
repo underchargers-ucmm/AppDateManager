@@ -16,13 +16,13 @@ export async function type(url, prompt, find) {
   if (!prompt) return 'OPEN';
   const message = flat(prompt);
   box.focus();
-  if (!document.execCommand('insertText', false, message)) return 'UNCERTAIN';
+  document.execCommand('insertText', false, message);  // Its answer is not used: ChatGPT's editor may write the text itself, a moment later.
   until = Date.now() + 5000;
   while (Date.now() < until) {
     await pause();
-    if (location.href !== url || !box.isConnected || value() !== message || one(find.stop)) return 'UNCERTAIN';
+    if (location.href !== url) return 'UNCERTAIN';
     const button = one(find.send);
-    if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
+    if ((box = one(find.box)) && value() === message && !one(find.stop) && button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
       button.click();
       until = Date.now() + 3000;
       while (Date.now() < until) {  // Sent only when ChatGPT has taken it out of the box.

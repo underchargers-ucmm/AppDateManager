@@ -30,8 +30,14 @@ NEW = """<!doctype html><title>Stand-in</title><form><textarea aria-label="Ask C
 const form = document.querySelector('form');
 setTimeout(() => {
   form.innerHTML = '<div role="textbox" contenteditable="true" aria-label="Work with ChatGPT" style="min-height:40px"></div>';
-  const box = form.firstChild;
-  box.addEventListener('input', () => {
+  let box = form.firstChild;
+  box.addEventListener('input', () => setTimeout(() => {  // It draws a new box for the text, and its button comes later.
+    const old = box;
+    box = old.cloneNode(true);
+    old.replaceWith(box);
+    setTimeout(ready, 300);
+  }, 100), {once: true});
+  const ready = () => {
     if (form.querySelector('button')) return;
     form.insertAdjacentHTML('beforeend', '<button type="button" data-composer-submit aria-label="Send">x</button>');
     form.lastChild.addEventListener('click', event => {
@@ -39,7 +45,7 @@ setTimeout(() => {
       fetch('/sent', {method: 'POST', body: location.pathname + ' ' + box.innerText}); box.textContent = '';
       form.lastChild.toggleAttribute('data-stop-generating', true);
     });
-  });
+  };
 }, 2500);
 </script>"""
 PAGE = """<!doctype html><title>Stand-in</title><div id="prompt-textarea" contenteditable style="min-height:40px"></div>

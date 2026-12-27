@@ -1,5 +1,9 @@
 # Changelog
 
+## Next version (not installed)
+
+- A question to ChatGPT was typed but not sent, because ADM gave up 250 ms after typing when ChatGPT redrew its message box. ADM now waits up to 5 seconds until the box holds exactly the question and Send is ready.
+
 ## 0.8.5 — Approve all asks before a payment
 
 - Approve all asks before a payment again, by the owner's decision of 2026-12-27: websites in Chrome with words such as buy, upgrade, billing or checkout, and Stripe commands. Everything else still runs without asking.
