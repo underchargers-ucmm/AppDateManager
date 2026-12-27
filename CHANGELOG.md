@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.0 — Trusted Agent Mode (release candidate, not installed)
+
+- Approve all is now Trusted Agent Mode: the same one switch, only for the owner. It now also covers asking ChatGPT, opening ADM's own pages, registering a project and routine settings. Payments and more access for an agent still ask. What ran because of it is recorded as run by the agent, not as approved by the owner.
+- Terminal: a new tab no longer looks for a window that is gone ("Can't set window id 2072 to 1"). Ended sessions are cleaned up. ADM no longer types into a finished tab whose number macOS gave to a new one. Claude and ChatGPT follow the same rules, and two agents typing at once wait for each other. `exit` in a command no longer ends the tab.
+- The project shell runs commands again: before, it took them and never ran them.
+- `clean_up`: agents list and delete old builds, caches and what is in the folders the owner opened, to the Trash or for good, with one receipt. Key files and unsaved work always stay.
+- `manage_project`: find, check, edit, archive, restore and remove projects. The owner has the same buttons on the page of a project. `register_project` says which field is missing.
+- `manage_devices`: see all devices, assign or free them, start and stop simulators and emulators, install and record. A device that another project uses is refused, with the name of that project.
+- Agents can open seven of ADM's pages. A picture hides fields, code, chats and live screens. Files, Terminal and Accounts stay with the owner.
+- Fixed: AI access showed "Project not found" when a tunnel still named a project that is no longer in ADM.
+
 ## 0.8.7 — Claude stays connected through an update, and unsent text no longer blocks questions
 
 - ChatGPT also writes its answer in its own chat, in one short line, so the owner does not think it stopped.

@@ -442,7 +442,9 @@ async def devices(c, second, real):
         await until(lambda: act("status"), lambda v: v.get("input") == "ready", 60)
         c.must("control_device", "a real Android screenshot", await act("screenshot") is True)
         await act("shutdown")
-    await asyncio.gather(iphone(c.project, ids[0]), iphone(second, ids[1]), android() if avd else asyncio.sleep(0))
+    if avd:
+        await android()  # On its own: building the control program for two iPhones takes the whole Mac, and Android then starts too slowly.
+    await asyncio.gather(iphone(c.project, ids[0]), iphone(second, ids[1]))
     for project, ident, name in ((c.project, ids[0], IPHONES[0]), (second, ids[1], IPHONES[1])):
         if name not in was_on:
             await c("control_device", project=project, device=ident, operation="shutdown")

@@ -1,5 +1,14 @@
 # Repository Session State
 
+## 0.9.0 release candidate, Trusted Agent Mode · 2026-12-27
+
+- Local commits on feat/0.8.0 after 646c796. **Not pushed, not installed.** Installed is 0.8.7 (53b998e). Pushing and installing need the owner's word.
+- Asked for in the owner's message "Trusted Agent Mode and comprehensive autonomous development control". Plan: docs/superpowers/plans/2026-12-27-trusted-agent-mode.md. Results, the table of every tool, findings and the rollback check: docs/ACCEPTANCE_0_9_0.md. Rules: docs/SMART_PERMISSIONS.md, Trusted Agent Mode.
+- New: worker/adm_trusted.py (folders, clean_up), worker/adm_projects.py (manage_project), manage_devices in adm_devices.py, src/trusted-mode.tsx, scripts/qa-tools.py (calls every tool in a throwaway ADM).
+- The mode is the old setting allow_all. ROUTINE_TOO in adm_policy.py lists what it adds. Releases are never added, payments and more access for an agent always ask.
+- After the install: iPhone Air to TSKR, iPhone 17e to TRIF, with manage_devices or on the Testing page, never in the database. Their Android mappings stay.
+- Still open: a real tab in Terminal.app needs Accessibility for ADM, its picture needs Screen Recording. Physical phones were not tested.
+
 ## New layout, all ten pages · 2026-12-26
 
 - Installed on the owner's Mac on 2026-12-27 as 0.8.3 (abbb3ab), pushed to feat/control-center-phase1. Native check 61 of 61. Signature, database and 6 projects checked after the install. Backup: ~/ADM-backup-0.8.2-20261227-000913.
