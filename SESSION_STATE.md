@@ -1,5 +1,14 @@
 # Repository Session State
 
+## ADM on Windows, source only · 2026-12-28
+
+- Asked for by the owner: a full ADM of its own on a PC, without iPhone, tested on GitHub's Windows, with pushes to feat/control-center-phase1. Not on main, no release, not installed on the owner's Mac. The version stays 0.9.2 until the next install.
+- docs/WINDOWS.md says how it is made, what is different, what was checked and what was not. Workflow: .github/workflows/windows.yml, on every push to feat/control-center-phase1. Its artifact ADM-Windows holds the installer.
+- An AI gets no command and no build on Windows (adm_sandbox.NOT_ON_WINDOWS), and callers are "unknown" there. Keep it so until something on Windows keeps an AI's commands away from ADM's records and keys.
+- On a Mac only refusals behind sys.platform == "win32" were added to adm_full.py and adm_sandbox.py. They did change since the last Touch ID check, so repeat the native check with Touch ID before the next install on the Mac.
+- Mac validation: 781 worker and 42 pytest tests, npm run build, cargo check. One browser test (test_scenarios, "nothing was held") failed once on a very busy Mac and passed 5 of 5 after that.
+- Next, each only when the owner asks: try it on a real PC, sign the installer, keep AI commands apart on Windows, the Chrome extension there.
+
 ## 0.9.2 installed, Device Lab repairs · 2026-12-28
 
 - Installed on the owner's Mac on 2026-12-28 at 11:32 as 0.9.2 (e1eb985), on main and on feat/control-center-phase1. The list of changes is in CHANGELOG.md.

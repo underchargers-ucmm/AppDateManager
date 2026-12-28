@@ -511,7 +511,8 @@ def fwalk(top=".", topdown=True, onerror=None, *, follow_symlinks=False, dir_fd=
     for base, names, files in os.walk(place(top, dir_fd), topdown, onerror, follow_symlinks):
         fd = open_file(base, os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            yield os.path.join(top, os.path.relpath(base, place(top, dir_fd))), names, files, fd
+            inner = os.path.relpath(base, place(top, dir_fd))
+            yield top if inner == "." else os.path.join(top, inner), names, files, fd
         finally:
             close(fd)
         names[:] = [name for name in names if follow_symlinks or not linked(os.path.join(base, name))]
