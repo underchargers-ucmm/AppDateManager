@@ -88,7 +88,7 @@ def named(operation):
 # ---- rules ----
 
 def normal(value):
-    path = os.path.expanduser(value)
+    path = os.path.normcase(os.path.expanduser(value))  # Only Windows changes here: it ignores case.
     return os.path.realpath(path) if os.path.isabs(path) else os.path.normpath(path)
 
 
@@ -108,7 +108,7 @@ def resource_matches(pattern, resources, every):
         if not pattern.endswith("/**"):
             return normal(value) == normal(pattern)
         base, path = normal(pattern[:-3]), normal(value)
-        return path == base or path.startswith(base.rstrip("/") + "/")
+        return path == base or path.startswith(base.rstrip(os.sep) + os.sep)
     hits = [one(*item) for item in resources]
     return bool(hits) and (all(hits) if every else any(hits))
 

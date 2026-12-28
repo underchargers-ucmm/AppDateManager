@@ -14,7 +14,7 @@ const who: Record<string, string> = {claude: 'Claude: ', chatgpt: 'ChatGPT: ', a
 const running = (row: Command) => row.state === 'running' || row.state === 'waiting';
 const ask = <T,>(tab: Partial<Shell>, operation: string, fields: Record<string, unknown> = {}) =>
   adm<T>('terminal_tab', {operation, project: tab.project || undefined, host: tab.host, id: tab.id, ...fields});
-const title = (tab: Shell) => tab.owner ? `${/^\/Users\/[^/]+$/.test(tab.cwd) ? '~' : tab.cwd.split('/').pop() || '/'} — ${tab.shell ?? 'zsh'}` : (who[tab.by] ?? '') + tab.name;
+const title = (tab: Shell) => tab.owner ? `${/^(\/|[A-Z]:\\)Users[\\/][^\\/]+$/.test(tab.cwd) ? '~' : tab.cwd.split(/[\\/]/).pop() || '/'} — ${tab.shell ?? 'zsh'}` : (who[tab.by] ?? '') + tab.name;
 const quoted = (argv: string[]) => argv.map(word => /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`).join(' ');
 
 export function Terminal({projects}: {projects: Project[]}) {

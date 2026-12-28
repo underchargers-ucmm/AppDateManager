@@ -24,6 +24,7 @@ import zipfile
 if __name__ == "__main__":  # Cache files would break the signature of the installed app.
     sys.dont_write_bytecode = True
 
+import adm_platform  # First: on Windows it makes what follows.
 import adm_files as files
 import adm_permissions as permissions
 from adm_sandbox import guarded
@@ -248,6 +249,8 @@ def resolve(value, *, must_exist=False):
     path = path.parent.resolve() / path.name if path.name not in ("", "..") else path.resolve()
     if not any(path == root or path.is_relative_to(root) for root in roots()):
         raise ValueError("The path is outside the owner's development locations")
+    if adm_platform.WINDOWS:
+        list(map(adm_platform.adm_windows.plain, path.parts[1:]))
     real = path.resolve()
     for candidate in {path, real}:
         if within(candidate, ROOT):

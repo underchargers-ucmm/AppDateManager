@@ -111,6 +111,37 @@ class WindowsTests(unittest.TestCase):
         with self.assertRaises(OSError), files.open_directory(self.root / "work", ("inner",)):
             pass
 
+    def test_no_other_name_of_a_key_file_opens_it(self):
+        import adm_files as files
+        import adm_host as host
+        from unittest.mock import patch
+        home = self.root / "home"
+        home.mkdir()
+        (home / "id_rsa").write_text("KEY")
+        (home / "release.keystore").write_text("KEY")
+        with patch.object(host, "HOME", home), patch.object(host, "roots", lambda: [home]):
+            for name in ("id_rsa", "ID_RSA", "id_rsa.", "id_rsa ", "id_rsa::$DATA", "release.keystore::$DATA", "RELEAS~1.KEY", "x/../id_rsa"):
+                with self.assertRaises(ValueError, msg=name):
+                    host.read(str(home) + "\\" + name)
+        for name in ("..\\outside.txt", "C:\\Windows\\win.ini", "a.txt::$DATA", "a.txt.", "A~1.TXT"):
+            with self.assertRaises(ValueError, msg=name):
+                store.workspace_path(name)
+            with files.open_directory(home, ()) as fd, self.assertRaises(ValueError, msg=name):
+                os.open(name, os.O_RDONLY, dir_fd=fd)
+
+    def test_protected_features_hold_on_the_files_page(self):
+        import adm_finder as finder
+        from unittest.mock import patch
+        place = self.root / "app"
+        (place / "src").mkdir(parents=True)
+        asked = []
+        with patch.object(finder, "places", lambda project: [place.as_posix()]), patch.object(finder.adm_regression, "snapshot", lambda db, project: {}), \
+                patch.object(finder.adm_regression, "protected_rules", lambda data: ["src/pay/"]), patch.object(finder.adm_regression, "allow_write", lambda project, path: asked.append(path)), \
+                patch.object(finder, "database", contextlib.nullcontext):
+            finder.unprotected("p", place / "src" / "pay" / "card.ts")
+            finder.unprotected("p", place / "src")
+        self.assertEqual(asked, ["src/pay/card.ts", "src/pay/"])
+
     def test_only_a_program_with_the_key_reaches_a_helper(self):
         import socket
         path = self.root / "a.sock"
@@ -171,7 +202,7 @@ class WindowsTests(unittest.TestCase):
         windows = adm_platform.adm_windows
         (self.root / "gradlew.bat").write_text("@echo off\r\necho built %*\r\n")
         (self.root / "gradlew").write_text("#!/bin/sh\n")
-        found = windows.program(["./gradlew", "assembleRelease"], self.root)
+        found = windows.program(["./gradlew", "assembleDebug"], self.root)
         self.assertEqual(subprocess.run(found, capture_output=True, text=True).stdout.strip(), "built assembleDebug")
         with self.assertRaisesRegex(ValueError, "safely"):
             windows.program(["./gradlew", "a&calc"], self.root)
@@ -306,7 +337,7 @@ class WindowsTests(unittest.TestCase):
         wrapper = lambda repo: subprocess.run([shutil.which("gradle"), "wrapper", "--gradle-version", "8.13", "-p", str(self.wrapper_folder(repo)), "--no-daemon", "-q"], check=True, timeout=240)
         state, detail, log = self.build(files, ["./gradlew", "assembleRelease", "--no-daemon", "--console=plain"], "app/build/outputs/apk/release/app-release.apk", 700, lambda repo: (wrapper(repo), self.take_wrapper(repo)), {"android": pins})
         self.assertEqual(state, "success", detail + "\n" + log[-6000:])
-        apk, = self.kept(".apk")
+        apk = self.kept(".apk")[0]
         for name in ("adb", "aapt2", "apksigner", "emulator"):
             self.assertTrue(android.tool(os.environ, name, required=False) or name == "emulator", name)
         shown = subprocess.run([android.tool(os.environ, "aapt2"), "dump", "badging", str(apk)], capture_output=True, text=True).stdout

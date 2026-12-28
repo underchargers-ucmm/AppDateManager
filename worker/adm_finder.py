@@ -29,7 +29,7 @@ def key(project):
 def places(project):
     with database() as db:
         chosen = [setting(db, key(project), None), adm_full.checkout(db, project), *map(str, adm_full.folders(db, project))]
-    return [path for path in dict.fromkeys(chosen) if path and os.path.isdir(path)]
+    return [pathlib.Path(path).as_posix() for path in dict.fromkeys(chosen) if path and os.path.isdir(path)]  # The window works with / also on Windows.
 
 
 def inside(project, value, *, exists=True):
@@ -57,7 +57,7 @@ def visible(path):
 def status(project):
     with database() as db:
         current = project_row(db, project)
-    return {"places": places(project), "address": current["repo"] if ADDRESS.fullmatch(current["repo"]) else None, "home": str(host.HOME)}
+    return {"places": places(project), "address": current["repo"] if ADDRESS.fullmatch(current["repo"]) else None, "home": host.HOME.as_posix()}
 
 
 def browse(project, value):
@@ -70,10 +70,10 @@ def browse(project, value):
             if entry.name in (".git", ".DS_Store"):
                 continue
             info = entry.stat(follow_symlinks=False)
-            rows.append({"name": entry.name, "path": entry.path, "folder": entry.is_dir(), "size": info.st_size, "modified": info.st_mtime,
+            rows.append({"name": entry.name, "path": pathlib.Path(entry.path).as_posix(), "folder": entry.is_dir(), "size": info.st_size, "modified": info.st_mtime,
                          "private": private(pathlib.Path(entry.path))})
     rows.sort(key=lambda row: (not row["folder"], row["name"].lower()))
-    return {"path": str(folder), "rows": rows[:LIMIT], "more": max(0, len(rows) - LIMIT)}
+    return {"path": folder.as_posix(), "rows": rows[:LIMIT], "more": max(0, len(rows) - LIMIT)}
 
 
 def read(project, value):
@@ -81,12 +81,12 @@ def read(project, value):
     if not path.is_file() or path.stat().st_size > adm_files.MAX_BYTES:
         raise ValueError("ADM opens text files of up to 512 KB. Use Show in Finder for this one.")
     content = path.read_bytes()
-    return {"path": str(path), "content": adm_files.readable(content), "sha256": hashlib.sha256(content).hexdigest()}
+    return {"path": path.as_posix(), "content": adm_files.readable(content), "sha256": hashlib.sha256(content).hexdigest()}
 
 
 def unprotected(project, path):
     """Where a change is allowed by the features the owner protects. A folder counts for everything in it."""
-    relative = next(str(path.relative_to(place)) for place in places(project) if host.within(path, pathlib.Path(place)))
+    relative = next(path.relative_to(place).as_posix() for place in places(project) if host.within(path, pathlib.Path(place)))
     with database() as db:
         data = adm_regression.snapshot(db, project)
     held = next((rule for rule in adm_regression.protected_rules(data) if rule.startswith(relative + "/")), None)
@@ -118,13 +118,13 @@ def change(project, operation, value, name=None):
         host.operate(project, "mkdir", str(new(project, value)))
         return True
     path = inside(project, value)
-    if str(path) in places(project) or ".git" in path.parts:
+    if path.as_posix() in places(project) or ".git" in path.parts:
         raise ValueError("The project's own folder stays where it is.")
     with unprotected(project, path):
         if operation == "trash":
             host.operate(project, "delete", str(path))
         elif operation == "rename":
-            if not isinstance(name, str) or not name.strip() or "/" in name:
+            if not isinstance(name, str) or not name.strip() or "/" in name or adm_platform.WINDOWS and "\\" in name:
                 raise ValueError("Enter a name without a slash.")
             visible(path)
             host.operate(project, "move", str(path), str(new(project, str(path.parent / name.strip()))))

@@ -412,6 +412,8 @@ def workspace_path(value):
     parts = value.split("/")
     if any(not part or part.startswith(".") or len(part.encode()) > 255 or PRIVATE_FILE.search(part) for part in parts):
         raise ValueError("Hidden and credential-related paths are outside the file scope")
+    if adm_platform.WINDOWS:
+        list(map(adm_platform.adm_windows.plain, parts))
     return tuple(parts)
 
 def workspace_paths(values):

@@ -626,7 +626,7 @@ function App() {
           const project = projects.find(p => p.id === item.project);
           const meta = JSON.parse(item.metadata);
           return <article className="project-row" key={item.id}><div className="project-identity">
-            <b>{item.path.split('/').pop()}</b><small>{names[item.project]} · Job #{item.job} · {item.kind}{meta.version_code ? ` · Version ${meta.version_code}` : ''}</small>
+            <b>{item.path.split(/[\\/]/).pop()}</b><small>{names[item.project]} · Job #{item.job} · {item.kind}{meta.version_code ? ` · Version ${meta.version_code}` : ''}</small>
             <small className="mono">SHA-256 {item.sha256}</small></div>
             {artifactInfo?.id === item.id && <pre className="mono">{JSON.stringify(artifactInfo.data, null, 2)}</pre>}
             <div className="actions">

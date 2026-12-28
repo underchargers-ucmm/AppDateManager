@@ -11,6 +11,7 @@ import json
 import msvcrt
 import os
 import pathlib
+import re
 import secrets
 import select
 import selectors
@@ -439,10 +440,21 @@ os.O_DIRECTORY, os.O_NOFOLLOW, os.O_NONBLOCK, os.O_CLOEXEC = 1 << 26, 1 << 27, 1
 MARKS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
+def plain(name):
+    """Windows opens one file under many names: key.pem, key.pem. and key.pem::$DATA, or KEY~1.PEM. ADM judges files by name, so it takes only the first."""
+    if re.search(r'[\\/:*?"<>|]|[. ]$|~\d', name):
+        raise ValueError("Windows can read this name in more than one way. Use the file's ordinary, full name.")
+    return name
+
+
 def place(path, dir_fd=None):
     if isinstance(path, int):
         return folders[path][0] if path in folders else path
-    return path if dir_fd is None else os.path.join(folders[dir_fd][0], os.fspath(path))
+    if dir_fd is None:
+        return path
+    for part in os.fspath(path).split("/"):
+        plain(part)
+    return os.path.join(folders[dir_fd][0], os.fspath(path))
 
 
 def linked(path):

@@ -181,7 +181,7 @@ def push(project, place, branch):
                "GIT_TERMINAL_PROMPT": "0", "HOME": folder}
         run = lambda *words: adm_full.subprocess.run(["git", *words], env=env, cwd=folder, stdin=adm_full.subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=600)
         run("init", "-q", "--bare", str(clean))
-        (clean / "objects/info/alternates").write_text(common.stdout.decode().strip() + "/objects\n")
+        (clean / "objects/info/alternates").write_text(common.stdout.decode().strip() + "/objects\n", newline="\n")  # Git takes the \\r of Windows as part of the name.
         done = run("-C", str(clean), "push", address + ".git", f"{commit}:refs/heads/{branch}")
     host.audit(project, "job_push", branch=branch, commit=commit, account=name, exit=done.returncode)
     if done.returncode:
