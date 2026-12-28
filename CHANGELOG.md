@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.1 — Questions, builds and connections that recover (release candidate)
+## 0.9.1 — Questions, builds and connections that recover (installed on the owner's Mac)
 
 - Questions to ChatGPT: the limit can be up to 2,000 in 24 hours for each project. ADM shows how many are left and when the next place opens. A new limit alone no longer closes open questions.
 - A technical question that only mentions production, billing or a migration now goes to ChatGPT, marked as advice that approves nothing. A question that asks to do such a thing still goes only to the owner.
