@@ -16,3 +16,4 @@ __pycache__/
 
 /src-tauri/gen/
 /validation/
+/src-tauri/python/

@@ -15,6 +15,9 @@ TUNNEL = "tunnel-client"
 
 
 def processes():
+    if sys.platform == "win32":
+        import adm_windows
+        return adm_windows.processes()
     listed = subprocess.run(["/bin/ps", "-axww", "-o", "pid=,ppid=,command="], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=10)
     rows = (line.split(None, 2) for line in listed.stdout.splitlines())
     return {int(row[0]): (int(row[1]), row[2]) for row in rows if len(row) == 3}

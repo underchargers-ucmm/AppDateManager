@@ -147,7 +147,7 @@ def mac():
     yield "host", "ADM", "ADM may work on this Mac", "ok" if access else "todo", "" if access else "Owner host access is off.", "Turn on"
     tunnel = adm_full.tunnel()
     yield "tunnel", "ADM", "Tunnel to ChatGPT is off", "todo" if tunnel else "ok", "Tasks wait while it is on." if tunnel else "", "Turn off"
-    login = worker.launch_agent_path().is_file()
+    login = worker.starts_at_login()
     yield "login", "ADM", "ADM starts by itself after you log in", "ok" if login else "todo", "" if login else "Without it, open ADM yourself after a restart.", "Turn on"
     if darwin:
         linked = connected()

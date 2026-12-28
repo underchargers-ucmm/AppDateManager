@@ -5,7 +5,6 @@ interface behind a random address that changes with each helper. Nothing shown i
 """
 import base64
 import contextlib
-import fcntl
 import json
 import os
 import pathlib
@@ -21,6 +20,8 @@ import urllib.parse
 if __name__ == "__main__":  # Cache files would break the signature of the installed app.
     sys.dont_write_bytecode = True
 
+import adm_platform  # First: on Windows it makes what follows.
+import fcntl
 from adm_store import ROOT, database, setting
 
 HERE = pathlib.Path(__file__).resolve()
@@ -106,7 +107,7 @@ def serve():
     from adm_worker import START_WORKER_VERSION, bundle_version
     os.umask(0o077)
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (ROOT / "live.lock").open("a") as lock, socket.socket(socket.AF_UNIX) as server:
+    with (ROOT / "live.lock").open("a") as lock, adm_platform.local_socket() as server:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -151,7 +152,7 @@ def request(kind, project, operation, fields, agent=False):
         raise ValueError("This input is too long")
     started = False
     for _ in range(200):
-        with socket.socket(socket.AF_UNIX) as client:
+        with adm_platform.local_socket() as client:
             client.settimeout(90)
             try:
                 client.connect(str(SOCKET))

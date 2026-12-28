@@ -403,11 +403,16 @@ def require(kind):
 PREPARE = 'export GRADLE_OPTS="${GRADLE_OPTS:+$GRADLE_OPTS }-Dorg.gradle.daemon.registry.base=$0"; exec "$@"'
 
 
+NOT_ON_WINDOWS = "On Windows only you can run commands and builds. ADM cannot yet keep an AI's commands away from its own records and keys there."
+
+
 def guarded(argv, writable=(), simulators=False):
     """Wrap a command so it cannot reach ADM's own records. The owner's desktop actions are not agent code.
     simulators=True is for commands the owner approved one by one or by time window."""
+    if simulators and sys.platform == "win32":
+        raise ValueError(NOT_ON_WINDOWS)
     if sys.platform != "darwin":
-        return list(argv)  # ADM runs on macOS. Elsewhere only its tests and tools run, without isolation.
+        return list(argv)  # On Windows adm_process lets only the owner get here. Elsewhere only ADM's tests and tools run.
     require("guarded")
     home = pathlib.Path.home().resolve()
     profile = guard_profile(ROOT, home, writable=writable, tools=trusted(), simulators=simulators)
@@ -416,6 +421,8 @@ def guarded(argv, writable=(), simulators=False):
 
 def full(argv, folders, own=(), closed=(), held=(), keys=False):
     """Wrap a command of the full terminal. Only what the project owns can be deleted without the owner."""
+    if sys.platform == "win32":
+        raise ValueError(NOT_ON_WINDOWS)
     if sys.platform != "darwin":
         return list(argv)
     require("open" if keys else "full")

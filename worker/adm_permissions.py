@@ -1,6 +1,5 @@
 """Local permission profiles for the ADM MCP server and Homebrew tunnel."""
 import contextlib
-import fcntl
 import os
 import pathlib
 import re
@@ -10,6 +9,8 @@ import sys
 import tempfile
 import time
 
+import adm_platform  # First: on Windows it makes what follows.
+import fcntl
 from adm_store import ROOT, database, project_row, put_setting, setting
 
 PROTOCOL = 6

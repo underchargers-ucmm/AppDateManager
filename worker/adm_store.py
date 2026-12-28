@@ -1,7 +1,6 @@
 """SQLite state and validated configuration shared by desktop, worker and MCP."""
 import configparser
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -14,13 +13,17 @@ import time
 import tempfile
 import uuid
 
+import adm_platform  # First: on Windows it makes what follows.
+import fcntl
+
 SCHEMA_VERSION = 3
 # Same tables as SCHEMA_VERSION. Versions without permission rules refuse to open it, so they cannot ignore a Deny.
 SEALED = 4
 APP_ID = "com.underchargers.appdatemanager"
 # Canonicalize the trusted state root once (Darwin /var -> /private/var).
 # Keep strict symlink checks for repository-controlled artifact paths.
-DEFAULT_ROOT = (pathlib.Path.home() / "Library/Application Support" / APP_ID).resolve()
+DEFAULT_ROOT = ((pathlib.Path(os.environ.get("APPDATA", pathlib.Path.home() / "AppData/Roaming")) if adm_platform.WINDOWS
+                 else pathlib.Path.home() / "Library/Application Support") / APP_ID).resolve()
 ROOT = pathlib.Path(os.environ.get("ADM_DATA_DIR", DEFAULT_ROOT)).expanduser().resolve()
 SHA = re.compile(r"[a-f0-9]{40}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")

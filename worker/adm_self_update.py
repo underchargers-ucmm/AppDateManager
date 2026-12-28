@@ -3,7 +3,6 @@
 Runs detached from the MCP server so replacing the app and restarting the tunnel cannot kill it. It reuses the
 signed-update reservation, worker shutdown, database backup and finish_update health checks of adm_worker."""
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -21,6 +20,8 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
+import adm_platform  # First: on Windows it makes what follows.
+import fcntl
 import adm_permissions as permissions
 import adm_recover
 import adm_store as store

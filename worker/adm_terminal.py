@@ -1,19 +1,20 @@
 """Supervised PTY sessions for project-owner-approved development recipes."""
 import errno
-import fcntl
 import json
 import os
 import pathlib
-import pty
 import re
 import selectors
 import shutil
 import struct
 import subprocess
 import sys
-import termios
 import time
 
+import adm_platform  # First: on Windows it makes what follows.
+import fcntl
+import pty
+import termios
 import adm_files as files
 import adm_toolchain as toolchain
 from adm_process import Failed, terminate
@@ -104,24 +105,33 @@ def log_line(runner, raw):
         runner.log("[Possible credential omitted]" if files.PRIVATE_TEXT.search(line) else line)
 
 
+def started(runner, cwd, argv, slave, latch):
+    attributes = termios.tcgetattr(slave)
+    attributes[3] &= ~(termios.ECHO | termios.ECHONL)
+    termios.tcsetattr(slave, termios.TCSANOW, attributes)
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+    guard = pathlib.Path(__file__).with_name("adm_process.py")
+    return subprocess.Popen([sys.executable, str(guard), str(latch), "--adm-pty", *guarded(argv)],
+                            cwd=cwd, env=runner.env, start_new_session=True,
+                            stdin=slave, stdout=slave, stderr=slave,
+                            pass_fds=(latch, runner.lock_fd))
+
+
 def interact(runner, cwd, argv, prompts):
-    master, slave = pty.openpty()
+    if adm_platform.WINDOWS:
+        process = adm_platform.adm_windows.Console(guarded(argv), cwd, runner.env, 24, 100)
+        master, slave = process.master, None
+    else:
+        master, slave = pty.openpty()
+        process = None
     latch_read, latch_write = os.pipe()
-    process = None
     output = bytearray()
     try:
-        attributes = termios.tcgetattr(slave)
-        attributes[3] &= ~(termios.ECHO | termios.ECHONL)
-        termios.tcsetattr(slave, termios.TCSANOW, attributes)
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
-        guard = pathlib.Path(__file__).with_name("adm_process.py")
-        process = subprocess.Popen([sys.executable, str(guard), str(latch_read), "--adm-pty", *guarded(argv)],
-                                   cwd=cwd, env=runner.env, start_new_session=True,
-                                   stdin=slave, stdout=slave, stderr=slave,
-                                   pass_fds=(latch_read, runner.lock_fd))
-        os.close(slave)
-        slave = None
-        os.set_blocking(master, False)
+        if not adm_platform.WINDOWS:
+            process = started(runner, cwd, argv, slave, latch_read)
+            os.close(slave)
+            slave = None
+            os.set_blocking(master, False)
         pending = bytearray()
         produced = 0
         line_count = 0

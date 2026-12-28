@@ -3,13 +3,10 @@ import base64
 import codecs
 import contextlib
 import errno
-import fcntl
 import json
 import os
 import pathlib
-import pty
 import re
-import resource
 import selectors
 import shlex
 import signal
@@ -18,7 +15,6 @@ import socket
 import struct
 import subprocess
 import sys
-import termios
 import time
 import uuid
 import urllib.parse
@@ -27,6 +23,11 @@ from collections import deque
 if __name__ == "__main__":  # Cache files would break the signature of the installed app.
     sys.dont_write_bytecode = True
 
+import adm_platform  # First: on Windows it makes what follows.
+import fcntl
+import pty
+import resource
+import termios
 import adm_cloud
 import adm_files as files
 import adm_keys as keys
@@ -45,6 +46,10 @@ OWNER = ""  # The project of a tab that the owner opened. It is an ordinary shel
 AIS = ("claude", "chatgpt")
 CWD = re.compile(r"\x1b\]7;file://[^/\x07\x1b]*(/[^\x07\x1b]*)(?:\x07|\x1b\\)")  # The shell says where it is.
 HISTORY_NAME = re.compile(r"[\w .()/-]{1,60}", re.ASCII)
+
+
+def windows_shell():
+    return adm_platform.adm_windows.system(r"WindowsPowerShell\v1.0\powershell.exe")
 
 
 def enabled(host=False):
@@ -234,7 +239,7 @@ class Session:
     def open_host(self, data):
         """Owner login shell on the host: real HOME and toolchains, no project sandbox."""
         import adm_host
-        login = [adm_host.shell(data.get("shell")), "-l", "-i"]
+        login = [windows_shell(), "-NoLogo"] if adm_platform.WINDOWS else [adm_host.shell(data.get("shell")), "-l", "-i"]
         if self.owner:
             argv = login
         elif self.full:
@@ -253,6 +258,11 @@ class Session:
         self.cwd = str(cwd)
         # Apple's own zsh settings then report the folder after every command. They need no session files here.
         extra = {"TERM_PROGRAM": "Apple_Terminal", "SHELL_SESSIONS_DISABLE": "1"} if self.full else {}
+        if adm_platform.WINDOWS:
+            rows, columns = integer(data.get("rows", 24), 4, 160, "Terminal rows"), integer(data.get("columns", 100), 20, 400, "Terminal columns")
+            self.process = adm_platform.adm_windows.Console(argv, cwd, adm_host.environment(data.get("env")), rows, columns)
+            self.master, self.latch = self.process.master, os.open(os.devnull, os.O_RDONLY)
+            return
         self.master, slave = pty.openpty()
         read, self.latch = os.pipe()
         try:
@@ -575,7 +585,7 @@ def serve():
             return
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.umask(0o077)
-    with (ROOT / "tty.lock").open("a") as lock, socket.socket(socket.AF_UNIX) as server, selectors.DefaultSelector() as watch:
+    with (ROOT / "tty.lock").open("a") as lock, adm_platform.local_socket() as server, selectors.DefaultSelector() as watch:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -685,7 +695,7 @@ def request(action, data, actor=None):
         raise ValueError("Terminal input exceeds the request limit")
     child = None
     for _ in range(30):
-        with socket.socket(socket.AF_UNIX) as client:
+        with adm_platform.local_socket() as client:
             client.settimeout(10)
             try:
                 client.connect(str(SOCKET))

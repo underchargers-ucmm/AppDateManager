@@ -1,6 +1,5 @@
 """Import approved local sources without executing them. Git stores every pinned revision."""
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -14,6 +13,8 @@ import time
 import unicodedata
 import zipfile
 
+import adm_platform  # First: on Windows it makes what follows.
+import fcntl
 import adm_store as store
 
 TYPES = ("remote_git", "local_git", "git_bundle", "local_folder", "zip_archive")

@@ -1,7 +1,6 @@
 """Optional ADM cloud metadata client. Local execution is never driven by cloud state."""
 import contextlib
 import datetime
-import fcntl
 import json
 import re
 import time
@@ -9,6 +8,8 @@ import urllib.error
 import urllib.request
 import uuid
 
+import adm_platform  # First: on Windows it makes what follows.
+import fcntl
 import adm_store as store
 import adm_keychain as keychain
 from adm_files import PRIVATE_TEXT

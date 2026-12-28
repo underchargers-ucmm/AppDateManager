@@ -1,6 +1,11 @@
 """Keep secret values out of subprocess arguments, project configurations and SQLite."""
 import ctypes as C
+import hashlib
+import os
 import sys
+
+import adm_platform
+from adm_store import ROOT
 
 SERVICE = b"AppDateManager"
 MANAGED = {"EXPO_TOKEN", "GITHUB_TOKEN", "ADM_STORE_PASSWORD", "ADM_KEY_PASSWORD"}
@@ -27,7 +32,16 @@ def check(result):
     if result != 0:
         raise ValueError(f"macOS Keychain returned {result}. Check that your login Keychain is unlocked and ADM has access.")
 
+def file(project, name):
+    """Windows: one file for each key, encrypted by Windows for this user."""
+    return ROOT / "keys" / hashlib.sha256(account(project, name)).hexdigest()
+
 def get(project, name):
+    if adm_platform.WINDOWS:
+        try:
+            return adm_platform.adm_windows.reveal(file(project, name).read_bytes())
+        except Exception as error:
+            raise ValueError("This key is not saved on this computer, or it belongs to another Windows user.") from error
     sec, _ = framework()
     key = account(project, name)
     size, data = C.c_uint32(), C.c_void_p()
@@ -39,6 +53,15 @@ def get(project, name):
         sec.SecKeychainItemFreeContent(None, data)
 
 def change(project, name, value=None):
+    if adm_platform.WINDOWS:
+        path = file(project, name)
+        if value is None:
+            return path.unlink(missing_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fresh = path.with_suffix(".new")
+        fresh.write_bytes(adm_platform.adm_windows.protect(value))
+        os.replace(fresh, path)
+        return
     sec, cf = framework()
     key = account(project, name)
     item = C.c_void_p()

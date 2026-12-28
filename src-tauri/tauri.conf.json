@@ -54,6 +54,8 @@
       "../worker/adm_worker.py": "worker/adm_worker.py",
       "../worker/adm_ios.py": "worker/adm_ios.py",
       "../worker/adm_devices.py": "worker/adm_devices.py",
+      "../worker/adm_platform.py": "worker/adm_platform.py",
+      "../worker/adm_windows.py": "worker/adm_windows.py",
       "../worker/adm_touch.py": "worker/adm_touch.py",
       "../worker/android/screen-tree.jar": "worker/android/screen-tree.jar",
       "../worker/adm_live.py": "worker/adm_live.py",

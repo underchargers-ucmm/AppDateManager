@@ -1,7 +1,6 @@
 """Bounded text-file access in an explicitly scoped, separate development checkout."""
 import contextlib
 import difflib
-import fcntl
 import hashlib
 import os
 import pathlib
@@ -12,6 +11,8 @@ import subprocess
 import tempfile
 import uuid
 
+import adm_platform  # First: on Windows it makes what follows.
+import fcntl
 from adm_store import ROOT, database, integer, project_row, put_setting, setting, workspace_path
 import adm_sources as sources
 

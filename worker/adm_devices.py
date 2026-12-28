@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 
+import adm_platform
 import adm_host as host
 from adm_android import tool
 from adm_device_lab import AVD, PACKAGE, parse_devices, screen_size
@@ -132,7 +133,10 @@ def process(pid, name):
     """True while this number is still the emulator that ADM started. A number alone could be a newer program's."""
     if type(pid) is not int:
         return False
-    shown = subprocess.run(["/bin/ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.split()
+    if adm_platform.WINDOWS:
+        shown = adm_platform.adm_windows.processes().get(pid, (0, ""))[1].split()
+    else:
+        shown = subprocess.run(["/bin/ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.split()
     return "-avd" in shown and shown[shown.index("-avd") + 1:][:1] == [name]
 
 

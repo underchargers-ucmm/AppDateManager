@@ -5,7 +5,6 @@ ADM reads the same output from the recording. zsh hooks emit invisible OSC 697 m
 and exit status. A command the owner types (anything ADM did not send) switches the session to owner control and
 pauses AI input until the owner releases it."""
 import contextlib
-import fcntl
 import json
 import os
 import pathlib
@@ -18,6 +17,8 @@ import sys
 import time
 import uuid
 
+import adm_platform  # First: on Windows it makes what follows.
+import fcntl
 import adm_store as store
 from adm_sandbox import SANDBOX, guard_profile, require, trusted
 from adm_store import ROOT

@@ -3,7 +3,6 @@
 import argparse
 import base64
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -24,6 +23,8 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
+import adm_platform  # First: on Windows it makes what follows.
+import fcntl
 import adm_adapters as adapters
 import adm_android as android
 import adm_expo as expo
@@ -60,11 +61,20 @@ def bundle_version():
 START_WORKER_VERSION = bundle_version()
 
 
+WINDOWS_ENV = {"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH", "APPDATA",
+               "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS",
+               "PSMODULEPATH", "PYTHONUTF8"}
+
+
 def configured_env(extra=None):
     prefixes = [str(pathlib.Path.home() / ".cargo/bin"), "/opt/homebrew/bin", "/usr/local/bin"]
     env = {key: value for key, value in os.environ.items()
            if key in {"HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG", "LC_ALL", "JAVA_HOME", "ANDROID_HOME",
                       "ANDROID_SDK_ROOT", "ANDROID_AVD_HOME", "GRADLE_USER_HOME", "SSH_AUTH_SOCK", "SSL_CERT_FILE"}}
+    if adm_platform.WINDOWS:  # Windows programs do not start without these. TEMP and HOME take the place of what a Mac calls them.
+        env.update({key: value for key, value in os.environ.items() if key.upper() in WINDOWS_ENV})
+        env.setdefault("HOME", str(pathlib.Path.home()))
+        prefixes = [str(pathlib.Path.home() / ".cargo/bin")]
     env["PATH"] = os.pathsep.join([env.get("PATH", os.defpath), *prefixes])
     env.update(CI="true", GIT_TERMINAL_PROMPT="0", PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1")
     return android.environment({**env, **(extra or {})})
@@ -1108,6 +1118,10 @@ def launch_agent_path():
     return pathlib.Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 
 
+def starts_at_login():
+    return bool(adm_platform.adm_windows.login_command(LABEL)) if adm_platform.WINDOWS else launch_agent_path().is_file()
+
+
 def launchctl(*args):
     return subprocess.run(["/bin/launchctl", *args], capture_output=True, timeout=10, check=False)
 
@@ -1126,7 +1140,17 @@ def service_python():
     return sys.executable
 
 
+def windows_start(enable):
+    """At login pythonw starts adm_windows.py, which starts the worker without a window."""
+    if ROOT != DEFAULT_ROOT:
+        raise ValueError("Login automation belongs to the installed ADM. This run uses isolated state.")
+    words = [str(pathlib.Path(sys.executable).with_name("pythonw.exe")), str(HERE / "adm_windows.py"), str(HERE / "adm_worker.py"), "worker", "--wait-lock"]
+    adm_platform.adm_windows.at_login(LABEL, subprocess.list2cmdline(words) if enable else None)
+
+
 def launch_agent(enable, *, remove=True):
+    if adm_platform.WINDOWS:
+        return windows_start(enable)
     if sys.platform != "darwin":
         raise ValueError("Login automation requires macOS launchd")
     if ROOT != DEFAULT_ROOT:
@@ -1172,6 +1196,8 @@ def worker_identity(record):
     pid = record.get("pid")
     if type(pid) is not int or pid <= 1:
         return False
+    if adm_platform.WINDOWS:
+        return str(HERE / "adm_worker.py") + " worker" in adm_platform.adm_windows.processes().get(pid, (0, ""))[1].replace('"', "")
     proc = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "uid=", "-o", "command="],
                           text=True, capture_output=True, timeout=5, check=False)
     fields = proc.stdout.strip().split(maxsplit=1)
@@ -1273,7 +1299,7 @@ def finish_update(version, pending):
         with database() as db:
             check_integrity(db)
         update_progress(target, "starting_worker")
-        if pending.get("login_agent", launch_agent_path().is_file()):
+        if pending.get("login_agent", starts_at_login()):
             launch_agent(True)
         ensure_worker(allow_update=True)
         deadline = time.monotonic() + 12
@@ -2264,6 +2290,8 @@ def call(action, data):
                 return False
             if launch_agent_path().is_file():
                 launch_agent(True)
+        if adm_platform.WINDOWS and starts_at_login() and ROOT == DEFAULT_ROOT:
+            windows_start(True)  # An update can move the files.
         if START_WORKER_VERSION and START_WORKER_VERSION == version:
             with database() as db:
                 db.execute("BEGIN IMMEDIATE")

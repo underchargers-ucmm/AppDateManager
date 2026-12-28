@@ -1,7 +1,6 @@
 """Run one supervised process group with bounded capture and redacted live output."""
 import base64
 import contextlib
-import fcntl
 import json
 import os
 import pathlib
@@ -11,13 +10,15 @@ import signal
 import subprocess
 import sys
 import tempfile
-import termios
 import time
 import urllib.parse
 
 if __name__ == "__main__":  # Cache files would break the signature of the installed app.
     sys.dont_write_bytecode = True
 
+import adm_platform  # First: on Windows it makes what follows.
+import fcntl
+import termios
 from adm_store import database
 
 class Cancelled(Exception):
@@ -131,7 +132,9 @@ class Runner:
             input_data=None, on_output=None, on_tick=None, project_code=False):
         self.check()
         if project_code:  # Repository scripts can be written by an agent, whoever started the job.
-            from adm_sandbox import guarded
+            from adm_sandbox import NOT_ON_WINDOWS, guarded
+            if adm_platform.WINDOWS and (self.authorization or {}).get("actor", {}).get("source", "local") != "local":
+                raise Failed(NOT_ON_WINDOWS)
             argv = guarded(argv, () if project_code is True else (project_code,))
         self.log(label)
         read, write = os.pipe()
@@ -147,10 +150,10 @@ class Runner:
                     stdin.write(input_data)
                     stdin.seek(0)
                 process = subprocess.Popen(
-                    [sys.executable, str(pathlib.Path(__file__).resolve()), str(read), *argv],
+                    [sys.executable, str(pathlib.Path(__file__).resolve()), str(os.getpid() if adm_platform.WINDOWS else read), *map(str, argv)],
                     cwd=cwd, env={**self.env, **(env or {})}, start_new_session=True,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=stdin,
-                    pass_fds=(read, self.lock_fd),
+                    **({} if adm_platform.WINDOWS else {"pass_fds": (read, self.lock_fd)}),
                 )
             os.close(read)
             read = None
@@ -220,5 +223,7 @@ class Runner:
         return self.run(cwd, argv, label, capture=True, **options).decode(errors="replace").strip()
 
 if __name__ == "__main__":
+    if adm_platform.WINDOWS:
+        sys.exit(adm_platform.adm_windows.supervise(int(sys.argv[1]), sys.argv[2:]))
     tty = sys.argv[2] == "--adm-pty"
     sys.exit(guard(int(sys.argv[1]), sys.argv[3 if tty else 2:], tty=tty))

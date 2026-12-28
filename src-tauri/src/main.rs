@@ -1,3 +1,6 @@
+// No console window beside the app on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use serde_json::{json, Value};
 use std::{
     env,
@@ -12,13 +15,27 @@ use tauri::{menu::MenuBuilder, tray::TrayIconBuilder, AppHandle, Manager, Window
 const PYTHON_ERROR: &str =
     "Install Python 3.11 or later (for example brew install python@3.12), then restart ADM.";
 
+/// On Windows every program without its own window would otherwise open a black one.
+fn program(path: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
+
 /// Every key typed in the terminal is a call, so the search for Python runs once.
-fn python() -> Result<PathBuf, String> {
+fn python(app: &AppHandle) -> Result<PathBuf, String> {
     static FOUND: OnceLock<PathBuf> = OnceLock::new();
     if let Some(path) = FOUND.get().filter(|path| path.is_file()) {
         return Ok(path.clone());
     }
-    let path = find_python()?;
+    // The Windows installer brings its own Python.
+    let bundled = app.path().resource_dir().map_err(|error| error.to_string())?.join("python/python.exe");
+    let path = if cfg!(windows) && bundled.is_file() { bundled } else { find_python()? };
     let _ = FOUND.set(path.clone());
     Ok(path)
 }
@@ -40,13 +57,13 @@ fn find_python() -> Result<PathBuf, String> {
         }
     }
     if let Some(path) = env::var_os("PATH") {
-        candidates.extend(env::split_paths(&path).map(|directory| directory.join("python3")));
+        candidates.extend(env::split_paths(&path).map(|directory| directory.join(if cfg!(windows) { "python.exe" } else { "python3" })));
     }
     candidates
         .into_iter()
         .filter(|path| path.is_absolute() && path.is_file())
         .find(|path| {
-            Command::new(path)
+            program(path)
                 .args([
                     "-I",
                     "-c",
@@ -80,11 +97,12 @@ fn worker(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn call(app: &AppHandle, action: &str, data: Value) -> Result<Value, String> {
-    let mut command = Command::new(python()?);
+    let mut command = program(python(app)?);
     command
         .arg(worker(app)?)
         .arg("call")
         .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONUTF8", "1")
         .env_remove("PYTHONPATH")
         .env_remove("PYTHONHOME")
         .stdin(Stdio::piped())
@@ -147,6 +165,10 @@ async fn adm(app: AppHandle, action: String, mut data: Value) -> Result<Value, S
             if Command::new("/usr/bin/open").arg(url).status().map_err(|e| e.to_string())?.success() {
                 return Ok(json!(true));
             }
+            #[cfg(windows)]
+            if program("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).status().map_err(|e| e.to_string())?.success() {
+                return Ok(json!(true));
+            }
             return Err(format!("Open this official dashboard locally: {url}"));
         }
         if action == "reveal" {
@@ -161,6 +183,13 @@ async fn adm(app: AppHandle, action: String, mut data: Value) -> Result<Value, S
             {
                 return Ok(json!(true));
             }
+            #[cfg(windows)]
+            {
+                // Explorer reports a failure even when it works.
+                program("explorer.exe").arg(format!("/select,{path}")).status().map_err(|error| error.to_string())?;
+                return Ok(json!(true));
+            }
+            #[cfg(not(windows))]
             return Err(format!("Open this artifact from your file manager: {path}"));
         }
         call(&app, &action, data)

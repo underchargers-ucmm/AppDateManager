@@ -18,7 +18,8 @@ from adm_store import contained, digest_file
 from adm_process import Failed
 
 ATTR = "{http://schemas.android.com/apk/res/android}"
-SDK = pathlib.Path.home() / "Library/Android/sdk"
+SDK = (pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home() / "AppData/Local")) / "Android/Sdk" if sys.platform == "win32"
+       else pathlib.Path.home() / "Library/Android/sdk")
 
 def environment(base):
     env = dict(base)
@@ -26,6 +27,10 @@ def environment(base):
     if not java_home and sys.platform == "darwin" and not shutil.which("javac", path=env["PATH"]):
         studio = pathlib.Path("/Applications/Android Studio.app/Contents/jbr/Contents/Home")
         if (studio / "bin/javac").is_file():
+            java_home = env["JAVA_HOME"] = str(studio)
+    if not java_home and sys.platform == "win32" and not shutil.which("javac", path=env["PATH"]):
+        studio = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Android/Android Studio/jbr"
+        if (studio / "bin/javac.exe").is_file():
             java_home = env["JAVA_HOME"] = str(studio)
     sdk = env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT")
     if not sdk and SDK.is_dir():
@@ -48,6 +53,8 @@ def tool(env, name, required=True):
         for directory in ("build-tools", "cmdline-tools"):
             for child in sorted((root / directory).glob("*"), key=version, reverse=True):
                 paths.append(child / ("bin" if directory == "cmdline-tools" else "") / name)
+    if sys.platform == "win32":
+        paths = [path.with_name(path.name + end) for path in paths for end in (".exe", ".bat")]
     actual = next((str(path) for path in paths if path.is_file() and os.access(path, os.X_OK)), None)
     actual = actual or shutil.which(name, path=env["PATH"])
     if not actual and required:

@@ -132,7 +132,10 @@ def measured(project, kind, interval=5):
 
 def memory():
     with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
-        if sys.platform == "darwin":
+        if sys.platform == "win32":
+            import adm_windows
+            total, available = adm_windows.memory()
+        elif sys.platform == "darwin":
             total = int(subprocess.run(["/usr/sbin/sysctl", "-n", "hw.memsize"], capture_output=True, timeout=5, check=True).stdout)
             text = subprocess.run(["/usr/bin/vm_stat"], capture_output=True, timeout=5, check=True, text=True).stdout
             size = int(re.search(r"page size of (\d+)", text)[1])
