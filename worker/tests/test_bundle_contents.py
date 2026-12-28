@@ -18,7 +18,7 @@ class BundleTests(unittest.TestCase):
         shipped = {pathlib.Path(source).name: target for source, target in config["bundle"]["resources"].items()}
         self.assertEqual([], [path.name for path in WORKER.glob("*.py") if shipped.get(path.name) != "worker/" + path.name])
         import adm_touch
-        self.assertEqual(shipped.get(adm_touch.READER.name), str(adm_touch.READER.relative_to(WORKER.parent)))
+        self.assertEqual(shipped.get(adm_touch.READER.name), adm_touch.READER.relative_to(WORKER.parent).as_posix())
         self.assertTrue(adm_touch.READER.is_file())
 
     def test_no_program_writes_into_the_signed_app(self):

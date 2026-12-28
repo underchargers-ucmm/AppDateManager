@@ -41,6 +41,11 @@ def heavy_command(command):
 
 
 def processes():
+    if sys.platform == "win32":
+        import adm_windows
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):  # shortcut: without the running time, so a hung build holds the queue until it is ended.
+            return "\n".join(f"{pid} 00:01 {command}" for pid, (_, command) in adm_windows.processes().items())
+        return ""
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         return subprocess.run(["/bin/ps", "-axo", "pid=,etime=,args="], capture_output=True, timeout=5).stdout.decode(errors="replace")
     return ""

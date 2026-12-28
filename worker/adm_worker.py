@@ -1344,6 +1344,8 @@ def finish_update(version, pending):
 
 def choose_files(multiple):
     """The Mac's own file dialog. An empty list means the owner cancelled."""
+    if adm_platform.WINDOWS:
+        return adm_platform.adm_windows.choose_files(multiple)
     script = ("set found to choose file with prompt \"Choose what to upload\"" + (" with multiple selections allowed" if multiple else "")
               + "\nif class of found is not list then set found to {found}\nset out to \"\"\nrepeat with one in found\nset out to out & POSIX path of one & linefeed\nend repeat\nreturn out")
     done = subprocess.run(["/usr/bin/osascript", "-e", script], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
@@ -2109,7 +2111,8 @@ def call(action, data):
                 raise ValueError("Close this profile's browser first")
             return profiles.remove(data["profile"], data["revision"], data.get("confirmed"))
         if action == "browser_profile_downloads":
-            subprocess.run(["/usr/bin/open", str(profiles.downloads(profiles.get(data["profile"])))], check=True, timeout=20)
+            folder = str(profiles.downloads(profiles.get(data["profile"])))
+            os.startfile(folder) if adm_platform.WINDOWS else subprocess.run(["/usr/bin/open", folder], check=True, timeout=20)
             return {"opened": True}
         if action == "web_browser_agents":
             import adm_web

@@ -9,6 +9,7 @@ import re
 import shlex
 import subprocess
 
+import adm_platform
 import adm_files
 import adm_full
 import adm_host as host
@@ -133,6 +134,9 @@ def change(project, operation, value, name=None):
 
 
 def reveal(project, value):
+    if adm_platform.WINDOWS:
+        subprocess.run(f'explorer.exe /select,"{inside(project, value)}"', timeout=15)  # Explorer reports a failure even when it works.
+        return True
     subprocess.run(["/usr/bin/open", "-R", str(inside(project, value))], check=True, timeout=15)
     return True
 

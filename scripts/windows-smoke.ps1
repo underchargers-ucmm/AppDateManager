@@ -16,7 +16,7 @@ foreach ($i in 1..60) {
     Start-Sleep 1
     if (Test-Path "$state/jobs.sqlite") {
         $answer = '{"action":"resources","data":{}}' | & $python "$app/worker/adm_worker.py" call
-        $heartbeat = & $python -c "import sqlite3,sys; r=sqlite3.connect(sys.argv[1]).execute('SELECT value FROM settings WHERE key=''worker''').fetchone(); print(r[0] if r else '')" "$state/jobs.sqlite"
+        $heartbeat = & $python -c "import sqlite3,sys; r=sqlite3.connect(sys.argv[1]).execute('SELECT value FROM settings WHERE key=?', ('worker',)).fetchone(); print(r[0] if r else 0)" "$state/jobs.sqlite"
         if ($heartbeat -match "bundle_version") { $ok = $true; break }
     }
 }

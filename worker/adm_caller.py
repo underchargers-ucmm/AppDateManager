@@ -60,7 +60,7 @@ def signed(pid, requirement):
 
 
 def program(command):
-    return os.path.basename(command.split()[0])
+    return os.path.basename((command.split() or [""])[0])
 
 
 def parents(pid, table):

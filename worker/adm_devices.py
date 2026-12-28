@@ -74,7 +74,7 @@ def discover(env):
     """Every device ADM can see. An emulator is known by its name, because its port changes between starts."""
     rows, xcrun, android = [], shutil.which("xcrun", path=env.get("PATH")), tool(env, "adb", required=False)
     if not xcrun and not android:
-        raise ValueError("Install Xcode or the Android SDK on this Mac to use test devices")
+        raise ValueError("Install the Android SDK on this computer to use test devices" if adm_platform.WINDOWS else "Install Xcode or the Android SDK on this Mac to use test devices")
     for runtime, devices in (json.loads(simctl(env, "list", "-j", "devices", "available"))["devices"] if xcrun else {}).items():
         version = RUNTIME.fullmatch(runtime)
         rows += [{"id": d["udid"], "platform": "ios", "kind": "simulator", "name": d["name"], "runtime": "iOS " + version[1].replace("-", "."),

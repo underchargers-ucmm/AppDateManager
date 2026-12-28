@@ -144,7 +144,7 @@ def mac():
     import adm_worker as worker
     darwin = sys.platform == "darwin"
     access = host.status().get("enabled") is True
-    yield "host", "ADM", "ADM may work on this Mac", "ok" if access else "todo", "" if access else "Owner host access is off.", "Turn on"
+    yield "host", "ADM", "ADM may work on this " + ("Mac" if darwin else "computer"), "ok" if access else "todo", "" if access else "Owner host access is off.", "Turn on"
     tunnel = adm_full.tunnel()
     yield "tunnel", "ADM", "Tunnel to ChatGPT is off", "todo" if tunnel else "ok", "Tasks wait while it is on." if tunnel else "", "Turn off"
     login = worker.starts_at_login()
@@ -175,7 +175,7 @@ def mac():
         path = tool(android, name, required=False) if name in ("adb", "emulator") else found(name)
         yield "tool_" + name, "Tools", title, "ok" if path else "extra" if extra else "todo", path or "Not found.", None
     free = shutil.disk_usage(ROOT).free / 1024 ** 3
-    yield "space", "Mac", "Free disk space", "ok" if free >= 15 else "todo", f"{free:.0f} GB free. Builds need {autopilot.FREE_GIB} GB.", None
+    yield "space", "Mac" if darwin else "ADM", "Free disk space", "ok" if free >= 15 else "todo", f"{free:.0f} GB free. Builds need {autopilot.FREE_GIB} GB.", None
 
 
 def project_items(db, row):
@@ -286,10 +286,10 @@ def act(item):
         host.configure(True, True, host.status()["revision"], "full_development", None)
     elif item == "tunnel":
         adm_full.set_tunnel(False, True)
-    elif sys.platform != "darwin":
-        raise ValueError("This button works on the Mac.")
     elif item == "login":
         worker.launch_agent(True)
+    elif sys.platform != "darwin":
+        raise ValueError("This button works on the Mac.")
     elif item == "claude":
         done = output("/bin/bash", "-c", INSTALL, timeout=600)
         if not done or done[0] or not autopilot.claude():

@@ -189,7 +189,7 @@ def diff(project, path, context=3):
     root = directory(project)
     with database() as db:
         base = source(db, project)["sha"]
-    env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "GIT_CONFIG_GLOBAL": os.devnull,
+    env = {**(adm_platform.adm_windows.basics() if adm_platform.WINDOWS else {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}), "GIT_CONFIG_GLOBAL": os.devnull,
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
     executable = shutil.which("git", path=env["PATH"])
     if not executable:

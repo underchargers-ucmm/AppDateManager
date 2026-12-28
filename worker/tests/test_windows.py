@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import selectors
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -193,18 +194,22 @@ class WindowsTests(unittest.TestCase):
         self.assertNotIn("error", answer, done.stderr[-2000:])
         return answer["ok"]
 
-    def test_the_worker_starts_builds_and_stops(self):
+    def build(self, files, command, artifact, seconds=90, before=lambda repo: None):
+        """One build from a commit to its kept output, by a worker that starts for it. Returns (state, detail, log)."""
         repo = self.root / "shop"
         repo.mkdir()
+        for name, text in files.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(text)
+        before(repo)
         git = lambda *words: subprocess.run(["git", "-c", "user.name=QA", "-c", "user.email=qa@example.invalid", *words], cwd=repo, check=True, capture_output=True)
         git("init", "-q", "-b", "main")
-        (repo / "build.py").write_text("print('hello from the build'); open('out.txt', 'w').write('made')\n")
         git("add", ".")
         git("commit", "-qm", "Start")
         self.env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="protocol.file.allow", GIT_CONFIG_VALUE_0="always")
         setup = ("import json,sys,adm_store as s\nwith s.database() as db:\n print(s.save_project(db, {'name':'Shop','repo':sys.argv[1],'adapter':'custom','branch':'main',"
-                 "'commands':{'prepare':[],'unit':[],'integration':[],'ui':[],'build':['python','build.py']},'artifacts':['out.txt']}))")
-        project = subprocess.run([sys.executable, "-c", setup, str(repo)], cwd=WORKER, env=self.env, capture_output=True, text=True)
+                 "'commands':{'prepare':[],'unit':[],'integration':[],'ui':[],'build':json.loads(sys.argv[2])},'artifacts':[sys.argv[3]]})['id'])")
+        project = subprocess.run([sys.executable, "-c", setup, str(repo), json.dumps(command), artifact], cwd=WORKER, env=self.env, capture_output=True, text=True)
         self.assertEqual(project.returncode, 0, project.stderr[-2000:])
         project = project.stdout.strip()
         try:
@@ -217,11 +222,52 @@ class WindowsTests(unittest.TestCase):
                     row = db.execute("SELECT state, detail FROM jobs WHERE id=?", (job,)).fetchone()
                     log = "\n".join(r[0] for r in db.execute("SELECT message FROM logs WHERE job=? ORDER BY id", (job,)))
                 return row[0] not in ("queued", "running") and (*row, log)
-            state, detail, log = until(ended, 90) or ("still running", "", "")
-            self.assertEqual(state, "success", detail + "\n" + log + "\n" + "".join(p.read_text(errors="replace")[-3000:] for p in (self.root / "state").glob("*.log")))
-            self.assertIn("hello from the build", log)
+            state, detail, log = until(ended, seconds) or ("still running", "", "")
+            return state, detail, log + "\n" + "".join(p.read_text(errors="replace")[-3000:] for p in (self.root / "state").glob("*.log"))
         finally:
             self.call("worker_stop")
+
+    def kept(self, end):
+        return [path for path in (self.root / "state/artifacts").rglob("*") if path.is_file() and path.name.endswith(end)]
+
+    def test_the_worker_starts_builds_and_stops(self):
+        state, detail, log = self.build({"build.py": "print('hello from the build'); open('out.txt', 'w').write('made')\n"}, ["python", "build.py"], "out.txt")
+        self.assertEqual(state, "success", detail + "\n" + log)
+        self.assertIn("hello from the build", log)
+        self.assertEqual([path.read_text() for path in self.kept("out.txt")], ["made"])
+
+    def test_a_failing_build_is_not_a_success(self):
+        state, detail, _ = self.build({"build.py": "open('out.txt', 'w').write('made'); raise SystemExit(4)\n"}, ["python", "build.py"], "out.txt")
+        self.assertEqual((state, "exit 4" in detail), ("failed", True), detail)
+
+    @unittest.skipUnless(os.environ.get("ANDROID_HOME") and shutil.which("gradle"), "needs the Android SDK and Gradle")
+    def test_an_android_app_is_built_and_its_apk_read(self):
+        import adm_android as android
+        platform = max(int(path.name.split("-")[1]) for path in pathlib.Path(os.environ["ANDROID_HOME"], "platforms").glob("android-*") if path.name.split("-")[1].isdecimal())
+        files = {"settings.gradle": "pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\ndependencyResolutionManagement { repositories { google(); mavenCentral() } }\ninclude ':app'\n",
+                 "build.gradle": "plugins { id 'com.android.application' version '8.13.0' apply false }\n", ".gitignore": ".gradle/\nbuild/\n", ".gitattributes": "gradlew.bat -text\n",
+                 "app/build.gradle": "plugins { id 'com.android.application' }\nandroid { namespace 'com.example.shop'; compileSdk %d; defaultConfig { applicationId 'com.example.shop'; minSdk 26; versionCode 7; versionName '1.7' } }\n" % platform,
+                 "app/src/main/AndroidManifest.xml": '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="Shop"/></manifest>\n'}
+        wrapper = lambda repo: subprocess.run([shutil.which("gradle"), "wrapper", "--gradle-version", "8.13", "-p", str(self.wrapper_folder(repo)), "--no-daemon", "-q"], check=True, timeout=240)
+        state, detail, log = self.build(files, ["./gradlew", "assembleDebug", "--no-daemon", "--console=plain"], "app/build/outputs/apk/debug/app-debug.apk", 700, lambda repo: (wrapper(repo), self.take_wrapper(repo)))
+        self.assertEqual(state, "success", detail + "\n" + log[-6000:])
+        apk, = self.kept(".apk")
+        for name in ("adb", "aapt2", "apksigner", "emulator"):
+            self.assertTrue(android.tool(os.environ, name, required=False) or name == "emulator", name)
+        shown = subprocess.run([android.tool(os.environ, "aapt2"), "dump", "badging", str(apk)], capture_output=True, text=True).stdout
+        self.assertIn("name='com.example.shop' versionCode='7'", shown)
+
+    def wrapper_folder(self, repo):
+        """Made in an empty project, so that making it does not already build the app."""
+        folder = self.root / "wrapper"
+        folder.mkdir()
+        (folder / "settings.gradle").write_text("")
+        return folder
+
+    def take_wrapper(self, repo):
+        shutil.copytree(self.root / "wrapper/gradle", repo / "gradle")
+        for name in ("gradlew", "gradlew.bat"):
+            shutil.copy(self.root / "wrapper" / name, repo / name)
 
 
 if __name__ == "__main__":

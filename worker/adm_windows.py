@@ -71,6 +71,22 @@ def killpg(pid, sig):
                    timeout=20, creationflags=NO_WINDOW)
 
 
+def basics():
+    """What a program on Windows needs around it to start, and nothing private."""
+    return {name: os.environ[name] for name in ("PATH", "PATHEXT", "SystemRoot", "SystemDrive", "ComSpec", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+                                                "ProgramData", "ProgramFiles") if name in os.environ}
+
+
+def choose_files(multiple):
+    """The file dialog of Windows. An empty list means the owner cancelled."""
+    script = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; "
+              f"$d.Title='Choose what to upload'; $d.Multiselect=${str(bool(multiple)).lower()}; "
+              "if($d.ShowDialog((New-Object System.Windows.Forms.Form -Property @{TopMost=$true})) -eq 'OK'){$d.FileNames}")
+    done = subprocess.run([system(r"WindowsPowerShell\v1.0\powershell.exe"), "-NoProfile", "-STA", "-Command", script], stdin=subprocess.DEVNULL, capture_output=True,
+                          timeout=600, creationflags=NO_WINDOW)
+    return done.stdout.decode("utf-8-sig").splitlines() if done.returncode == 0 else []
+
+
 def system(name):
     return str(pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / name)
 
@@ -95,8 +111,9 @@ def new_job():
 
 def supervise(parent, argv):
     """What adm_process.guard does on a Mac: run one program, and end it with everything it started when the parent is gone."""
-    supervise.job = new_job()
-    win32job.AssignProcessToJobObject(supervise.job, win32api.GetCurrentProcess())
+    job = new_job()
+    win32job.AssignProcessToJobObject(job, win32api.GetCurrentProcess())
+    job.Detach()  # Windows closes it after this program has given its exit code. Python would do that before, and lose the code.
     try:
         watched, child = handle_of(parent), subprocess.Popen(program(argv))
     except (OSError, ValueError, pywintypes.error) as error:
@@ -371,9 +388,9 @@ def open_file(path, flags, mode=0o777, *, dir_fd=None):
     if flags & os.O_DIRECTORY or not flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT) and os.path.isdir(path):
         if not os.path.isdir(path):
             raise (NotADirectoryError(errno.ENOTDIR, "Not a folder", str(path)) if os.path.exists(path) else FileNotFoundError(errno.ENOENT, "No such folder", str(path)))
-        try:  # Nobody can move or replace the folder while this stays open, so its path keeps meaning the same folder.
+        try:  # 0x00200000: the link itself, not where it leads. Nobody can move or replace the folder while this stays open, so its path keeps meaning the same folder.
             handle = win32file.CreateFile(os.path.abspath(path), win32con.GENERIC_READ, win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE, None, win32con.OPEN_EXISTING,
-                                          win32con.FILE_FLAG_BACKUP_SEMANTICS | win32con.FILE_FLAG_OPEN_REPARSE_POINT, None)
+                                          win32con.FILE_FLAG_BACKUP_SEMANTICS | 0x00200000, None)
         except pywintypes.error as error:
             raise PermissionError(errno.EACCES, error.strerror, str(path)) from None
         if flags & os.O_NOFOLLOW and linked(path):
