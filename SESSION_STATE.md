@@ -1,8 +1,8 @@
 # Repository Session State
 
-## 0.9.2 Device Lab repairs, source only · 2026-12-28
+## 0.9.2 installed, Device Lab repairs · 2026-12-28
 
-- Local commit on overnight-repair, not pushed and not installed. Installed is 0.9.1. The list of changes is in CHANGELOG.md.
+- Installed on the owner's Mac on 2026-12-28 at 11:32 as 0.9.2 (e1eb985), on main and on feat/control-center-phase1. The list of changes is in CHANGELOG.md.
 - Asked for by the owner: try touch, input, rotation and recording on a spare device, not on those of TSKR or TRIF. Done through the real MCP tools in a throwaway ADM, on a simulator (iPhone 17, iOS 27.2) and an emulator (Pixel 9, Android 17) made for this and deleted afterwards.
 - Cause of the Android access that came and went: "uiautomator dump" needs a second without any change and gives up on screens that never rest. worker/android/ScreenTree.java reads the screen twice and answers when both times show the same fields. Build it with scripts/build-screen-tree.sh after a change. The old command is still used when the reader fails.
 - Seen on the devices: Android typing 8 of 8, scroll, rotation both ways, recordings of 28 and 70 s. iPhone touch, typing, keys, Home, rotation both ways (Safari; Settings does not turn), recordings of 5 and 25 s.

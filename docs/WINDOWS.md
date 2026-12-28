@@ -18,7 +18,7 @@ A separate ADM on the PC, with its own projects, records and keys. It shares not
 | Commands and builds by AI, inside macOS's sandbox | **Refused.** Windows has no such wall yet, and without it an AI's command could read ADM's records and keys |
 | Claude and ChatGPT are recognised by their signature | Every connection is "unknown", which gets the fewest rights |
 | iPhone simulators, iOS builds, signing on the Mac | Not possible: they need Xcode |
-| Browser page, Terminal.app windows, ADM updating itself from source | Not on Windows yet |
+| Terminal.app windows, ADM updating itself from source, the tunnel to ChatGPT | Not on Windows yet. A new installer replaces the old version and keeps the records |
 
 ## Known limits
 

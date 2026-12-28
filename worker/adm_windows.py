@@ -77,6 +77,11 @@ def basics():
                                                 "ProgramData", "ProgramFiles") if name in os.environ}
 
 
+def stay_awake(on):
+    """Only for the thread that asks, and only until its program ends."""
+    kernel.SetThreadExecutionState(0x80000001 if on else 0x80000000)
+
+
 def own_input():
     """The input of this program, moved to a number that no program it starts can get. Windows lets one thread at a time use a pipe,
     so a program that inherits an input which is being read hangs as soon as it starts."""

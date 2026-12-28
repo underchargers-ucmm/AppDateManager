@@ -3,6 +3,7 @@ import contextlib
 import json
 import os
 import pathlib
+import re
 import selectors
 import shutil
 import subprocess
@@ -195,7 +196,7 @@ class WindowsTests(unittest.TestCase):
         self.assertNotIn("error", answer, done.stderr[-2000:])
         return answer["ok"]
 
-    def build(self, files, command, artifact, seconds=90, before=lambda repo: None):
+    def build(self, files, command, artifact, seconds=90, before=lambda repo: None, extra=None):
         """One build from a commit to its kept output, by a worker that starts for it. Returns (state, detail, log)."""
         repo = self.root / "shop"
         repo.mkdir()
@@ -209,8 +210,8 @@ class WindowsTests(unittest.TestCase):
         git("commit", "-qm", "Start")
         self.env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="protocol.file.allow", GIT_CONFIG_VALUE_0="always")
         setup = ("import json,sys,adm_store as s\nwith s.database() as db:\n print(s.save_project(db, {'name':'Shop','repo':sys.argv[1],'adapter':'custom','branch':'main',"
-                 "'commands':{'prepare':[],'unit':['python','-c','pass'],'integration':[],'ui':[],'build':json.loads(sys.argv[2])},'artifacts':[sys.argv[3]]})['id'])")
-        project = subprocess.run([sys.executable, "-c", setup, str(repo), json.dumps(command), artifact], cwd=WORKER, env=self.env, capture_output=True, text=True)
+                 "'commands':{'prepare':[],'unit':['python','-c','pass'],'integration':[],'ui':[],'build':json.loads(sys.argv[2])},'artifacts':[sys.argv[3]],**json.loads(sys.argv[4])})['id'])")
+        project = subprocess.run([sys.executable, "-c", setup, str(repo), json.dumps(command), artifact, json.dumps(extra or {})], cwd=WORKER, env=self.env, capture_output=True, text=True)
         self.assertEqual(project.returncode, 0, project.stderr[-2000:])
         project = project.stdout.strip()
         try:
@@ -240,6 +241,13 @@ class WindowsTests(unittest.TestCase):
         code = ("import json,sys,adm_shell\ntry: print(adm_shell.request('list', {'project': '', 'host': True, 'full': True}, {'source': 'mcp', 'app': 'claude'}))\n"
                 "except ValueError as error: print('REFUSED', error)")
         self.assertIn("REFUSED", subprocess.run([sys.executable, "-c", code], cwd=WORKER, env=self.env, capture_output=True, text=True).stdout)
+
+    @unittest.skipUnless(os.environ.get("GITHUB_ACTIONS"), "opens a window of the real Chrome")
+    def test_the_owners_chrome_opens(self):
+        import adm_ai_bridge as bridge
+        running = lambda: any("--profile-directory=Default" in command for _, command in adm_platform.adm_windows.processes().values())
+        bridge.launch_chrome("Default", "about:blank")
+        self.assertTrue(until(running, 20))
 
     def test_an_ai_connection_answers(self):
         code = "import faulthandler,runpy,sys; faulthandler.dump_traceback_later(25); sys.argv=['mcp_server.py']; sys.path.insert(0, '.'); runpy.run_path('mcp_server.py', run_name='__main__')"
@@ -280,8 +288,14 @@ class WindowsTests(unittest.TestCase):
                  "build.gradle": "plugins { id 'com.android.application' version '8.13.0' apply false }\n", ".gitignore": ".gradle/\nbuild/\n", ".gitattributes": "gradlew.bat -text\n",
                  "app/build.gradle": "plugins { id 'com.android.application' }\nandroid { namespace 'com.example.shop'; compileSdk %d; defaultConfig { applicationId 'com.example.shop'; minSdk 26; versionCode 7; versionName '1.7' } }\n" % platform,
                  "app/src/main/AndroidManifest.xml": '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="Shop"/></manifest>\n'}
+        store_file, words = self.root / "test.jks", "made-for-this-check"
+        subprocess.run(["keytool", "-genkeypair", "-keystore", str(store_file), "-storepass", words, "-keypass", words, "-alias", "check", "-keyalg", "RSA", "-dname", "CN=Check"],
+                       check=True, capture_output=True)
+        shown = subprocess.run(["keytool", "-list", "-v", "-keystore", str(store_file), "-storepass", words], capture_output=True, text=True).stdout
+        pins = {"package": "com.example.shop", **{key: re.search(name + r": ([0-9A-F:]+)", shown)[1] for key, name in (("sha1", "SHA1"), ("sha256", "SHA256"))}}
+        files["app/build.gradle"] += ("android { signingConfigs { debug { storeFile file('%s'); storePassword '%s'; keyAlias 'check'; keyPassword '%s' } } }\n" % (store_file.as_posix(), words, words))
         wrapper = lambda repo: subprocess.run([shutil.which("gradle"), "wrapper", "--gradle-version", "8.13", "-p", str(self.wrapper_folder(repo)), "--no-daemon", "-q"], check=True, timeout=240)
-        state, detail, log = self.build(files, ["./gradlew", "assembleDebug", "--no-daemon", "--console=plain"], "app/build/outputs/apk/debug/app-debug.apk", 700, lambda repo: (wrapper(repo), self.take_wrapper(repo)))
+        state, detail, log = self.build(files, ["./gradlew", "assembleDebug", "--no-daemon", "--console=plain"], "app/build/outputs/apk/debug/app-debug.apk", 700, lambda repo: (wrapper(repo), self.take_wrapper(repo)), {"android": pins})
         self.assertEqual(state, "success", detail + "\n" + log[-6000:])
         apk, = self.kept(".apk")
         for name in ("adb", "aapt2", "apksigner", "emulator"):

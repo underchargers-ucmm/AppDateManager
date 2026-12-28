@@ -123,6 +123,8 @@ def keep_policy(db, project, before, after):
 
 
 def chrome_root():
+    if sys.platform == "win32":
+        return pathlib.Path(os.environ["LOCALAPPDATA"]) / "Google/Chrome/User Data"
     return pathlib.Path.home() / "Library/Application Support/Google/Chrome"
 
 
@@ -155,6 +157,12 @@ def chrome_profiles():
 
 def launch_chrome(ident, *addresses):
     """Normal Chrome singleton handoff: a window of this profile, also when Chrome is open. No copied session, debug listener or cookie reads."""
+    if sys.platform == "win32":
+        import adm_windows
+        if not (program := adm_windows.chrome()):
+            raise ValueError("Install Google Chrome on this PC.")
+        subprocess.Popen([program, "--profile-directory=" + ident, *addresses], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
     if sys.platform != "darwin" or not pathlib.Path(CHROME).parents[2].is_dir():
         raise ValueError("Install Google Chrome on the ADM Mac.")
     subprocess.Popen([CHROME, "--profile-directory=" + ident, *addresses], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

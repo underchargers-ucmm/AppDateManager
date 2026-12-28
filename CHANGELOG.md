@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.9.2 — Device Lab reads screens that never rest (not installed yet)
+## Next — ADM on Windows (source only, no release)
+
+- ADM can be built as a Windows app with its own installer, projects, records and keys. What works there, and what does not, is in docs/WINDOWS.md.
+- An AI's commands and builds are refused on Windows, because nothing there keeps them away from ADM's records and keys yet.
+- On a Mac nothing changes.
+
+## 0.9.2 — Device Lab reads screens that never rest (installed on the owner's Mac)
 
 - Android: ADM can read and use a screen with a clock or a countdown. Android's own command waits for a second without any change and gave up after 36 seconds. ADM now uses its own small reader (worker/android). Fields with passwords still stop an agent, and a screen that is really changing is still refused. Each step is also about twice as fast.
 - A recording can be stopped on any screen. Before, it could not be stopped while the screen moved or showed something private.

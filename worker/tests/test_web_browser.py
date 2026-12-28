@@ -566,7 +566,7 @@ class BrowserTests(unittest.TestCase):
         self.title("Shop")
 
     def test_the_helper_serves_one_browser_to_separate_processes(self):
-        with patch.dict(os.environ, {"ADM_DATA_DIR": str(self.root), "ADM_CHROME": str(self.root / "chrome"), "HOME": str(self.root / "home")}), \
+        with patch.dict(os.environ, {"ADM_DATA_DIR": str(self.root), "ADM_CHROME": web.binary(), "HOME": str(self.root / "home")}), \
                 patch.object(live, "SOCKET", self.root / "live.sock"):
             view = live.request("browser", self.project, "open", {"url": self.url})
             try:

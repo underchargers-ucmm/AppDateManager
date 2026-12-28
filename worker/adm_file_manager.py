@@ -192,7 +192,7 @@ def browse(project, actor, root_id, path='', after='', limit=100):
             rel = '/'.join((*parts, entry.name))
             try:
                 components(rel)
-                info = entry.stat(follow_symlinks=False)
+                info = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)  # entry.stat() has no volume on Windows.
                 if info.st_dev != row['dev']:
                     continue
                 if stat.S_ISDIR(info.st_mode):

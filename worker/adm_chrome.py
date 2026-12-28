@@ -88,7 +88,7 @@ def windows():
         sites = setting(db, SITES, {})
     known, linked = {item["id"] for item in profiles}, connected()
     profiles = [{**item, "sites": sites.get(item["id"], []), "connected": item["id"] in linked} for item in profiles]
-    return {"waiting": None in linked, "installed": pathlib.Path(bridge.CHROME).is_file(), "profiles": profiles,
+    return {"waiting": None in linked, "installed": bool(adm_platform.adm_windows.chrome()) if adm_platform.WINDOWS else pathlib.Path(bridge.CHROME).is_file(), "profiles": profiles,
             "projects": sorted(({"id": row["id"], "name": row["name"], "profile": chosen.get(row["id"]) if chosen.get(row["id"]) in known else None}
                                 for row in rows), key=lambda row: row["name"].casefold())}
 
@@ -160,12 +160,11 @@ def setup(ident, step, site=""):
     """folder: show the extension, to drag it into Chrome. link: tell the extension there which profile it is in, or let the owner allow a website in Chrome."""
     import adm_ai_bridge as bridge
     bridge.existing_chrome_profile(ident)
+    if adm_platform.WINDOWS:
+        raise ValueError("ADM's Chrome extension works only on a Mac for now. You can open your Chrome windows here.")
     if step == "folder":
         install(bridge.chrome_root())
-        if adm_platform.WINDOWS:
-            subprocess.run(f'explorer.exe /select,"{ROOT / "chrome-extension"}"', timeout=20)  # Explorer reports a failure even when it works.
-        else:
-            subprocess.run(["/usr/bin/open", "-R", str(ROOT / "chrome-extension")], check=True, timeout=20)
+        subprocess.run(["/usr/bin/open", "-R", str(ROOT / "chrome-extension")], check=True, timeout=20)
     elif step == "link":
         if not until(lambda: {ident, None} & connected().keys(), 1):  # The page opens only after the extension has started.
             bridge.launch_chrome(ident)

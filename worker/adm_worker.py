@@ -871,6 +871,8 @@ def process(job, lock_fd):
         if prevent_sleep and sys.platform == "darwin":
             sleeper = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())], stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL)
+        if prevent_sleep and adm_platform.WINDOWS:
+            adm_platform.adm_windows.stay_awake(True)
         import adm_resources
         with adm_resources.measured(project["id"], job["kind"]):
             detail = execute(job, runner, project, request)
@@ -893,6 +895,8 @@ def process(job, lock_fd):
     finally:
         if runner.credential_files:
             shutil.rmtree(runner.credential_files[0].parent, ignore_errors=True)
+        if adm_platform.WINDOWS:
+            adm_platform.adm_windows.stay_awake(False)
         if sleeper:
             sleeper.terminate()
             sleeper.wait()
