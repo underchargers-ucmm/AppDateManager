@@ -12,6 +12,7 @@
 - The handoff shows its age, what finished since, and the installed ADM. When a note names no source, ADM no longer says that it is up to date.
 - The audit check says in words that old gaps are not new damage. Settings requests say what happens next.
 - Fixed: a test run could replace the file of the login service of the installed ADM. A run with its own data now never touches it.
+- Fixed: after a restart of the Mac, the ADM app moved the login service to the first python3 on the Mac. Without the MCP package there, the next update failed its health check and went back.
 - Fixed: simulators were also listed as real iPhones. A tunnel with several sessions could not continue after an update.
 
 ## 0.9.0 — Trusted Agent Mode (installed on the owner's Mac)

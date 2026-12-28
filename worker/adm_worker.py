@@ -1112,6 +1112,20 @@ def launchctl(*args):
     return subprocess.run(["/bin/launchctl", *args], capture_output=True, timeout=10, check=False)
 
 
+def service_python():
+    """The Python of the login service. The desktop app starts with the first python3 it finds, often one without the MCP package;
+    the service must not move there, because an update checks ADM's MCP server with it."""
+    choices = [sys.executable]
+    with contextlib.suppress(OSError, ValueError, LookupError, TypeError, plistlib.InvalidFileException):
+        choices.insert(0, plistlib.loads(launch_agent_path().read_bytes())["ProgramArguments"][0])
+    choices += [str(pathlib.Path.home() / place / "bin/python") for place in (".venvs/adm-qa", ".adm-mcp")]
+    for choice in choices:
+        with contextlib.suppress(OSError, TypeError, subprocess.SubprocessError):
+            if not subprocess.run([choice, "-c", "import mcp"], stdin=subprocess.DEVNULL, capture_output=True, timeout=20).returncode:
+                return choice
+    return sys.executable
+
+
 def launch_agent(enable, *, remove=True):
     if sys.platform != "darwin":
         raise ValueError("Login automation requires macOS launchd")
@@ -1129,7 +1143,7 @@ def launch_agent(enable, *, remove=True):
         return
     data = {
         "Label": LABEL, "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
-        "ProgramArguments": [sys.executable, str(HERE / "adm_worker.py"), "worker", "--wait-lock"],
+        "ProgramArguments": [service_python(), str(HERE / "adm_worker.py"), "worker", "--wait-lock"],
         "EnvironmentVariables": {"PATH": configured_env()["PATH"], "ADM_DATA_DIR": str(ROOT)},
     }
     if path.is_file() and loaded.returncode == 0:

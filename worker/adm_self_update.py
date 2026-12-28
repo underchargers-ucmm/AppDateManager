@@ -139,15 +139,6 @@ def lock_held(path):
     return adm_recover.lock_held(path)
 
 
-def worker_python():
-    """The interpreter the login worker already uses, so updates never move it to another Python."""
-    with contextlib.suppress(OSError, ValueError, IndexError, plistlib.InvalidFileException):
-        arguments = plistlib.loads(worker.launch_agent_path().read_bytes())["ProgramArguments"]
-        if os.access(arguments[0], os.X_OK):
-            return arguments[0]
-    return sys.executable
-
-
 def rename_swap(first, second):
     """Atomically exchange two paths on APFS; fall back to two renames elsewhere."""
     if sys.platform == "darwin":
@@ -471,7 +462,7 @@ class Run:
         import adm_host
         options = self.options
         previous = installed_version(self.app)
-        self.journal = {"python": worker_python()}
+        self.journal = {"python": worker.service_python()}
         try:
             if options["mode"] == "rollback":
                 backups = sorted((folder() / "backups").glob("*/AppDateManager.app"), key=lambda p: p.stat().st_mtime)

@@ -121,6 +121,28 @@ class LoginServiceTests(Isolated):
                 host.restart_service("p", "worker")
             fallback.assert_called_once()
 
+    def test_the_service_never_moves_to_a_python_that_cannot_check_an_update(self):
+        plist = self.root / "worker.plist"
+
+        def python(name, usable):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"#!/bin/sh\nexit {0 if usable else 1}\n")
+            path.chmod(0o755)
+            return str(path)
+        bare, good, venv = python("homebrew/python3", False), python("good/python", True), python(".adm-mcp/bin/python", True)
+        launchctl = unittest.mock.Mock(return_value=unittest.mock.Mock(returncode=0, stdout=b""))
+        with patch.object(worker, "launch_agent_path", return_value=plist), patch.object(worker.sys, "executable", bare), patch.object(worker.sys, "platform", "darwin"), \
+                patch.object(worker.pathlib.Path, "home", return_value=self.root), patch.object(worker, "DEFAULT_ROOT", worker.ROOT), patch.object(worker, "launchctl", launchctl):
+            for before, after in ((good, good), (bare, venv), (str(self.root / "gone"), venv), (None, venv)):
+                with self.subTest(before=before):
+                    plist.unlink(missing_ok=True)
+                    if before:
+                        plist.write_bytes(worker.plistlib.dumps({"ProgramArguments": [before, "adm_worker.py"]}))
+                    worker.launch_agent(True)  # What the desktop app does after a restart of the Mac.
+                    self.assertEqual(worker.plistlib.loads(plist.read_bytes())["ProgramArguments"][0], after)
+                    self.assertEqual(worker.service_python(), after)
+
     def test_reload_waits_for_the_active_job(self):
         plist = self.root / "worker.plist"
         plist.write_text("synthetic")
