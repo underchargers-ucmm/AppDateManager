@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.2 — Device Lab reads screens that never rest (not installed yet)
+
+- Android: ADM can read and use a screen with a clock or a countdown. Android's own command waits for a second without any change and gave up after 36 seconds. ADM now uses its own small reader (worker/android). Fields with passwords still stop an agent, and a screen that is really changing is still refused. Each step is also about twice as fast.
+- A recording can be stopped on any screen. Before, it could not be stopped while the screen moved or showed something private.
+- iPhone simulator: starting it now waits until iOS is up, so the next step no longer fails with "The device did not respond".
+- iPhone simulator: right after Home, a touch could still land on the Home screen, because iOS names the closing app for a moment. ADM now waits for that.
+
 ## 0.9.1 — Questions, builds and connections that recover (installed on the owner's Mac)
 
 - Questions to ChatGPT: the limit can be up to 2,000 in 24 hours for each project. ADM shows how many are left and when the next place opens. A new limit alone no longer closes open questions.

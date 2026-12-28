@@ -44,6 +44,8 @@ elif command == "io":
     pathlib.Path(rest[-1]).write_bytes(bytes.fromhex(os.environ["FAKE_PNG"]))
 elif command == "ui":
     device["appearance"] = rest[2]
+elif command == "bootstatus":
+    assert device["state"] == "Booted"
 elif command != "terminate":
     sys.exit("unexpected " + command)
 new = home.with_name(f"{home.name}.{os.getpid()}")

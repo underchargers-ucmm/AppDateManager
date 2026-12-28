@@ -36,6 +36,7 @@ elif "dumpsys activity" in text: print("topResumedActivity=ActivityRecord{{1 u0 
 elif "dumpsys window" in text: print("mCurrentFocus=Window{{1 u0 " + state["front"] + "/.Main}}")
 elif "input tap" in text and state.get("offline", 0) > 0:
     (home / "adb.json").write_text(json.dumps(dict(state, offline=state["offline"] - 1))); print(state.get("said", "adb: device offline"), file=sys.stderr); sys.exit(1)
+elif "app_process" in text: print(state.get("reader", "Error: could not find class"))
 elif "uiautomator dump" in text:
     if state.get("restless", 0) > 0: (home / "adb.json").write_text(json.dumps(dict(state, restless=state["restless"] - 1))); print("ERROR: could not get idle state."); (home / "dumped").unlink(missing_ok=True)
     else: (home / "dumped").touch()
@@ -87,7 +88,10 @@ class Api(http.server.BaseHTTPRequestHandler):
         if path == "/window/rect": return self.reply({{"x": 0, "y": 0, "width": 402, "height": 874}})
         if path == "/element/active": return self.reply({{"element-id": "e9"}}) if state["focused"] else self.reply({{"error": "no such element"}}, 404)
         if path == "/elements": return self.reply([{{"id": "x"}}] if state["secure"] else [])
-        if path == "/execute/sync" and "activeAppInfo" in body["script"]: return self.reply({{"bundleId": state["front"]}})
+        if path == "/execute/sync" and "pressButton" in body["script"]: (home / "ios.json").write_text(json.dumps(dict(state, closing=3)))
+        if path == "/execute/sync" and "activeAppInfo" in body["script"]:
+            left = state.get("closing"); (home / "ios.json").write_text(json.dumps(dict(state, closing=left - 1))) if left else None
+            return self.reply({{"bundleId": "com.apple.springboard" if left == 0 else state["front"]}})
         self.reply(None)
     do_GET = do_POST = do_DELETE = handle_any
 http.server.ThreadingHTTPServer(("127.0.0.1", port), Api).serve_forever()
@@ -188,6 +192,26 @@ class AndroidTests(Case):
                                                  ["text", "'it'\"'\"'s%s$(reboot)%s100%'"], ["keyevent", "66"], ["keyevent", "4"]])
         with self.assertRaisesRegex(ValueError, "basic letters"):
             self.do("type", text="Añá")
+
+    def test_a_screen_with_a_clock_is_read_and_a_recording_can_always_be_stopped(self):
+        """Android's own command waits for a second in which nothing changes. A countdown never gives it that second."""
+        page = '<hierarchy><node text="Ends in 09:%d" class="android.widget.TextView" resource-id="" content-desc="" password="%s" bounds="[0,10][100,30]"/></hierarchy>'
+        devices.set_agents(self.shop, True)
+        self.android(restless=99, reader=page % (58, "false"))
+        self.do("open", agent=True)
+        self.assertIn("Ends in 09:58", self.do("texts", agent=True)["text"])
+        self.do("click", agent=True, x=10, y=20)
+        self.assertFalse(any("dump" in c for c in self.calls("adb")))
+        pushed = [c for c in self.calls("adb") if c[1] == "push"]
+        self.assertEqual(len(pushed), 1)  # Once for each opened screen.
+        self.do("record", agent="always", on=True)
+        for shown, said in ((page % (57, "true"), "password"), ("MOVING", "still moving")):
+            self.android(restless=99, reader=shown)
+            with self.assertRaisesRegex(ValueError, said):
+                self.do("click", agent=True, x=10, y=20)
+        self.assertTrue(self.do("record", agent="always", on=False)["saved"])
+        self.do("close")
+        self.assertIn(["emulator-5584", "shell", "rm", "-f", pushed[0][3]], self.calls("adb"))
 
     def test_video_is_used_when_ffmpeg_is_there_and_restarts_when_the_screen_turns(self):
         (self.root / "bin/ffmpeg").write_text("#!/bin/bash\nwhile true; do printf '\\xff\\xd8video\\xff\\xd9'; sleep .05; done\n")
@@ -369,6 +393,9 @@ class IphoneTests(Case):
         self.do("rotate", fake.TWO, orientation="landscape")
         self.do("button", fake.TWO, name="home")
         calls = self.calls("appium")
+        devices.set_agents(self.shop, True)
+        with self.assertRaisesRegex(ValueError, "another app"):  # Also right after Home, while iOS still names the app that is closing.
+            self.do("click", fake.TWO, agent=True, x=1, y=1)
         caps = next(b for m, p, b in calls if p == "/session")["capabilities"]["alwaysMatch"]
         self.assertEqual((caps["appium:udid"], caps["appium:noReset"], caps["appium:shutdownOtherSimulators"]), (fake.TWO, True, False))
         # Another project's Appium builds its helper in Xcode's shared folder. ADM never rebuilds it there.

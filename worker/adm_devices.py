@@ -372,6 +372,10 @@ def operate(project, action, identifier, fields, env, agent=False, authorize=Non
             with database() as db:
                 db.execute("BEGIN IMMEDIATE")
                 put_setting(db, STARTED, {**setting(db, STARTED, {}), identifier: boot})
+            try:  # "boot" answers at once. Until iOS is really up, the next step would only hear that the device does not respond.
+                simctl(env, "bootstatus", identifier, timeout=WAIT)
+            except ValueError:
+                ready = False
     else:
         with database() as db:
             if not ours(db, device):
@@ -380,4 +384,4 @@ def operate(project, action, identifier, fields, env, agent=False, authorize=Non
             simctl(env, "shutdown", identifier, timeout=60)
         else:
             adb(env, device["serial"], "emu", "kill")
-    return {"performed": action, "device": identifier, **({} if ready else {"ready": False, "next": "Android is still starting. Look again with get_devices."})}
+    return {"performed": action, "device": identifier, **({} if ready else {"ready": False, "next": "The device is still starting. Wait a moment, then try the next step."})}

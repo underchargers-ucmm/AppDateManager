@@ -1,9 +1,19 @@
 # Repository Session State
 
+## 0.9.2 Device Lab repairs, source only · 2026-12-28
+
+- Local commit on overnight-repair, not pushed and not installed. Installed is 0.9.1. The list of changes is in CHANGELOG.md.
+- Asked for by the owner: try touch, input, rotation and recording on a spare device, not on those of TSKR or TRIF. Done through the real MCP tools in a throwaway ADM, on a simulator (iPhone 17, iOS 27.2) and an emulator (Pixel 9, Android 17) made for this and deleted afterwards.
+- Cause of the Android access that came and went: "uiautomator dump" needs a second without any change and gives up on screens that never rest. worker/android/ScreenTree.java reads the screen twice and answers when both times show the same fields. Build it with scripts/build-screen-tree.sh after a change. The old command is still used when the reader fails.
+- Seen on the devices: Android typing 8 of 8, scroll, rotation both ways, recordings of 28 and 70 s. iPhone touch, typing, keys, Home, rotation both ways (Safari; Settings does not turn), recordings of 5 and 25 s.
+- iPhone touch starts in 81 to 108 s the first time, because Appium builds its helper, and in 24 to 35 s after that. This was not made faster.
+- Validation: 762 worker and 42 pytest tests, npm run build, cargo check. The native checks and Touch ID were not run on 0.9.2.
+- Not tested: physical phones, Android versions before 17 with the new reader.
+
 ## 0.9.1 installed, overnight repair · 2026-12-28
 
 - Installed on the owner's Mac on 2026-12-28 at 10:21 as 0.9.1 (5897df9), pushed to feat/control-center-phase1. 761 worker and 42 pytest tests, 58 native checks without Touch ID. After the install: signature valid, worker files equal to the commit, 8 of 8 record comparisons, login service running, TRIF and TSKR limits 2000, one question of each answered by ChatGPT in 19 and 36 s. Backup: ~/ADM-backup-0.9.0-20261228-101109.
-- Not tested: Device Lab touch, input, rotation and recording. Not installed on main.
+- Device Lab was not tested in this version, see 0.9.2 above. Not on main.
 
 - Asked for in the owner's message "ADM — Overnight Reliability Repair and Scheduled Installation": one push to feat/control-center-phase1 and one install from 1:00 on 2026-12-28, only when every condition holds. Work branch: overnight-repair (local). The list of changes is in CHANGELOG.md.
 - Touch ID: passed on the owner's Mac on 2026-12-27 at 23:00 with 16a22f9. The owner accepts it for 0.9.1 because adm_full.py, adm_sandbox.py and scripts/native-full-terminal.py did not change. It was not repeated on 0.9.1.

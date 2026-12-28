@@ -36,6 +36,7 @@ KEYS = {"Enter": 66, "Tab": 61, "Backspace": 67, "Delete": 112, "Escape": 111, "
         "Home": 122, "End": 123, "PageUp": 92, "PageDown": 93}
 BUTTONS = {"home": 3, "back": 4, "recents": 187}
 WATCHED = 5
+READER = pathlib.Path(__file__).resolve().parent / "android/screen-tree.jar"
 RUNNER = "Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"
 RECORDING = 180
 PRIVATE = "The owner must finish this step on the device: it shows a password field, another app or a system screen. Work on something else."
@@ -59,7 +60,7 @@ def described(elements, x, y):
 
 
 class Android:
-    input = "ready"
+    input, reader = "ready", None
 
     def __init__(self, env, device, app):
         self.env, self.serial, self.app, self.pixels, self.rotation, self.video = env, device["serial"], app, (0, 0), None, []
@@ -155,7 +156,13 @@ class Android:
         return MOVING if root is None else any(node.get("password") == "true" for node in root.iter("node"))
 
     def tree(self):
-        """What is on the screen. Android reads it only while nothing moves, so one failure says little. None after three."""
+        """What is on the screen. Android's own command gives up on a screen with a clock or a countdown, so ADM's reader goes first. None when it moves."""
+        with contextlib.suppress(ValueError, ET.ParseError):
+            if self.reader is None:
+                self.reader = f"/data/local/tmp/adm-{uuid.uuid4().hex}.jar"
+                devices.adb(self.env, self.serial, "push", str(READER), self.reader)
+            seen = devices.adb(self.env, self.serial, "exec-out", f"CLASSPATH=/system/framework/uiautomator.jar:{self.reader} app_process / ScreenTree", timeout=15)
+            return None if seen.strip() == b"MOVING" else ET.fromstring(seen)
         remote = f"/sdcard/adm-{uuid.uuid4().hex}.xml"
         try:
             for _ in range(3):
@@ -222,6 +229,10 @@ class Android:
 
     def close(self):
         self.rest()
+        if self.reader:
+            with contextlib.suppress(ValueError):
+                self.shell("rm", "-f", self.reader)
+            self.reader = None
         if self.rotation:
             for name, value in zip(("accelerometer_rotation", "user_rotation"), self.rotation):
                 with contextlib.suppress(ValueError):
@@ -359,6 +370,9 @@ class Iphone:
         if name != "home":
             raise ValueError("iPhone has only the Home action. Swipe from the left edge to go back.")
         self.ask("POST", "/execute/sync", {"script": "mobile: pressButton", "args": [{"name": "home"}]})
+        until = time.monotonic() + 3  # iOS still names the app while it closes. Without this the next touch would pass the check and land on the Home screen.
+        while self.front() == self.app and time.monotonic() < until:
+            time.sleep(.1)
 
     def rotate(self, orientation):
         try:
@@ -376,10 +390,12 @@ class Iphone:
     def describe(self, fields):
         return described(self.elements(), fields["x"], fields["y"])
 
+    def front(self):
+        return self.ask("POST", "/execute/sync", {"script": "mobile: activeAppInfo", "args": []}).get("bundleId")
+
     def private(self):
         try:
-            front = self.ask("POST", "/execute/sync", {"script": "mobile: activeAppInfo", "args": []})
-            return front.get("bundleId") != self.app or bool(self.ask("POST", "/elements", {"using": "class name", "value": "XCUIElementTypeSecureTextField"}))
+            return self.front() != self.app or bool(self.ask("POST", "/elements", {"using": "class name", "value": "XCUIElementTypeSecureTextField"}))
         except ValueError:
             if self.input != "ready":
                 raise
@@ -550,7 +566,8 @@ class Screens:
                         f"SELECT 1 FROM jobs WHERE project=? AND kind='device_lab' AND state IN {ACTIVE}", (project,)).fetchone():
                     raise ValueError("A Device Lab job is using the devices. Wait for it to finish.")
             if agent:
-                self.look(screen.driver)
+                if operation != "record" or fields["on"]:  # Stopping a recording shows nothing, and must work on any screen.
+                    self.look(screen.driver)
                 host.audit(project, "device_" + operation, device=identifier, by="agent")
             note = self.recorder and self.recorder(project, identifier, operation, fields, agent, screen.driver)
             result = self.act(screen, "enter" if agent and operation == "type" else operation, fields)
