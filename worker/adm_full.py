@@ -144,6 +144,8 @@ def configure(on, chosen, revision, confirmed):
     chosen = {project: sorted({folder(item) for item in places}) for project, places in chosen.items() if places}
     if on:
         host.require()
+        if sandbox.sys.platform == "win32":
+            raise ValueError(sandbox.NOT_ON_WINDOWS)
         if sandbox.sys.platform == "darwin":
             sandbox.require("open")
     with database() as db:

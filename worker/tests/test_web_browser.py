@@ -23,7 +23,7 @@ import adm_profiles as profiles
 import adm_store as store
 import adm_web as web
 
-CHROME = shutil.which("google-chrome") or (web.MAC_CHROME if os.path.exists(web.MAC_CHROME) else None)
+CHROME = web.adm_platform.WINDOWS and web.adm_platform.adm_windows.chrome() or shutil.which("google-chrome") or (web.MAC_CHROME if os.path.exists(web.MAC_CHROME) else None)
 PAGES = {
     "/": """<title>Shop</title><button onclick="document.title='Clicked';console.log('clicked');console.log('token=SYNTHETIC-FIXTURE-NOT-A-SECRET')">Order</button>
         <input aria-label="Name" oninput="document.title='Name '+this.value"><a href="/next" target="_blank">Details</a>

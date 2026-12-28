@@ -22,6 +22,7 @@ import urllib.parse
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
+import adm_platform
 from adm_store import ROOT
 
 NAME, EXTENSION = "com.underchargers.adm", "mkepplmomocdlamajfloidcagfmmaine"  # The ID follows from "key" in the extension's manifest.
@@ -161,7 +162,10 @@ def setup(ident, step, site=""):
     bridge.existing_chrome_profile(ident)
     if step == "folder":
         install(bridge.chrome_root())
-        subprocess.run(["/usr/bin/open", "-R", str(ROOT / "chrome-extension")], check=True, timeout=20)
+        if adm_platform.WINDOWS:
+            subprocess.run(f'explorer.exe /select,"{ROOT / "chrome-extension"}"', timeout=20)  # Explorer reports a failure even when it works.
+        else:
+            subprocess.run(["/usr/bin/open", "-R", str(ROOT / "chrome-extension")], check=True, timeout=20)
     elif step == "link":
         if not until(lambda: {ident, None} & connected().keys(), 1):  # The page opens only after the extension has started.
             bridge.launch_chrome(ident)

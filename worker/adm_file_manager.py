@@ -73,7 +73,7 @@ def root_fd(path):
     if not path.is_absolute():
         raise ValueError('Choose an absolute folder locally')
     with contextlib.ExitStack() as stack:
-        fd = os.open('/', files.DIR_FLAGS)
+        fd = os.open(path.anchor, files.DIR_FLAGS)
         stack.callback(os.close, fd)
         for part in path.parts[1:]:
             fd = os.open(part, files.DIR_FLAGS, dir_fd=fd)

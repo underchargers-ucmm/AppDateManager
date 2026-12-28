@@ -208,7 +208,7 @@ class WindowsTests(unittest.TestCase):
         git("commit", "-qm", "Start")
         self.env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="protocol.file.allow", GIT_CONFIG_VALUE_0="always")
         setup = ("import json,sys,adm_store as s\nwith s.database() as db:\n print(s.save_project(db, {'name':'Shop','repo':sys.argv[1],'adapter':'custom','branch':'main',"
-                 "'commands':{'prepare':[],'unit':[],'integration':[],'ui':[],'build':json.loads(sys.argv[2])},'artifacts':[sys.argv[3]]})['id'])")
+                 "'commands':{'prepare':[],'unit':['python','-c','pass'],'integration':[],'ui':[],'build':json.loads(sys.argv[2])},'artifacts':[sys.argv[3]]})['id'])")
         project = subprocess.run([sys.executable, "-c", setup, str(repo), json.dumps(command), artifact], cwd=WORKER, env=self.env, capture_output=True, text=True)
         self.assertEqual(project.returncode, 0, project.stderr[-2000:])
         project = project.stdout.strip()
@@ -229,6 +229,16 @@ class WindowsTests(unittest.TestCase):
 
     def kept(self, end):
         return [path for path in (self.root / "state/artifacts").rglob("*") if path.is_file() and path.name.endswith(end)]
+
+    def test_the_owner_has_a_terminal_and_an_ai_does_not(self):
+        tab = self.call("terminal_tab", {"operation": "open", "name": "Mine"})
+        self.call("terminal_tab", {"operation": "input", "id": tab["id"], "text": 'echo "answer $(6*7)"\r'})
+        page = until(lambda: "answer 42" in (now := self.call("terminal_tab", {"operation": "read", "id": tab["id"], "after": 0}))["output"] and now, 40)
+        self.assertTrue(page)
+        self.assertEqual(self.call("terminal_tab", {"operation": "close", "id": tab["id"]})["status"], "cancelled")
+        code = ("import json,sys,adm_shell\ntry: print(adm_shell.request('list', {'project': '', 'host': True, 'full': True}, {'source': 'mcp', 'app': 'claude'}))\n"
+                "except ValueError as error: print('REFUSED', error)")
+        self.assertIn("REFUSED", subprocess.run([sys.executable, "-c", code], cwd=WORKER, env=self.env, capture_output=True, text=True).stdout)
 
     def test_the_worker_starts_builds_and_stops(self):
         state, detail, log = self.build({"build.py": "print('hello from the build'); open('out.txt', 'w').write('made')\n"}, ["python", "build.py"], "out.txt")

@@ -13,6 +13,8 @@ import threading
 
 from anyio import to_thread
 
+import adm_platform
+
 MARK = "ADM_RESUME"  # The number of an open file without a name. Only this process has it.
 
 
@@ -107,6 +109,8 @@ def replaced(version, script):
     from adm_worker import bundle_version
 
     def changed():
+        if adm_platform.WINDOWS:  # No program can replace itself there. The old version refuses the call and asks for a new connection.
+            return False
         try:
             now = bundle_version()
         except (OSError, ValueError):  # Being replaced right now.
@@ -119,7 +123,7 @@ def replaced(version, script):
 async def serve(mcp, version, script):
     from mcp.server.lowlevel import NotificationOptions
     from mcp.server.stdio import stdio_server
-    pipe = Pipe(replaced(version, script))
+    pipe = Pipe(replaced(version, script), adm_platform.adm_windows.own_input() if adm_platform.WINDOWS else 0)
     pipe.resume()
     async with stdio_server(pipe, pipe) as (receive, send):
         server = mcp._mcp_server  # FastMCP's own run_stdio_async() does the same, without a choice of the pipes.

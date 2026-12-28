@@ -51,6 +51,9 @@ NON_REPLAYABLE = ("distribute", "rollout", "device_lab", "ios_install", "ios_run
 
 
 def bundle_version():
+    if adm_platform.WINDOWS:  # The installer puts it there. A source folder has none.
+        saved = HERE.parent / "version.json"
+        return json.loads(saved.read_text("utf-8"))["version"] if saved.is_file() else None
     info = HERE.parents[1] / "Info.plist"
     if not info.is_file():
         return None

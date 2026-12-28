@@ -3,7 +3,7 @@
   "bundle": {
     "targets": ["nsis"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
-    "resources": { "python/": "python/" },
-    "windows": { "nsis": { "installMode": "currentUser" }, "webviewInstallMode": { "type": "downloadBootstrapper" } }
+    "resources": { "python/": "python/", "../package.json": "version.json" },
+    "windows": { "nsis": { "installMode": "currentUser", "installerHooks": "windows-hooks.nsh" }, "webviewInstallMode": { "type": "downloadBootstrapper" } }
   }
 }

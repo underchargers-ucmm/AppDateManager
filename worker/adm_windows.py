@@ -77,6 +77,35 @@ def basics():
                                                 "ProgramData", "ProgramFiles") if name in os.environ}
 
 
+def own_input():
+    """The input of this program, moved to a number that no program it starts can get. Windows lets one thread at a time use a pipe,
+    so a program that inherits an input which is being read hangs as soon as it starts."""
+    mine = os.dup(0)
+    empty = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(empty, 0)
+    os.close(empty)
+    return mine
+
+
+def start_with(argv, handles, **extra):
+    """Starts a program that also gets the open files with these numbers, and nothing else of this program."""
+    raw = [msvcrt.get_osfhandle(number) for number in handles]
+    info = subprocess.STARTUPINFO()
+    info.lpAttributeList = {"handle_list": raw}
+    for handle in raw:
+        os.set_handle_inheritable(handle, True)
+    try:
+        return subprocess.Popen(argv, startupinfo=info, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW, **extra)
+    finally:
+        for handle in raw:
+            os.set_handle_inheritable(handle, False)
+
+
+def chrome():
+    places = (os.environ.get(name) for name in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"))
+    return next((path for place in places if place and os.path.isfile(path := os.path.join(place, r"Google\Chrome\Application\chrome.exe"))), None)
+
+
 def choose_files(multiple):
     """The file dialog of Windows. An empty list means the owner cancelled."""
     script = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; "

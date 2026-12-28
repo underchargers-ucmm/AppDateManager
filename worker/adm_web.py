@@ -17,6 +17,7 @@ import threading
 import time
 import urllib.parse
 
+import adm_platform  # First: on Windows it makes what follows.
 import adm_host as host
 import adm_live
 import adm_profiles as profiles
@@ -118,10 +119,10 @@ return label(e.matches('input:not([type=submit]):not([type=button]),select') && 
 
 
 def binary():
-    names = (os.environ.get("ADM_CHROME"), MAC_CHROME, str(pathlib.Path.home() / MAC_CHROME[1:]), shutil.which("google-chrome"), shutil.which("chromium"))
+    names = (os.environ.get("ADM_CHROME"), adm_platform.WINDOWS and adm_platform.adm_windows.chrome(), MAC_CHROME, str(pathlib.Path.home() / MAC_CHROME[1:]), shutil.which("google-chrome"), shutil.which("chromium"))
     found = next((name for name in names if name and os.access(name, os.X_OK)), None)
     if not found:
-        raise ValueError("Install Google Chrome on this Mac to use the browser")
+        raise ValueError("Install Google Chrome on this computer to use the browser")
     return found
 
 
@@ -242,6 +243,8 @@ def set_agents(key, sites, changes="ask", owner=False):
 
 
 def launch(argv, **extra):
+    if adm_platform.WINDOWS:
+        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=adm_platform.adm_windows.basics(), **extra)
     names = ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG")
     return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
                             env={k: v for k, v in os.environ.items() if k in names}, **extra)
@@ -267,9 +270,14 @@ class Browser:
         self.extensions, self.versions, self.workers, self.opened, self.refused, self.expected, self.passed, self.subframes = {}, {}, {}, set(), set(), set(), collections.deque(maxlen=50), collections.deque(maxlen=2000)
         self.console, self.requests, self.last_click = collections.deque(maxlen=200), collections.OrderedDict(), (0, 0, 0, 0)
         ours, theirs = os.pipe(), os.pipe()  # Chrome reads commands on 3 and answers on 4.
-        self.process = launch(["/bin/bash", "-c", f'exec "$0" "$@" 3<&{ours[0]} 4>&{theirs[1]}', binary(), f"--user-data-dir={folder(key)}",
-                               "--headless=new", "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", "--no-first-run", "--no-default-browser-check", "--disable-sync",
-                               "about:blank"], pass_fds=(ours[0], theirs[1]))
+        options = [f"--user-data-dir={folder(key)}", "--headless=new", "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", "--no-first-run",
+                   "--no-default-browser-check", "--disable-sync"]
+        if adm_platform.WINDOWS:  # Chrome there takes the two pipes by their Windows handles.
+            import msvcrt
+            pipes = "--remote-debugging-io-pipes=" + ",".join(str(msvcrt.get_osfhandle(number)) for number in (ours[0], theirs[1]))
+            self.process = adm_platform.adm_windows.start_with([binary(), *options, pipes, "about:blank"], (ours[0], theirs[1]), env=adm_platform.adm_windows.basics())
+        else:
+            self.process = launch(["/bin/bash", "-c", f'exec "$0" "$@" 3<&{ours[0]} 4>&{theirs[1]}', binary(), *options, "about:blank"], pass_fds=(ours[0], theirs[1]))
         os.close(ours[0]), os.close(theirs[1])
         self.out, self.answers = os.fdopen(ours[1], "wb", buffering=0), os.fdopen(theirs[0], "rb", buffering=0)
         threading.Thread(target=self.read, daemon=True).start()
