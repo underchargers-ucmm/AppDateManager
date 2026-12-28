@@ -21,8 +21,15 @@ jobs:
       - name: What ADM needs from Windows
         run: python -m pytest -v -p no:cacheprovider --timeout=1200 worker/tests/test_windows.py worker/tests/test_bundle_contents.py
         env: { PYTHONPATH: "worker/tests;worker" }
-      - name: Every worker test, as a survey
-        if: always()
+  survey:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env: { PYTHONUTF8: "1", PYTHONDONTWRITEBYTECODE: "1" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with: { python-version: "3.12" }
+      - run: python -m pip install --disable-pip-version-check -r worker/requirements-mcp.txt pytest pytest-timeout
         run: python scripts/windows-survey.py survey
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

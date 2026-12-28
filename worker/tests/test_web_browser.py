@@ -121,6 +121,7 @@ class BrowserTests(unittest.TestCase):
         # Chrome keeps the real home folder, as in the app. In an empty one macOS has no keychain, asks for one in a window, and Chrome waits for the answer.
         chrome.write_text(f"#!/bin/bash\nHOME='{pathlib.Path.home()}' exec '{CHROME}' {flags} \"$@\"\n")
         chrome.chmod(0o755)
+        chrome = CHROME if web.adm_platform.WINDOWS else chrome
         for module in (store, host, web, live, profiles):
             handle = patch.object(module, "ROOT", self.root, create=True)
             handle.start()

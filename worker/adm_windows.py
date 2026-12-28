@@ -218,7 +218,8 @@ class Selector(selectors.SelectSelector):
         while True:
             keys = list(self.get_map().values())
             nets = {key.fd: key for key in keys if isinstance(key.fileobj, socket.socket)}
-            ready = [(key, selectors.EVENT_READ) for key in keys if key.fd not in nets and has_data(key.fd)]
+            ready = [(key, found) for key in keys if key.fd not in nets
+                     and (found := key.events & selectors.EVENT_WRITE | (selectors.EVENT_READ if key.events & selectors.EVENT_READ and has_data(key.fd) else 0))]
             pause = 0 if ready else .01 if end is None else max(0, min(.01, end - time.monotonic()))
             if nets:
                 reading, writing, _ = select.select([f for f, k in nets.items() if k.events & selectors.EVENT_READ],

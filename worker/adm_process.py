@@ -220,7 +220,8 @@ class Runner:
         return bytes(output)
 
     def text(self, cwd, argv, label, **options):
-        return self.run(cwd, argv, label, capture=True, **options).decode(errors="replace").strip()
+        found = self.run(cwd, argv, label, capture=True, **options).decode(errors="replace").strip()
+        return found.replace("\r\n", "\n") if adm_platform.WINDOWS else found
 
 if __name__ == "__main__":
     if adm_platform.WINDOWS:

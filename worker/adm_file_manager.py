@@ -233,7 +233,7 @@ def scan(project, actor, root_id, path='', limit=100):
                     try:
                         child = components(rel)
                         if entry.is_dir(follow_symlinks=False):
-                            if entry.stat(follow_symlinks=False).st_dev == row['dev']:
+                            if os.stat(entry.name, dir_fd=fd, follow_symlinks=False).st_dev == row['dev']:  # entry.stat() has no volume on Windows.
                                 todo.append(child)
                             continue
                         checked_file(row, fd, entry.name)

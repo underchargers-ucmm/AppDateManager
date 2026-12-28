@@ -7,7 +7,6 @@ Start-Process $setup.FullName -ArgumentList "/S" -Wait
 $app = Join-Path $env:LOCALAPPDATA "AppDateManager"
 $program = Get-ChildItem $app -Filter "*.exe" | Where-Object Name -notlike "uninstall*" | Select-Object -First 1
 "installed: $($program.FullName) $([math]::Round((Get-ChildItem $app -Recurse | Measure-Object Length -Sum).Sum / 1MB)) MB"
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333"
 $running = Start-Process $program.FullName -PassThru
 $python = Join-Path $app "python/python.exe"
 $env:PYTHONUTF8 = "1"
@@ -32,8 +31,31 @@ $picture.Save((Join-Path (Resolve-Path smoke) "screen.png"))
 if ($running.HasExited) { throw "The app ended with $($running.ExitCode)" }
 if (-not $ok) { throw "The worker did not start" }
 if ($answer -notmatch '"ok"') { throw "The worker did not answer" }
-node scripts/windows-pages.mjs
-if ($LASTEXITCODE) { throw "A page is broken" }
+
+# Every page, opened and read the way a screen reader does.
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace Win -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);'
+function Seen { @([System.Windows.Automation.AutomationElement]::RootElement.FindFirst("Children", (New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ProcessIdProperty), $running.Id)).FindAll("Descendants", [System.Windows.Automation.Condition]::TrueCondition)) }
+$pages = "Dashboard", "Projects", "Files", "Terminal", "Browser", "AI Workspace", "Builds", "Testing", "Accounts", "Settings"
+$missing = @()
+foreach ($page in $pages) {
+    $button = $null
+    foreach ($i in 1..20) {
+        $button = Seen | Where-Object { $_.Current.Name -eq $page -and $_.Current.ControlType.ProgrammaticName -eq "ControlType.Button" } | Select-Object -First 1
+        if ($button) { break }; Start-Sleep 1
+    }
+    if (-not $button) { $missing += $page; continue }
+    $box = $button.Current.BoundingRectangle
+    [Win.Mouse]::SetCursorPos([int]($box.X + $box.Width / 2), [int]($box.Y + $box.Height / 2)) | Out-Null
+    [Win.Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [Win.Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep $(if ($page -eq "Terminal") { 9 } else { 5 })
+    [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+    $picture.Save((Join-Path (Resolve-Path smoke) "$([array]::IndexOf($pages, $page))-$page.png"))
+    $text = (Seen | Where-Object { $_.Current.ControlType.ProgrammaticName -eq "ControlType.Text" } | ForEach-Object { $_.Current.Name }) -join " | "
+    "${page}: $($text.Substring(0, [math]::Min(900, $text.Length)))"
+}
+if ($missing) { throw "Not found: $missing" }
+
 # A newer version is installed while the worker of this one still runs. The records must stay, also after removing ADM.
 Stop-Process -Id $running.Id -Force
 if ($heartbeat -notmatch '"bundle_version": "\d') { throw "The worker does not know its version" }

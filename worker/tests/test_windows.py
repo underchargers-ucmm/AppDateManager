@@ -240,6 +240,27 @@ class WindowsTests(unittest.TestCase):
                 "except ValueError as error: print('REFUSED', error)")
         self.assertIn("REFUSED", subprocess.run([sys.executable, "-c", code], cwd=WORKER, env=self.env, capture_output=True, text=True).stdout)
 
+    def test_an_ai_connection_answers(self):
+        code = "import faulthandler,runpy,sys; faulthandler.dump_traceback_later(25); sys.argv=['mcp_server.py']; sys.path.insert(0, '.'); runpy.run_path('mcp_server.py', run_name='__main__')"
+        said = self.root / "said.txt"
+        with open(said, "w") as errors:
+            server = subprocess.Popen([sys.executable, "-c", code], cwd=WORKER, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, text=True)
+        answers = []
+        threading.Thread(target=lambda: answers.extend(map(json.loads, server.stdout)), daemon=True).start()
+        def ask(method, params, number=None):
+            server.stdin.write(json.dumps({"jsonrpc": "2.0", "method": method, "params": params, **({"id": number} if number else {})}) + "\n")
+            server.stdin.flush()
+        try:
+            ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "check", "version": "1"}}, 1)
+            self.assertTrue(until(lambda: answers, 30), said.read_text())
+            ask("notifications/initialized", {})
+            for number, name in ((2, "get_adm_capabilities"), (3, "list_projects")):
+                ask("tools/call", {"name": name, "arguments": {}}, number)
+                self.assertTrue(until(lambda: any(answer.get("id") == number for answer in answers), 30), name + "\n" + said.read_text())
+        finally:
+            server.kill()
+            server.wait()
+
     def test_the_worker_starts_builds_and_stops(self):
         state, detail, log = self.build({"build.py": "print('hello from the build'); open('out.txt', 'w').write('made')\n"}, ["python", "build.py"], "out.txt")
         self.assertEqual(state, "success", detail + "\n" + log)
