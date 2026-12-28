@@ -31,7 +31,7 @@ def run(name):
     return name, (re.findall(r"(?m)^=*\s*(.*(?:passed|failed|error|skipped).* in .*?)=*$", text) or text.strip().splitlines()[-1:] or ["nothing"])[-1]
 
 
-names = sorted(path.stem for path in (WORKER / "tests").glob("test_*.py"))
+names = sorted(path.stem for path in (WORKER / "tests").glob("test_*.py") if path.stem != "test_windows")  # It has its own job.
 with concurrent.futures.ThreadPoolExecutor(8) as pool:
     for name, said in pool.map(run, names):
         print(f"{name:34} {said}", flush=True)

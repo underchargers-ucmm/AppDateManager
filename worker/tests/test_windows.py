@@ -171,7 +171,7 @@ class WindowsTests(unittest.TestCase):
         windows = adm_platform.adm_windows
         (self.root / "gradlew.bat").write_text("@echo off\r\necho built %*\r\n")
         (self.root / "gradlew").write_text("#!/bin/sh\n")
-        found = windows.program(["./gradlew", "assembleDebug"], self.root)
+        found = windows.program(["./gradlew", "assembleRelease"], self.root)
         self.assertEqual(subprocess.run(found, capture_output=True, text=True).stdout.strip(), "built assembleDebug")
         with self.assertRaisesRegex(ValueError, "safely"):
             windows.program(["./gradlew", "a&calc"], self.root)
@@ -242,6 +242,15 @@ class WindowsTests(unittest.TestCase):
                 "except ValueError as error: print('REFUSED', error)")
         self.assertIn("REFUSED", subprocess.run([sys.executable, "-c", code], cwd=WORKER, env=self.env, capture_output=True, text=True).stdout)
 
+    def test_the_running_programs_are_listed_with_their_commands(self):
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)", "a mark that is só long"])
+        try:
+            parent, command = adm_platform.adm_windows.processes()[other.pid]
+            self.assertEqual((parent, "a mark that is só long" in command), (os.getpid(), True), command)
+        finally:
+            other.kill()
+            other.wait()
+
     @unittest.skipUnless(os.environ.get("GITHUB_ACTIONS"), "opens a window of the real Chrome")
     def test_the_owners_chrome_opens(self):
         import adm_ai_bridge as bridge
@@ -293,9 +302,9 @@ class WindowsTests(unittest.TestCase):
                        check=True, capture_output=True)
         shown = subprocess.run(["keytool", "-list", "-v", "-keystore", str(store_file), "-storepass", words], capture_output=True, text=True).stdout
         pins = {"package": "com.example.shop", **{key: re.search(name + r": ([0-9A-F:]+)", shown)[1] for key, name in (("sha1", "SHA1"), ("sha256", "SHA256"))}}
-        files["app/build.gradle"] += ("android { signingConfigs { debug { storeFile file('%s'); storePassword '%s'; keyAlias 'check'; keyPassword '%s' } } }\n" % (store_file.as_posix(), words, words))
+        files["app/build.gradle"] += ("android { signingConfigs { debug { storeFile file('%s'); storePassword '%s'; keyAlias 'check'; keyPassword '%s' } }; buildTypes { release { signingConfig signingConfigs.debug } } }\n" % (store_file.as_posix(), words, words))
         wrapper = lambda repo: subprocess.run([shutil.which("gradle"), "wrapper", "--gradle-version", "8.13", "-p", str(self.wrapper_folder(repo)), "--no-daemon", "-q"], check=True, timeout=240)
-        state, detail, log = self.build(files, ["./gradlew", "assembleDebug", "--no-daemon", "--console=plain"], "app/build/outputs/apk/debug/app-debug.apk", 700, lambda repo: (wrapper(repo), self.take_wrapper(repo)), {"android": pins})
+        state, detail, log = self.build(files, ["./gradlew", "assembleRelease", "--no-daemon", "--console=plain"], "app/build/outputs/apk/release/app-release.apk", 700, lambda repo: (wrapper(repo), self.take_wrapper(repo)), {"android": pins})
         self.assertEqual(state, "success", detail + "\n" + log[-6000:])
         apk, = self.kept(".apk")
         for name in ("adb", "aapt2", "apksigner", "emulator"):

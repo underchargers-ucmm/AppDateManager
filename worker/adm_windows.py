@@ -125,13 +125,49 @@ def system(name):
     return str(pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / name)
 
 
+class Entry(ctypes.Structure):  # PROCESSENTRY32W
+    _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD), ("heap", ctypes.c_size_t), ("module", w.DWORD), ("threads", w.DWORD),
+                ("parent", w.DWORD), ("priority", w.LONG), ("flags", w.DWORD), ("name", w.WCHAR * 260)]
+
+
+ntdll = ctypes.WinDLL("ntdll")
+ntdll.NtQueryInformationProcess.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.ULONG, ctypes.POINTER(w.ULONG)]
+kernel.CreateToolhelp32Snapshot.argtypes, kernel.CreateToolhelp32Snapshot.restype = [w.DWORD, w.DWORD], w.HANDLE
+kernel.Process32FirstW.argtypes = kernel.Process32NextW.argtypes = [w.HANDLE, ctypes.POINTER(Entry)]
+kernel.CloseHandle.argtypes = [w.HANDLE]
+
+
+def command_line(pid):
+    """Empty for programs of others."""
+    try:
+        process = win32api.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    except pywintypes.error:
+        return ""
+    with contextlib.closing(process):
+        size = w.ULONG()
+        ntdll.NtQueryInformationProcess(int(process), 60, None, 0, ctypes.byref(size))  # 60: ProcessCommandLineInformation, a UNICODE_STRING with its text.
+        found = ctypes.create_string_buffer(size.value + 16)
+        if ntdll.NtQueryInformationProcess(int(process), 60, found, len(found), ctypes.byref(size)):
+            return ""
+        length, text = ctypes.c_ushort.from_buffer(found).value, ctypes.c_void_p.from_buffer(found, 8).value
+        return ctypes.wstring_at(text, length // 2) if text and length else ""
+
+
 def processes():
-    """{pid: (parent, command)} of the programs that this user may see."""
-    listed = subprocess.run([system(r"WindowsPowerShell\v1.0\powershell.exe"), "-NoProfile", "-NonInteractive", "-Command",
-                             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | "
-                             "Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress"],
-                            stdin=subprocess.DEVNULL, capture_output=True, timeout=60, creationflags=NO_WINDOW)
-    return {row["ProcessId"]: (row["ParentProcessId"], row["CommandLine"] or "") for row in json.loads(listed.stdout.decode("utf-8-sig"))}
+    """{pid: (parent, command)} of the running programs. Without another program: PowerShell hangs when an AI app starts ADM."""
+    listed = kernel.CreateToolhelp32Snapshot(2, 0)
+    if listed == w.HANDLE(-1).value:
+        raise OSError("Windows did not list the running programs")
+    try:
+        entry, found = Entry(), {}
+        entry.size = ctypes.sizeof(entry)
+        more = kernel.Process32FirstW(listed, ctypes.byref(entry))
+        while more:
+            found[entry.pid] = (entry.parent, command_line(entry.pid) or entry.name)
+            more = kernel.Process32NextW(listed, ctypes.byref(entry))
+        return found
+    finally:
+        kernel.CloseHandle(listed)
 
 
 def new_job():
