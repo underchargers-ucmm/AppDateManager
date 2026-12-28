@@ -452,6 +452,8 @@ def place(path, dir_fd=None):
         return folders[path][0] if path in folders else path
     if dir_fd is None:
         return path
+    if path == ".":  # The folder itself.
+        return folders[dir_fd][0]
     for part in os.fspath(path).split("/"):
         plain(part)
     return os.path.join(folders[dir_fd][0], os.fspath(path))

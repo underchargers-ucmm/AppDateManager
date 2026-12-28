@@ -20,7 +20,21 @@ A separate ADM on the PC, with its own projects, records and keys. It shares not
 | iPhone simulators, iOS builds, signing on the Mac | Not possible: they need Xcode |
 | Terminal.app windows, ADM updating itself from source, the tunnel to ChatGPT | Not on Windows yet. A new installer replaces the old version and keeps the records |
 
+## What was checked, on GitHub's Windows
+
+- `worker/tests/test_windows.py`: a build from a commit to its kept output, a signed Android app, PowerShell in the Terminal page, an AI connection, keys, file locks, protected features, other names of key files, and that an AI gets no command and no build.
+- ADM's own browser with the real Chrome (`worker/tests/test_web_browser.py`).
+- The installer: installed, all ten pages opened, installed again while ADM was running, removed. The records stayed.
+
+Not checked: a real PC, emulators and phones, signing in to GitHub or Supabase, uploads through the file dialog, starting after a sign-in to Windows.
+
+The survey of the other worker tests is a list to read. Most of what fails there uses stand-in programs written for a Mac, or needs the commands that are refused on Windows.
+
 ## Known limits
+
+- The buttons for iPhones are still shown. They say that Xcode is missing.
+- ADM's Chrome extension, and with it ChatGPT in the owner's Chrome, works only on a Mac for now. The owner's Chrome windows open.
+- Names such as `key.pem::$DATA`, `key.pem.` and `KEY~1.PEM` are refused, because Windows opens the same file under all of them.
 
 - The installer is not signed, so Windows SmartScreen warns before it starts.
 - Arguments with `" % ! & | < > ^` are refused for `.bat` and `.cmd` programs, because cmd.exe would read them as commands.

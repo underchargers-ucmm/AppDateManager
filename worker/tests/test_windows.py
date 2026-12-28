@@ -104,6 +104,7 @@ class WindowsTests(unittest.TestCase):
             os.replace("a.txt", "b.txt", src_dir_fd=fd, dst_dir_fd=fd)
             with os.scandir(fd) as found:
                 self.assertEqual([entry.name for entry in found], ["b.txt"])
+            self.assertEqual([(raw, files) for raw, _, files, _ in os.fwalk(".", dir_fd=fd)], [(".", ["b.txt"])])
         os.rename(inner, self.root / "work/other")
         outside = self.root / "outside"
         outside.mkdir()
